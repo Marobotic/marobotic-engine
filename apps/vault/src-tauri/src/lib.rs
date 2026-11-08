@@ -9,6 +9,8 @@ use tauri::{Emitter, Manager};
 
 #[cfg(target_os = "ios")]
 mod quick_unlock;
+pub mod bridge;
+pub mod stay;
 
 
 fn vault_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -479,6 +481,96 @@ fn unlock_present() -> bool {
     false
 }
 
+// ------------------------------------------------------------------ stay logged in (Windows)
+/// What the unlocked window shares with the browser extension's native host (bridge.rs): memory only.
+#[derive(Default)]
+struct Bridge(bridge::Shared);
+
+#[derive(serde::Serialize)]
+struct Login {
+    email: String,
+    password: String,
+}
+
+#[cfg(windows)]
+fn stay_store(app: &tauri::AppHandle) -> Result<stay::StayStore<stay::Dpapi>, String> {
+    Ok(stay::StayStore::new(&app.path().app_data_dir().map_err(|e| e.to_string())?, stay::Dpapi))
+}
+
+/// Seals the sign-in with DPAPI and makes Vault start with Windows (in the tray, unlocking by itself).
+#[cfg(windows)]
+#[tauri::command(async)]
+fn stay_save(app: tauri::AppHandle, email: String, password: String) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let store = stay_store(&app)?;
+    store.save(serde_json::json!({ "email": email, "password": password }).to_string().as_bytes())?;
+    if let Err(e) = stay::enable_start_with_windows(&stay::HkcuRun, &exe) {
+        store.clear();
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tauri::command(async)]
+fn stay_open(app: tauri::AppHandle) -> Result<Option<Login>, String> {
+    let Some(bytes) = stay_store(&app)?.load()? else { return Ok(None) };
+    let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    match (v["email"].as_str(), v["password"].as_str()) {
+        (Some(email), Some(password)) => Ok(Some(Login { email: email.into(), password: password.into() })),
+        _ => Ok(None),
+    }
+}
+
+/// Deletes the sealed sign-in and Vault's start-with-Windows entry.
+#[cfg(windows)]
+#[tauri::command(async)]
+fn stay_clear(app: tauri::AppHandle) {
+    if let Ok(store) = stay_store(&app) {
+        store.clear();
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = stay::disable_start_with_windows(&stay::HkcuRun, &exe);
+    }
+}
+
+#[cfg(windows)]
+#[tauri::command(async)]
+fn stay_present(app: tauri::AppHandle) -> bool {
+    stay_store(&app).is_ok_and(|s| s.present())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn stay_save(_email: String, _password: String) -> Result<(), String> {
+    Err("Windows only".into())
+}
+#[cfg(not(windows))]
+#[tauri::command]
+fn stay_open() -> Result<Option<Login>, String> {
+    Ok(None)
+}
+#[cfg(not(windows))]
+#[tauri::command]
+fn stay_clear() {}
+#[cfg(not(windows))]
+#[tauri::command]
+fn stay_present() -> bool {
+    false
+}
+
+/// The window is unlocked: the browser extension may open the vault with this key (memory only).
+#[tauri::command]
+fn bridge_set(state: tauri::State<Bridge>, email: String, key: String, session: Option<String>) {
+    *state.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(bridge::Open { email, key, session });
+}
+
+/// The window locked or signed out: the extension locks at its next check.
+#[tauri::command]
+fn bridge_clear(state: tauri::State<Bridge>) {
+    *state.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// The otpauth:// link Vault was started with (Windows), handed to the window once.
 struct LaunchLink(std::sync::Mutex<Option<String>>);
 
@@ -539,6 +631,7 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().manage(LaunchLink(std::sync::Mutex::new(link_in(&std::env::args().collect::<Vec<_>>()))));
+    let builder = builder.manage(Bridge::default());
     #[cfg(windows)]
     let builder = builder.manage(Snip::default());
     // Starting Vault again (Start menu, shortcut, an otpauth:// link) shows the one already in the tray.
@@ -550,7 +643,17 @@ pub fn run() {
                 let _ = app.emit_to("main", "link", link);
             }
         }))
-        .setup(|app| Ok(tray(app)?))
+        .setup(|app| {
+            tray(app)?;
+            // Started with Windows (--hidden): straight to the tray, unlocking by itself in the hidden window.
+            if std::env::args().any(|a| a == stay::HIDDEN_FLAG) {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+            let _ = bridge::serve(&bridge::data_dir(), app.state::<Bridge>().0.clone());
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
@@ -569,7 +672,8 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             app_version, vault_path, load_vault, save_vault, xl_send, scan_screen, snip_shot, snip_show, snip_decode, snip_done, set_link_handler, take_launch_link, show_window, set_browser_lockdown, browser_lockdown_state, extension_browsers, open_extensions, open_extension_folder,
-            unlock_save, unlock_open, unlock_clear, unlock_present
+            unlock_save, unlock_open, unlock_clear, unlock_present,
+            stay_save, stay_open, stay_clear, stay_present, bridge_set, bridge_clear
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vault");
