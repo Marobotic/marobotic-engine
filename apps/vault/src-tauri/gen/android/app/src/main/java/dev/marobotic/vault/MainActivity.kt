@@ -23,6 +23,8 @@ class MainActivity : TauriActivity() {
   private val unlock by lazy { BiometricUnlock(this) }
   /** Opened to unlock for autofill: once the vault is open, go back to the app that asked. */
   @Volatile private var forAutofill = false
+  /** Asked once per run: the note that says Android turned the in-app fill off is a notification. */
+  private var askedNotify = false
 
   // Back is the page's: it closes the window or menu on top, then steps back (window.vaultBack in
   // main.ts). Only when there's nothing left does Vault go to the background, back to the app before it.
@@ -53,6 +55,15 @@ class MainActivity : TauriActivity() {
     super.onResume()
     // The page may have been alive while Android paused it; the page coalesces this with startup.
     webView?.evaluateJavascript("dispatchEvent(new Event('vault-resume'))", null)
+    // Back from the accessibility switch (or after an update): remember that it is on.
+    OverlayState.sync(this)
+    // Once the person has had the in-app fill on, ask for the one notification that says Android
+    // turned it off after an update. Without it the setup card still shows the switch.
+    if (Build.VERSION.SDK_INT >= 33 && !askedNotify && OverlayState.wasOn(this) &&
+      checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+      askedNotify = true
+      requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 903)
+    }
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -137,8 +148,10 @@ class MainActivity : TauriActivity() {
     }
 
     /** Vault's own list in apps that hide Android's (VaultAccessibilityService), turned on in Accessibility settings. */
-    @JavascriptInterface fun overlayOn(): Boolean = VaultAccessibilityService.enabled(this@MainActivity)
+    @JavascriptInterface fun overlayOn(): Boolean = OverlayState.enabled(this@MainActivity)
     @JavascriptInterface fun openOverlaySettings() = runOnUiThread {
+      // The notification, if one said Android turned it off, is answered by going there.
+      OverlayState.clearNotice(this@MainActivity)
       val me = android.content.ComponentName(this@MainActivity, VaultAccessibilityService::class.java).flattenToString()
       val tries = listOf(
         Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS").putExtra(Intent.EXTRA_COMPONENT_NAME, me),

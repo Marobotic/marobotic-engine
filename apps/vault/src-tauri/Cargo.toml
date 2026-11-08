@@ -1,6 +1,6 @@
 [package]
 name = "vault"
-version = "0.3.17"
+version = "0.3.18"
 description = "Vault: encrypted 2FA, passwords and passkeys"
 authors = ["Marobotic"]
 edition = "2021"
@@ -28,6 +28,17 @@ security-framework-sys = "2"
 [target.'cfg(windows)'.dependencies]
 xcap = "0.9"
 rqrr = "0.11"
+# UI Automation and the window calls for filling logins in other apps (appfill_win.rs). The same windows
+# version Tauri uses, so the HWND types are the same.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 codegen-units = 1

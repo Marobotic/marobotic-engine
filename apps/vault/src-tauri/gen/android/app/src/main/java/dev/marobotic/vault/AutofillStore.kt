@@ -17,7 +17,7 @@ import javax.crypto.spec.SecretKeySpec
  */
 object AutofillStore {
     class Otp(val secret: String, val digits: Int, val period: Int, val algorithm: String)
-    class Login(val id: String, val name: String, val username: String, val email: String, val password: String, val hosts: List<String>, val words: List<String>, val otp: Otp?, val hasOtp: Boolean, val uses: Int = 0) {
+    class Login(val id: String, val name: String, val username: String, val email: String, val password: String, val hosts: List<String>, val words: List<String>, val otp: Otp?, val hasOtp: Boolean, val uses: Int = 0, val apps: List<String> = emptyList()) {
         /** What the list shows big: the email when there is one (most sites sign in with it), else the username. */
         val who get() = email.ifBlank { username }.ifBlank { name }
         /** What goes into the sign-in name field: an email field gets the email, a username field the username. */
@@ -25,7 +25,8 @@ object AutofillStore {
     }
     class Code(val id: String, val issuer: String, val account: String, val words: List<String>, val otp: Otp?)
     class Passkey(val id: String, val rpId: String, val credentialId: String, val userHandle: String, val username: String, val displayName: String, val privateKeyPkcs8: String)
-    class Index(val logins: List<Login>, val codes: List<Code>, val multi: Set<String>, val groups: Map<String, String>, val passkeys: List<Passkey>)
+    /** `appDomains` is the app -> site table (com.discord -> discord.com, discord.exe -> discord.com). */
+    class Index(val logins: List<Login>, val codes: List<Code>, val multi: Set<String>, val groups: Map<String, String>, val passkeys: List<Passkey>, val appDomains: Map<String, String> = emptyMap())
     class Save(val url: String, val app: String, val username: String, val password: String)
     /** A one-time code to offer: a login's own ("login:<id>") or a 2FA entry ("code:<id>"). */
     class CodeHit(val ref: String, val who: String, val otp: Otp?)
@@ -90,7 +91,8 @@ object AutofillStore {
         val hints = JSONObject().put("rules", o.optJSONObject("rules") ?: JSONObject())
             .put("logins", JSONArray((o.optJSONArray("logins")?.objects() ?: emptyList()).map { l ->
                 JSONObject().put("id", l.getString("id")).put("name", l.optString("name")).put("username", l.optString("username")).put("email", l.optString("email"))
-                    .put("hosts", l.optJSONArray("hosts") ?: JSONArray()).put("words", l.optJSONArray("words") ?: JSONArray()).put("hasOtp", l.has("otp")).put("uses", l.optInt("uses"))
+                    .put("hosts", l.optJSONArray("hosts") ?: JSONArray()).put("words", l.optJSONArray("words") ?: JSONArray()).put("apps", l.optJSONArray("apps") ?: JSONArray())
+                    .put("hasOtp", l.has("otp")).put("uses", l.optInt("uses"))
             }))
             .put("codes", JSONArray((o.optJSONArray("codes")?.objects() ?: emptyList()).map { c ->
                 JSONObject().put("id", c.getString("id")).put("issuer", c.optString("issuer")).put("account", c.optString("account")).put("words", c.optJSONArray("words") ?: JSONArray())
@@ -113,10 +115,13 @@ object AutofillStore {
         val multi = rules?.optJSONArray("multi")?.strings()?.toSet() ?: emptySet()
         val groups = HashMap<String, String>()
         rules?.optJSONArray("groups")?.let { gs -> for (i in 0 until gs.length()) gs.getJSONArray(i).strings().let { g -> g.forEach { groups[it] = g[0] } } }
+        val appDomains = HashMap<String, String>()
+        rules?.optJSONObject("appDomains")?.let { d -> d.keys().forEach { k -> d.optString(k).takeIf { it.isNotBlank() }?.let { appDomains[appId(k)] = it } } }
         val logins = o.optJSONArray("logins")?.objects()?.map {
             val otp = if (secrets) it.optJSONObject("otp")?.toOtp() else null
             Login(it.getString("id"), it.optString("name"), it.optString("username"), it.optString("email"), if (secrets) it.optString("password") else "",
-                it.optJSONArray("hosts")?.strings() ?: emptyList(), it.optJSONArray("words")?.strings() ?: emptyList(), otp, otp != null || it.optBoolean("hasOtp"), it.optInt("uses"))
+                it.optJSONArray("hosts")?.strings() ?: emptyList(), it.optJSONArray("words")?.strings() ?: emptyList(), otp, otp != null || it.optBoolean("hasOtp"), it.optInt("uses"),
+                it.optJSONArray("apps")?.strings() ?: emptyList())
         } ?: emptyList()
         val codes = o.optJSONArray("codes")?.objects()?.map {
             Code(it.getString("id"), it.optString("issuer"), it.optString("account"), it.optJSONArray("words")?.strings() ?: emptyList(), if (secrets) it.optJSONObject("otp")?.toOtp() else null)
@@ -125,13 +130,13 @@ object AutofillStore {
             Passkey(it.getString("id"), it.getString("rpId"), it.getString("credentialId"), it.getString("userHandle"),
                 it.optString("username"), it.optString("displayName"), it.getString("privateKeyPkcs8"))
         } ?: emptyList()
-        return Index(logins, codes, multi, groups, passkeys)
+        return Index(logins, codes, multi, groups, passkeys, appDomains)
     }
 
     // Passkeys made here but not yet taken in by Vault's window stay usable.
     private fun withMade(i: Index): Index {
         val waiting = synchronized(madePasskeys) { madePasskeys.map { it.toPasskey("new") } }
-        return Index(i.logins, i.codes, i.multi, i.groups, i.passkeys + waiting.filter { w -> i.passkeys.none { it.credentialId == w.credentialId } })
+        return Index(i.logins, i.codes, i.multi, i.groups, i.passkeys + waiting.filter { w -> i.passkeys.none { it.credentialId == w.credentialId } }, i.appDomains)
     }
 
     fun addSave(s: Save) = synchronized(saves) { saves.add(s) }
@@ -139,7 +144,7 @@ object AutofillStore {
     /** A passkey made by Android's credential manager: usable at once, kept in the vault by the window. */
     fun addPasskey(item: JSONObject) {
         synchronized(madePasskeys) { madePasskeys.add(item) }
-        index?.let { i -> index = Index(i.logins, i.codes, i.multi, i.groups, i.passkeys + item.toPasskey("new")) }
+        index?.let { i -> index = Index(i.logins, i.codes, i.multi, i.groups, i.passkeys + item.toPasskey("new"), i.appDomains) }
     }
     fun takePasskeys(): String = synchronized(madePasskeys) { JSONArray(madePasskeys).toString().also { madePasskeys.clear() } }
     private fun JSONObject.toPasskey(id: String) = Passkey(id, getString("rpId"), getString("credentialId"), getString("userHandle"), optString("username"), optString("displayName"), getString("privateKeyPkcs8"))
@@ -165,8 +170,15 @@ object AutofillStore {
     }
     private fun Index.siteKey(host: String) = registrable(host).let { groups[it] ?: it }
 
-    /** The logins for a web page (by its domain) or an app (by its package), best first: the one picked
-     *  most, then (on a web page) an exact host before the rest of the site. */
+    /** The site an app belongs to, from the table Vault's window sends (com.discord -> discord.com). */
+    fun appDomain(ctx: Context, pkg: String): String? = (index ?: hints(ctx))?.appDomains?.get(appId(pkg))
+
+    /**
+     * The logins for a web page (by its domain) or an app (by its package), best first. An app is
+     * matched by the app ids saved on the login (com.discord, discord.exe), then by the app's known
+     * site (a login for discord.com fills Discord without adding the package), then - for apps Vault
+     * has never heard of - by the words in the package name.
+     */
     fun Index.loginsFor(domain: String?, pkg: String): List<Login> {
         if (!domain.isNullOrBlank()) {
             val key = siteKey(domain)
@@ -174,8 +186,13 @@ object AutofillStore {
             return logins.filter { l -> l.hosts.any { siteKey(it) == key } }
                 .sortedWith(compareByDescending<Login> { usesOf(it) }.thenByDescending { it.hosts.contains(host) })
         }
-        val words = packageWords(pkg)
-        return logins.filter { l -> l.hosts.contains(pkg.lowercase()) || l.words.any { it in words } }.sortedByDescending { usesOf(it) }
+        val app = appId(pkg)
+        val known = appDomains[app]?.let { siteKey(it) }
+        val exact = logins.filter { l -> l.apps.any { appId(it) == app } }.sortedByDescending { usesOf(it) }
+        val bySite = if (known != null) logins.filter { l -> l.hosts.any { siteKey(it) == known } }.sortedByDescending { usesOf(it) } else emptyList()
+        val words = packageWords(app)
+        val byWord = logins.filter { l -> l.hosts.contains(app) || l.words.any { it in words } }.sortedByDescending { usesOf(it) }
+        return (exact + bySite + byWord).distinctBy { it.id }
     }
 
     /** One-time codes: those of the matching logins first, then 2FA entries named after the site or app. */
@@ -198,6 +215,16 @@ object AutofillStore {
     private fun JSONArray.strings() = (0 until length()).map { getString(it) }
     private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
     private fun JSONObject.toOtp() = Otp(getString("secret"), optInt("digits", 6), optInt("period", 30), optString("algorithm", "SHA1"))
+}
+
+/** An app id as Android reports it: "com.discord" (an activity after the package is dropped). A Windows
+ *  program keeps its .exe, so one login can carry both. */
+fun appId(raw: String): String {
+    var s = raw.trim().lowercase().removePrefix("androidapp://")
+    if (s.contains("\\") || Regex("^[a-z]:/").containsMatchIn(s)) s = s.substringAfterLast('\\')
+    val first = s.substringBefore('/')
+    if (first.isEmpty() || first.contains(' ')) return ""
+    return if (!first.contains('.')) "$first.exe" else first
 }
 
 /** RFC 6238 codes, the same as @marobotic/otp. */

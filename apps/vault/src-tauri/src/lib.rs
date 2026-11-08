@@ -10,6 +10,13 @@ use tauri::{Emitter, Manager};
 #[cfg(target_os = "ios")]
 mod quick_unlock;
 
+/// Which login fills which app: pure, no Win32, so its tests run with `cargo test` anywhere.
+#[cfg(any(windows, test))]
+mod autofill;
+/// Windows: the UI Automation watcher and Vault's list next to a sign-in box.
+#[cfg(windows)]
+mod appfill_win;
+
 
 fn vault_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -90,7 +97,7 @@ struct Snip {
 const SNIP: &str = "snip-";
 /// The main window's additionalBrowserArgs in tauri.conf.json, word for word.
 #[cfg(windows)]
-const MAIN_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
+pub(crate) const MAIN_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
 
 #[cfg(windows)]
 fn snip_index(window: &tauri::WebviewWindow) -> Option<usize> {
@@ -479,6 +486,50 @@ fn unlock_present() -> bool {
     false
 }
 
+/// Windows: Vault's window hands its logins to the in-app fill helper while it is unlocked (memory
+/// only), and takes them back when it locks (`None`).
+#[cfg(windows)]
+#[tauri::command]
+fn set_desktop_fill(fill: tauri::State<std::sync::Arc<appfill_win::Fill>>, json: Option<String>) {
+    fill.set(json);
+}
+
+/// Windows: the row picked in the popup (a login id).
+#[cfg(windows)]
+#[tauri::command]
+fn appfill_pick(fill: tauri::State<std::sync::Arc<appfill_win::Fill>>, id: String) {
+    fill.pick(id);
+}
+
+/// Windows: "Save this login" in the popup.
+#[cfg(windows)]
+#[tauri::command]
+fn appfill_save(fill: tauri::State<std::sync::Arc<appfill_win::Fill>>) {
+    fill.save_now();
+}
+
+/// Windows: close the popup (Esc, or a tap outside it).
+#[cfg(windows)]
+#[tauri::command]
+fn appfill_hide(fill: tauri::State<std::sync::Arc<appfill_win::Fill>>) {
+    appfill_win::hide(&fill);
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn set_desktop_fill(json: Option<String>) {
+    let _ = json;
+}
+#[cfg(not(windows))]
+#[tauri::command]
+fn appfill_pick(_id: String) {}
+#[cfg(not(windows))]
+#[tauri::command]
+fn appfill_save() {}
+#[cfg(not(windows))]
+#[tauri::command]
+fn appfill_hide() {}
+
 /// The otpauth:// link Vault was started with (Windows), handed to the window once.
 struct LaunchLink(std::sync::Mutex<Option<String>>);
 
@@ -541,6 +592,8 @@ pub fn run() {
     let builder = tauri::Builder::default().manage(LaunchLink(std::sync::Mutex::new(link_in(&std::env::args().collect::<Vec<_>>()))));
     #[cfg(windows)]
     let builder = builder.manage(Snip::default());
+    #[cfg(windows)]
+    let builder = builder.manage(std::sync::Arc::new(appfill_win::Fill::new()));
     // Starting Vault again (Start menu, shortcut, an otpauth:// link) shows the one already in the tray.
     #[cfg(desktop)]
     let builder = builder
@@ -550,7 +603,14 @@ pub fn run() {
                 let _ = app.emit_to("main", "link", link);
             }
         }))
-        .setup(|app| Ok(tray(app)?))
+        .setup(|app| {
+            #[cfg(windows)]
+            {
+                let fill = app.state::<std::sync::Arc<appfill_win::Fill>>().inner().clone();
+                appfill_win::start(app.handle().clone(), fill);
+            }
+            Ok(tray(app)?)
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
@@ -569,7 +629,8 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             app_version, vault_path, load_vault, save_vault, xl_send, scan_screen, snip_shot, snip_show, snip_decode, snip_done, set_link_handler, take_launch_link, show_window, set_browser_lockdown, browser_lockdown_state, extension_browsers, open_extensions, open_extension_folder,
-            unlock_save, unlock_open, unlock_clear, unlock_present
+            unlock_save, unlock_open, unlock_clear, unlock_present,
+            set_desktop_fill, appfill_pick, appfill_save, appfill_hide
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vault");

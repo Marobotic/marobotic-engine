@@ -89,6 +89,14 @@ export async function showWindow(): Promise<void> {
   if (isDesktopApp) await tauri!<void>("show_window");
 }
 
+// ------------------------------------------------------------------ Windows: filling other apps
+// The Rust side watches the app in front, finds its sign-in fields and shows Vault's list next to
+// them. It gets the same list Android gets, and only while the vault is open (memory only).
+export async function setDesktopFill(index: unknown | null): Promise<void> {
+  if (!isDesktopApp) return;
+  await tauri!<void>("set_desktop_fill", { json: index ? JSON.stringify(index) : null });
+}
+
 // ------------------------------------------------------------------ Android: autofill and links
 // MainActivity adds `VaultAndroid` to the page: the autofill service reads what Vault hands it here,
 // and only while Vault is unlocked (it lives in memory, never on disk).
