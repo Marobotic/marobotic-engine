@@ -15,7 +15,7 @@ server/accounts.ts encrypted per-user Zoho account store
 server/zoho.ts     Zoho provider (OAuth, token refresh, mail, attachments and send)
 ui/                the client (Marochy kit from packages/ui), bundled by build.mjs into dist/
 src-tauri/         the Windows desktop app (Rust + Tauri 2: tray, single-instance, saved session, Downloads)
-icons.py           draws the pixel envelope icon set into src-tauri/icons/
+icons.mjs          draws the pixel envelope icon set into src-tauri/icons/
 installer/         Windows setup, standalone uninstaller and build.ps1 (Inno Setup 6)
 deploy.sh          build, back up /opt/marobotic-letterbox, upload, pm2 restart
 ```
