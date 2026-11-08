@@ -20,6 +20,7 @@ import { recordUse, useCounts } from "../../vault/src/usage.ts";
 import { editCode } from "../../vault/src/codes.ts";
 import * as account from "../../vault/ui/account.ts";
 import { classify, pendingStore, PENDING_TTL, type PendingSave } from "./pending.ts";
+import { askApp, decide as decideBridge, type AppState } from "./bridge.ts";
 import { DEFAULTS, type CodeHit, type Detail, type LoginInput, type Msg, type PkCreate, type PkGet, type Settings, type State, type Summary } from "./messages.ts";
 
 type LoginRow = Item & { data: LoginItem };
@@ -144,9 +145,51 @@ async function opened(email: string) {
 
 async function lock() {
   vault = null; session = null;
+  await chrome.storage.local.remove("viaApp");
   await mem.del(["open", "active"]);
   await forget();
   void tellTabs("locked");
+}
+
+// ------------------------------------------------------------------ the Vault app on this PC
+// While the app is unlocked the extension opens by itself with the app's key (bridge.ts); when the app
+// locks, signs out or quits, a vault the app opened locks too. Locking by hand here keeps it locked
+// until the app has been locked and unlocked again.
+let lastFollow = 0;
+async function followApp(force = false) {
+  await restored;
+  if (!force && Date.now() - lastFollow < 4000) return;
+  lastFollow = Date.now();
+  const app = await askApp();
+  let suppressed = (await mem.get<boolean>("handLocked")) ?? false;
+  if (suppressed && app && !app.error && !app.unlocked) { await mem.del("handLocked"); suppressed = false; }
+  const act = decideBridge(app, { open: !!vault, viaApp: await local.get("viaApp", false), email: vault?.email ?? "", suppressed });
+  if (act === "lock") await lock();
+  else if (act === "adopt" && app) await adopt(app);
+}
+
+async function adopt(app: AppState) {
+  const key = fromBase64(app.key!);
+  const email = app.email!.trim().toLowerCase();
+  const saved = await local.get<VaultFile | null>("file", null);
+  const mine = saved && saved.email === email ? saved : null;
+  let from: VaultFile | null = mine;
+  let adoptedSession: string | null = null;
+  let adoptedRev = 0;
+  if (app.session) {
+    try {
+      const remote = await account.fetchVault(app.session);
+      if (remote) { from = remote.file; adoptedSession = app.session; adoptedRev = remote.rev; }
+    } catch { /* offline, or the app's session ended: this browser's own copy, if it has one */ }
+  }
+  if (!from) return;
+  let opened_: Vault;
+  try { opened_ = Vault.withKey(from, key); } catch { return; }   // not this vault's key: stay locked
+  if (mine && from !== mine) { try { opened_.merge(Vault.withKey(mine, key).toFile().items); } catch { /* an old copy: the server's wins */ } }
+  vault = opened_; session = adoptedSession; rev = adoptedRev; synced = session ? "synced" : "offline";
+  await local.set({ viaApp: true });
+  await opened(email);
+  if (mine && session) void sync();
 }
 
 /** Saved here, then sent to the server; another device's newer changes are merged in first. */
@@ -181,8 +224,11 @@ function sync(): Promise<void> {
 
 // Every minute: the auto-lock is checked, and every few minutes other devices' changes come in.
 chrome.alarms.create("tick", { periodInMinutes: 1 });
-chrome.alarms.onAlarm.addListener(async () => {
+chrome.alarms.create("bridge", { periodInMinutes: 0.5 });
+void followApp(true);   // whenever the worker wakes: open at once if the app is unlocked
+chrome.alarms.onAlarm.addListener(async (alarm) => {
   await restored;
+  if (alarm.name === "bridge") return void followApp(true);
   if (!vault) return;
   const { lockAfter } = await settings();
   const active = (await mem.get<number>("active")) ?? Date.now();
@@ -449,6 +495,8 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
   const tabId = s.tab?.id ?? -1;
   const url = s.url ?? "";
   if (vault) void touch();
+  if (m.t === "state") await followApp();
+  else void followApp();
   switch (m.t) {
     case "settings": return settings();
     case "match": return vault ? matches(url) : { locked: true };
@@ -480,9 +528,9 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
       const email = vault?.email ?? (await local.get("email", ""));
       return { state: vault ? "open" : email ? "locked" : "signedOut", email, synced, settings: await settings() } satisfies State;
     }
-    case "signIn": try { await signIn(m.email, m.password); return { ok: true }; } catch (e) { return { error: (e as Error).message }; }
-    case "lock": await lock(); return { ok: true };
-    case "signOut": await lock(); await chrome.storage.local.remove(["file", "email"]); return { ok: true };
+    case "signIn": try { await signIn(m.email, m.password); await chrome.storage.local.remove("viaApp"); return { ok: true }; } catch (e) { return { error: (e as Error).message }; }
+    case "lock": await mem.set({ handLocked: true }); await lock(); return { ok: true };
+    case "signOut": await mem.set({ handLocked: true }); await lock(); await chrome.storage.local.remove(["file", "email"]); return { ok: true };
     case "sync": await sync(); return { synced };
     case "list": {
       if (!vault) return { locked: true };

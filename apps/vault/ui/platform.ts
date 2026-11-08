@@ -211,3 +211,23 @@ export const quickUnlock = {
     });
   },
 };
+
+// ------------------------------------------------------------------ stay logged in (the Windows app)
+// The sign-in is sealed by Windows (DPAPI) in the native side (stay.rs); Vault then starts with Windows
+// and unlocks by itself. Whether it is on is asked of the native side, never remembered here.
+export const stay = {
+  available: isDesktopApp,
+  present: (): Promise<boolean> => (isDesktopApp ? tauri!<boolean>("stay_present").catch(() => false) : Promise.resolve(false)),
+  save: (email: string, password: string): Promise<{ ok: boolean; error: string }> =>
+    tauri!<void>("stay_save", { email, password }).then(() => ({ ok: true, error: "" }), (e) => ({ ok: false, error: String(e) })),
+  open: (): Promise<{ email: string; password: string } | null> =>
+    tauri!<{ email: string; password: string } | null>("stay_open").catch(() => null),
+  clear: (): Promise<void> => (isDesktopApp ? tauri!<void>("stay_clear").catch(() => {}) : Promise.resolve()),
+};
+
+/** While Vault is unlocked on the PC, the browser extension may open the vault with the same key (stays
+ *  in the app's memory; see bridge.rs). Locking or signing out takes it back. */
+export const bridge = {
+  set: (email: string, key: string, session: string | null) => { if (isDesktopApp) void tauri!("bridge_set", { email, key, session }).catch(() => {}); },
+  clear: () => { if (isDesktopApp) void tauri!("bridge_clear").catch(() => {}); },
+};

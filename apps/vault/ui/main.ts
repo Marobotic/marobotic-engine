@@ -1,6 +1,6 @@
 // Vault's window: sign in with the marobotic account, and the 2FA codes. Everything secret is opened
 // here, on the device; the copy on this PC and the one on the server are both sealed.
-import { init, KDF_V1 } from "@marobotic/crypto";
+import { init, KDF_V1, toBase64 } from "@marobotic/crypto";
 import { totp, normalizeEntry, base32Decode, type OtpEntry, type Algorithm } from "@marobotic/otp";
 import { importText, importPasswordCsv, type ImportResult } from "@marobotic/importers";
 import { Vault, type VaultFile, type Item, type TotpItem, type LoginItem, type PasskeyItem } from "../src/vault.ts";
@@ -124,6 +124,7 @@ function pixelLock(cell = 7): string {
 }
 
 let signedInWith: { email: string; password: string } | null = null;   // only to turn on quick unlock this session
+let stayOn = false;                     // Windows: the sign-in is sealed here, so Vault unlocks by itself at start
 let quickUnlocking = false;
 let autoUnlockAttempted = false;
 let autoUnlock: (() => void) | null = null;
@@ -134,6 +135,7 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
   vault = null;
   session = null;
   signedInWith = null;
+  platform.bridge.clear();
   stopAutoXl();
   platform.setAutofill(null);
   const last = file?.email || localStorage.getItem("vault.email") || "";
@@ -153,9 +155,11 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
         ${create ? `<label class="lab" for="pw2">Confirm password</label><input id="pw2" class="m-field" type="password" autocomplete="new-password">` : ""}
         ${!create && !forgot ? `<a href="#" class="forgot" id="toForgot">Forgot password?</a>` : ""}
         ${forgot ? "" : `<div class="hint">${create ? "At least 8 characters. Your vault is sealed with it on your devices; the server only ever keeps the sealed copy." : "The same account as Hourglass and Jukebox."}</div>`}
+        ${platform.stay.available && !create && !forgot ? `<div class="stay"><span class="m-switch ${stayOn ? "on" : ""}" id="stayIn" role="switch" aria-checked="${stayOn}" tabindex="0"></span><div><b>Stay logged in</b><span>${STAY_NOTE}</span></div></div>` : ""}
         <div class="notice" id="notice"></div>
         <div class="err" id="err">${esc(message)}</div>
         ${quick ? `<button class="m-btn primary" type="button" id="quick">Login using biometrics</button>` : ""}
+        ${stayOn && mode === "signin" ? `<button class="m-btn primary" type="button" id="stayGo">Unlock</button>` : ""}
         <button class="m-btn ${quick ? "" : "primary"}" type="submit">${forgot ? "Send reset link" : create ? "Create account" : "Sign in"}</button>
       </form>
       <div class="other">${forgot ? "Remembered it? " : create ? "Already have an account? " : "New here? "}<a href="#" id="flip">${forgot || create ? "Sign in" : "Create an account"}</a></div>
@@ -165,6 +169,13 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
   app.querySelectorAll<HTMLElement>("[data-mode]").forEach((b) => (b.onclick = () => signInScreen("", b.dataset.mode as "signin" | "create")));
   $("#toForgot")?.addEventListener("click", (e) => { e.preventDefault(); signInScreen("", "forgot"); });
   $("#flip").onclick = (e) => { e.preventDefault(); signInScreen("", forgot || create ? "signin" : "create"); };
+  const staySw = $("#stayIn");
+  if (staySw) {
+    const flip = () => { staySw.classList.toggle("on"); staySw.setAttribute("aria-checked", String(staySw.classList.contains("on"))); };
+    staySw.onclick = flip;
+    staySw.onkeydown = (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); flip(); } };
+  }
+  $("#stayGo")?.addEventListener("click", () => void stayUnlock(err));
   if (!platform.isMobile) $<HTMLInputElement>(last && !forgot ? "#pw" : "#em").focus();
 
   const quickUnlock = async (automatic = false) => {
@@ -218,11 +229,36 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
     await new Promise((r) => setTimeout(r, 30)); // let the label paint before Argon2 runs
     try {
       await openAccount(email, pw, create);
+      if (staySw) await applyStay(staySw.classList.contains("on"));
     } catch (e) {
       btn.disabled = false; btn.textContent = label;
       err((e as Error).message);
     }
   };
+}
+
+const STAY_NOTE = "Vault keeps your sign-in sealed by Windows, opens by itself when you sign in to Windows, and starts with it. Anyone who can use this Windows account can open Vault, so leave it off on a shared PC.";
+
+/** Turns Stay logged in on (seal the sign-in, start with Windows) or off (delete both) for the session just opened. */
+async function applyStay(on: boolean) {
+  if (!platform.stay.available) return;
+  if (!on) { if (stayOn) { await platform.stay.clear(); stayOn = false; } return; }
+  if (!signedInWith) return;
+  const r = await platform.stay.save(signedInWith.email, signedInWith.password);
+  stayOn = r.ok;
+  if (!r.ok) toast(`Couldn't turn on Stay logged in: ${r.error}`);
+}
+
+/** Unlocks with the sealed sign-in. False when it isn't there or no longer works (it is then removed). */
+async function stayUnlock(err: (t: string) => void): Promise<boolean> {
+  const login = await platform.stay.open();
+  if (!login) { stayOn = false; await platform.stay.clear(); signInScreen("Stay logged in was turned off. Sign in to turn it on again."); return false; }
+  try { await openAccount(login.email, login.password); return true; }
+  catch (e) {
+    if (e instanceof account.SignInError) { await platform.stay.clear(); stayOn = false; signInScreen("Your password changed, so Stay logged in was turned off. Sign in with the new one to turn it on again."); }
+    else err((e as Error).message);
+    return false;
+  }
 }
 
 /** On a phone, once: offer to unlock with the fingerprint or screen lock from now on. */
@@ -423,6 +459,7 @@ function showMe(node: HTMLElement): Promise<boolean> {
 }
 
 function homeScreen() {
+  if (vault) platform.bridge.set(vault.email, toBase64(vault.keyBytes()), session);
   app.replaceChildren(h(`
     <div class="top">
       <div class="brand"><span class="logo"></span> Vault</div>
@@ -614,6 +651,11 @@ function settingsModal() {
             <div><b>Browser extension</b><span>Vault for Chrome, Brave and Edge signs in with this same account and syncs on its own (this app doesn't need to be open). It fills logins and 2FA codes, saves new logins and passkeys, and signs in with passkeys; they show up here too.</span></div>
             ${platform.isDesktopApp ? `<button class="m-btn compact" id="extensionSetup">Set up</button>` : ""}
           </div>
+          ${platform.stay.available ? `
+          <div class="set">
+            <div><b>Stay logged in</b><span>${STAY_NOTE} Signing out with Lock now turns it off.</span></div>
+            <span class="m-switch ${stayOn ? "on" : ""}" id="staySet" role="switch" tabindex="0"></span>
+          </div>` : ""}
           ${platform.isDesktopApp ? `
           <div class="set">
             <div><b>Only Vault fills passwords</b><span>Brave, Chrome and Edge stop suggesting and filling the passwords they saved themselves, and their address and card autofill. Windows asks for administrator approval once. Nothing is deleted; the browser says it is "managed" while this is on. Restart the browser after changing it. Move its old passwords in first: export a .csv from the browser, then Import here.<br><span id="lockdownState"></span></span></div>
@@ -659,6 +701,14 @@ function settingsModal() {
     const r = await platform.quickUnlock.save(signedInWith.email, signedInWith.password);
     qs.classList.toggle("on", r.ok);
     toast(r.ok ? "Quick unlock is on" : r.error === "cancelled" ? "Quick unlock stays off" : `Couldn't turn it on: ${r.error}`);
+  };
+  const ss = $("#staySet", back);
+  if (ss) ss.onclick = async () => {
+    const turnOn = !ss.classList.contains("on");
+    if (turnOn && !signedInWith) return toast("Lock Vault and sign in with your password once, then turn this on");
+    await applyStay(turnOn);
+    ss.classList.toggle("on", stayOn);
+    toast(stayOn ? "Stay logged in is on: Vault starts with Windows and opens by itself" : "Stay logged in is off");
   };
   const ld = $("#lockdown", back);
   if (ld) {
@@ -711,7 +761,11 @@ function settingsModal() {
     localStorage.setItem("vault.lockAfterMin", String(lockAfterMin));
     toast(lockAfterMin ? `Vault locks after ${lockLabel(lockAfterMin).replace("After ", "")} without use` : "Vault stays open until you quit or lock it");
   };
-  $("#lockNow", back).onclick = () => { close(); signInScreen("", "signin"); };
+  $("#lockNow", back).onclick = async () => {
+    close();
+    if (stayOn) await applyStay(false);   // signing out forgets the sealed sign-in
+    signInScreen("", "signin");
+  };
   const picDel = $("#picDel", back);
   const showPic = () => void showMe($("#mePic", back)).then((has) => { picDel.hidden = !has || !session; });
   showPic();
@@ -1594,11 +1648,13 @@ setInterval(() => {
     }
     return homeScreen();
   }
+  stayOn = await platform.stay.present();
   const text = await platform.loadVault();
   if (!text) return signInScreen();
   try {
     file = JSON.parse(text) as VaultFile;
     signInScreen();
+    if (stayOn) void stayUnlock(() => {});
   } catch {
     app.replaceChildren(h(`<div class="center">The vault file couldn't be read. It has not been changed.<br><span class="faint">${esc(await platform.vaultPath())}</span></div>`));
   }

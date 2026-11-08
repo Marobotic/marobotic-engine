@@ -172,6 +172,10 @@ details.more summary:hover { color: var(--fg); }
 .signin .switch button { flex: 1; height: 32px; border: 0; background: transparent; color: var(--muted); font: 14px var(--mono); cursor: pointer; }
 .signin .switch button.on { background: var(--surface2); color: var(--fg); font-weight: 700; }
 .signin .lead { font: 13px/1.4 var(--mono); }
+.signin .stay { display: flex; align-items: flex-start; gap: 12px; margin-top: 4px; }
+.signin .stay .m-switch { flex: none; margin-top: 2px; }
+.signin .stay b { display: block; font: 700 14px var(--mono); }
+.signin .stay span:not(.m-switch) { display: block; color: var(--muted); font: 12px/1.45 var(--mono); }
 .signin .lab { margin-top: 4px; }
 .signin .m-field { width: 100%; height: 42px; }
 .signin .forgot { justify-self: end; color: var(--muted); font-size: 12px; text-decoration: none; }

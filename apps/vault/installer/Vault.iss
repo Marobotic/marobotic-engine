@@ -39,6 +39,14 @@ MinVersion=10.0
 
 [Files]
 Source: "{#Payload}\vault.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The browser extension's native messaging host: signs the extension in while the app is unlocked.
+Source: "{#Payload}\vault-host.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Registry]
+; Chrome, Edge and Brave find the host through these per-user keys; vault-host.json (written at install) names the one extension allowed to start it.
+Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\dev.marobotic.vault"; ValueType: string; ValueData: "{app}\vault-host.json"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\dev.marobotic.vault"; ValueType: string; ValueData: "{app}\vault-host.json"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\dev.marobotic.vault"; ValueType: string; ValueData: "{app}\vault-host.json"; Flags: uninsdeletekey
 
 [Icons]
 Name: "{userprograms}\Vault"; Filename: "{app}\vault.exe"; WorkingDir: "{app}"; AppUserModelID: "dev.marobotic.vault"
@@ -57,6 +65,20 @@ var
   OldVersion, LegacyDir: String;
   IsUpdate, Migrated: Boolean;
   HelperCount: Integer;
+
+// The native messaging manifest: the host's path and the one extension (Vault's, by its fixed id) that may start it.
+procedure WriteHostManifest;
+var
+  Exe: String;
+  Lines: TArrayOfString;
+begin
+  Exe := ExpandConstant('{app}\vault-host.exe');
+  StringChangeEx(Exe, '\', '\\', True);
+  SetArrayLength(Lines, 1);
+  Lines[0] := '{"name":"dev.marobotic.vault","description":"Vault: signs the browser extension in while the app is unlocked","path":"' + Exe +
+    '","type":"stdio","allowed_origins":["chrome-extension://dhonkedgjnngkclmpofnejkddphdbnkp/"]}';
+  SaveStringsToFile(ExpandConstant('{app}\vault-host.json'), Lines, False);
+end;
 
 function ShouldLaunch: Boolean;
 begin
@@ -146,8 +168,8 @@ function CloseApp: Boolean;
 var
   Script: String;
 begin
-  Script := '$paths = @(' + PSQuote(ExpandConstant('{app}\vault.exe')) + ', ' + PSQuote(AddBackslash(LegacyDir) + 'vault.exe') + ');' + #13#10 +
-    '$procs = @(Get-CimInstance Win32_Process -Filter "Name=''vault.exe''" | Where-Object { $_.ExecutablePath -and $paths -contains $_.ExecutablePath });' + #13#10 +
+  Script := '$paths = @(' + PSQuote(ExpandConstant('{app}\vault.exe')) + ', ' + PSQuote(AddBackslash(LegacyDir) + 'vault.exe') + ', ' + PSQuote(ExpandConstant('{app}\vault-host.exe')) + ');' + #13#10 +
+    '$procs = @(Get-CimInstance Win32_Process -Filter "Name=''vault.exe'' OR Name=''vault-host.exe''" | Where-Object { $_.ExecutablePath -and $paths -contains $_.ExecutablePath });' + #13#10 +
     'foreach ($proc in $procs) {' + #13#10 +
     '  $p = Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue;' + #13#10 +
     '  if ($p) { Stop-Process -Id $p.Id -Force; if (-not $p.WaitForExit(5000)) { throw ''Vault did not close.'' } }' + #13#10 +
@@ -199,6 +221,7 @@ begin
       RegDeleteKeyIncludingSubkeys(HKCU, LegacyKey);
     end;
     DeleteFile(ExpandConstant('{userdesktop}\Vault.lnk'));
+    WriteHostManifest;
   end;
 end;
 
