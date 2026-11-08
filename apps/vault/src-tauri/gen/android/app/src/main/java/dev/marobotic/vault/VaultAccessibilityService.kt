@@ -50,7 +50,7 @@ class VaultAccessibilityService : AccessibilityService() {
     /** What the list shows now (titles), so a fresh look at the same field moves it instead of redrawing. */
     private var showing = ""
 
-    override fun onServiceConnected() { instance = this }
+    override fun onServiceConnected() { instance = this; OverlayState.remember(this, true); OverlayState.clearNotice(this) }
     override fun onUnbind(intent: Intent?): Boolean { hide(); instance = null; return super.onUnbind(intent) }
     override fun onInterrupt() = hide()
     override fun onDestroy() { hide(); instance = null; super.onDestroy() }
@@ -385,11 +385,7 @@ class VaultAccessibilityService : AccessibilityService() {
             private set
 
         /** Whether this list is turned on (Android's Accessibility settings). */
-        fun enabled(ctx: Context): Boolean {
-            val me = "${ctx.packageName}/${VaultAccessibilityService::class.java.name}"
-            val on = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
-            return on.split(':').any { it.equals(me, true) || it.equals("${ctx.packageName}/.VaultAccessibilityService", true) }
-        }
+        fun enabled(ctx: Context): Boolean = OverlayState.enabled(ctx)
 
         /** The login's 2FA code to the clipboard (marked sensitive), for the sign-in step that asks for it. */
         fun copyCode(ctx: Context, otp: AutofillStore.Otp) {

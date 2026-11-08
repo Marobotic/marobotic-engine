@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- "Keep Vault ready": no battery restrictions, so autofill answers at once -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- after an update or a restart, notice when Android turned the in-app fill switch off -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- that note is a notification (Android 13+ asks once) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- telling browsers apart (they keep Android's own autofill list) -->
     <queries>
@@ -90,6 +94,15 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@style/Theme.vault.Translucent" />
+        <!-- an update (or a restart) turned the in-app fill switch off: one tap back to it -->
+        <receiver
+            android:name=".PackageUpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <provider
           android:name="androidx.core.content.FileProvider"

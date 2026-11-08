@@ -167,7 +167,10 @@ class VaultAutofillService : AutofillService() {
             pkg = f.pkg
         }
         if (pass.isBlank()) return callback.onSuccess()
-        AutofillStore.addSave(AutofillStore.Save(domain?.let { "https://$it" } ?: "", if (domain == null) pkg else "", user.trim(), pass))
+        // The site when it is known (a browser passes it; an app's comes from the app -> site table),
+        // and always the app, so the same login fills that app on the desktop too.
+        val site = domain ?: AutofillStore.appDomain(this, pkg)
+        AutofillStore.addSave(AutofillStore.Save(site?.let { "https://$it" } ?: "", if (domain == null) pkg else "", user.trim(), pass))
         if (AutofillStore.index == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             // Locked: open Vault, which keeps the login as soon as it is unlocked.
             val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)

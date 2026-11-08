@@ -30,6 +30,17 @@ alias `marobotic`) via `src-tauri/gen/android/keystore.properties`. Install on t
   browsers on Google's list (`res/raw/privileged_browsers.json`, from gstatic); any other app must be
   named in the site's `/.well-known/assetlinks.json`. Settings > *Choose Vault* opens *Passwords,
   passkeys & autofill*. Not yet: a fingerprint prompt before using a passkey.
+- **Apps are matched by package and by the app→site table** (`src/apps.ts`, sent as `rules.appDomains`):
+  a login for discord.com fills `com.discord` without anyone adding the package, and a login can carry
+  its own `apps` (Android packages, Windows exes). Saving from an app keeps the package on the login, so
+  the same entry fills the desktop app too.
+- **The in-app fill switch after an update**: an APK update force-stops the app, and Android removes a
+  force-stopped package from `ENABLED_ACCESSIBILITY_SERVICES` (AOSP
+  `AccessibilityManagerService.onPackagesForceStoppedLocked`). Vault cannot write that setting, so it
+  remembers the switch was on (`OverlayState.kt`), reads the real state through the public
+  `AccessibilityManager` API, and a `MY_PACKAGE_REPLACED`/`BOOT_COMPLETED` receiver puts a one-tap
+  notification back to the switch. To keep it on across installs without that tap, run
+  `tools/android-autofill.ps1` after `mdeploy android install` (adb's shell user may write the setting).
 - **Camera**: Add > *Scan with the camera* (getUserMedia + jsQR; the CAMERA permission is asked on first use).
 - **otpauth:// links** open Vault (intent filter on `MainActivity`), which asks before adding the code.
 

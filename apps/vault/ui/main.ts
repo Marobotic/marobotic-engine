@@ -8,6 +8,7 @@ import { ffxivEntries, sendWhenAsked } from "../src/xivlauncher.ts";
 import { generatePassword, hostOf, matchTotp } from "../src/passwords.ts";
 import { siteOf } from "../src/icons.ts";
 import { MULTI, SAME_SIGN_IN, loginsFor, namedSite, siteKey } from "../src/domains.ts";
+import { appDomains, appId, knownAppsForSite, loginApps, siteForApp } from "../src/apps.ts";
 import { allCodes, mergeCodesIntoLogins } from "../src/merge.ts";
 import { importLogins as importLoginsInto } from "../src/importLogins.ts";
 import { byUse, recordUse, useCounts } from "../src/usage.ts";
@@ -38,6 +39,7 @@ let xlRun: AbortController | null = null;
 let filter: "totp" | "login" = "totp";
 let pendingLink: string | null = null;                                         // an otpauth:// link waiting for the vault to open
 let linksOn = localStorage.getItem("vault.links") !== "off";                  // Windows: Vault opens otpauth:// links
+let fillAppsOn = localStorage.getItem("vault.fillApps") !== "off";            // Windows: fill logins in other apps
 const copiedUntil = new Map<string, number>();                                // row id -> when "Copied" goes back to the code
 
 function h(html: string): DocumentFragment {
@@ -138,6 +140,7 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
   platform.bridge.clear();
   stopAutoXl();
   platform.setAutofill(null);
+  platform.setDesktopFill(null);
   const last = file?.email || localStorage.getItem("vault.email") || "";
   const quick = mode === "signin" && platform.quickUnlock.state() === "saved";
   const create = mode === "create", forgot = mode === "forgot";
@@ -662,6 +665,10 @@ function settingsModal() {
             <span class="m-switch" id="lockdown" role="switch" tabindex="0"></span>
           </div>
           <div class="set">
+            <div><b>Fill in Windows apps</b><span>Put the cursor in a sign-in box in an app like Discord or XIVLauncher and Vault shows your login next to it, then fills it without taking the focus from what you're typing. It reads only the sign-in fields of the app in front, and only while Vault is unlocked.</span></div>
+            <span class="m-switch ${fillAppsOn ? "on" : ""}" id="fillApps" role="switch" tabindex="0"></span>
+          </div>
+          <div class="set">
             <div><b>Open 2FA setup links</b><span>When a site offers "Add to authenticator app" (an otpauth:// link), it opens in Vault.</span></div>
             <span class="m-switch ${linksOn ? "on" : ""}" id="links" role="switch" tabindex="0"></span>
           </div>` : ""}
@@ -739,6 +746,16 @@ function settingsModal() {
       await platform.setLinkHandler(linksOn).catch(() => toast("Couldn't change the link setting"));
     };
   }
+  const fillSw = $("#fillApps", back);
+  if (fillSw) {
+    fillSw.onclick = () => {
+      fillAppsOn = !fillAppsOn;
+      localStorage.setItem("vault.fillApps", fillAppsOn ? "on" : "off");
+      fillSw.classList.toggle("on", fillAppsOn);
+      refreshAutofill();
+      toast(fillAppsOn ? "Vault fills sign-in boxes in Windows apps" : "Vault no longer fills Windows apps");
+    };
+  }
   $("#extensionSetup", back)?.addEventListener("click", () => { close(); void extensionSetup(); });
   const af = $("#afState", back);
   if (af) {
@@ -812,7 +829,7 @@ function renderList() {
     rowCache.set(id, { key, row });
     return row;
   };
-  if (filter === "login") for (const i of ls) if (matchesQuery(`${i.data.name} ${i.data.email ?? ""} ${i.data.username} ${i.data.urls.join(" ")}`)) rows.push(cached("l" + i.id, String(i.updated), () => loginRow(i)));
+  if (filter === "login") for (const i of ls) if (matchesQuery(`${i.data.name} ${i.data.email ?? ""} ${i.data.username} ${i.data.urls.join(" ")} ${loginApps(i.data).join(" ")}`)) rows.push(cached("l" + i.id, String(i.updated), () => loginRow(i)));
   const ps = passkeys().sort((a, b) => (a.data.rpName || a.data.rpId).localeCompare(b.data.rpName || b.data.rpId));
   if (filter === "login") for (const i of ps) if (matchesQuery(`${i.data.rpName ?? ""} ${i.data.rpId} ${i.data.username}`)) rows.push(cached("p" + i.id, String(i.updated), () => passkeyRow(i)));
   const ff = new Set(platform.isDesktopApp ? ffxivEntries(ts.map((i) => i.data.otp)) : []);   // sending to XIVLauncher is desktop only
@@ -914,10 +931,11 @@ function loginRow(i: LoginRow): HTMLElement {
   const site = host && host !== d.name.toLowerCase() ? `${d.name} · ${host}` : d.name;
   // The email big when there is one (most sites sign in with it), the username under it.
   const small = d.email && d.username ? `${d.username} · ${site}` : site;
+  const apps = loginApps(d);
   const row = h(`
     <div class="item login" data-login="${i.id}">
       <span class="tileslot"></span>
-      ${whoLines(d.email || d.username, small, !!d.favorite)}
+      ${whoLines(d.email || d.username, apps.length ? `${small} · ${apps.length} app${apps.length === 1 ? "" : "s"}` : small, !!d.favorite)}
       <div class="tools">
         <button class="m-btn subtle compact" data-edit title="Edit">&#xf044;</button>
         <button class="m-btn subtle compact" data-menu title="More">&#xf142;</button>
@@ -1108,8 +1126,8 @@ function codeEditor(t: TotpRow) {
   };
 }
 
-function loginEditor(existing: LoginRow | null) {
-  const d: LoginItem = existing ? { ...existing.data } : { type: "login", name: "", urls: [], username: "", password: "", notes: "" };
+function loginEditor(existing: LoginRow | null, prefill?: Partial<LoginItem>) {
+  const d: LoginItem = existing ? { ...existing.data } : { type: "login", name: "", urls: [], username: "", password: "", notes: "", ...prefill };
   const codes = standaloneCodes();
   let otp: OtpEntry | undefined = codeFor(d);
   const fromLink = !d.otp && otp ? (d.totpId ?? standaloneCodes().find((c) => c.data.otp === otp)?.id) : undefined;   // an older separate code
@@ -1119,7 +1137,9 @@ function loginEditor(existing: LoginRow | null) {
         <header>${existing ? "Edit login" : "New login"} <button class="m-btn subtle compact" type="button" data-close></button></header>
         <div class="content">
           <label class="lab">Name</label><input class="m-field" id="name" value="${esc(d.name)}" placeholder="e.g. GitHub" required>
-          <label class="lab">Website</label><input class="m-field" id="url" value="${esc(d.urls.join(", "))}" placeholder="github.com">
+          <label class="lab">Website</label><input class="m-field" id="url" value="${esc(d.urls.filter((u) => !u.toLowerCase().startsWith("androidapp://")).join(", "))}" placeholder="github.com">
+          <label class="lab">Apps</label><input class="m-field" id="apps" value="${esc(loginApps(d).join(", "))}" placeholder="discord.exe, com.discord" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <div class="faint hint" id="appsHint">The Windows program and the Android app this login fills too. Vault already fills the ones above that sign in to this website.</div>
           <label class="lab">Email</label><input class="m-field" id="email" type="email" value="${esc(d.email ?? "")}" autocomplete="off" autocapitalize="off">
           <label class="lab">Username</label><input class="m-field" id="user" value="${esc(d.username)}" autocomplete="off" autocapitalize="off" placeholder="only if the site has one besides the email">
           <label class="lab">Password</label>
@@ -1138,6 +1158,25 @@ function loginEditor(existing: LoginRow | null) {
       </form>
     </div>`).firstElementChild as HTMLElement;
   document.body.append(back);
+  // The apps line follows the website: the ones Vault already knows for that site, or what's typed.
+  const appsInput = $<HTMLInputElement>("#apps", back);
+  const appsHint = $("#appsHint", back);
+  const paintApps = () => {
+    const typed = appsInput.value.trim();
+    const ids = [...new Set(typed.split(/[\s,]+/).map(appId).filter(Boolean))];
+    if (typed) {
+      appsHint.textContent = ids.length > 1 ? `Fills ${ids.length} apps: ${ids.join(", ")}` : ids.length ? `Fills ${ids[0]}` : "Type a Windows program (discord.exe) or an Android app (com.discord).";
+      return;
+    }
+    const site = $<HTMLInputElement>("#url", back).value.split(/[\s,]+/).filter(Boolean)[0] ?? "";
+    const known = knownAppsForSite(site);
+    appsHint.textContent = known.length
+      ? `Already filled for this website: ${known.join(" and ")}.`
+      : "The Windows program and the Android app this login fills too, e.g. discord.exe or com.discord.";
+  };
+  $("#url", back).addEventListener("input", paintApps);
+  appsInput.addEventListener("input", paintApps);
+  paintApps();
   // The login's code: shown with Remove, or a setup key / link to add, or one of the separate 2FA codes to move in.
   let moveIn = fromLink ?? "";
   const otpBox = $("#otpBox", back);
@@ -1194,6 +1233,10 @@ function loginEditor(existing: LoginRow | null) {
       type: "login",
       name,
       urls: $<HTMLInputElement>("#url", back).value.split(/[\s,]+/).filter(Boolean),
+      ...(() => {
+        const apps = [...new Set($<HTMLInputElement>("#apps", back).value.split(/[\s,]+/).map(appId).filter(Boolean))];
+        return apps.length ? { apps } : {};
+      })(),
       username,
       ...(email ? { email } : {}),
       password: pass.value,
@@ -1522,28 +1565,34 @@ async function readQr(f: File): Promise<string | null> {
 const word = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 const otpOf = (o: OtpEntry) => ({ secret: o.secret, digits: o.digits, period: o.period, algorithm: o.algorithm });
 
-/** What Android's autofill service may offer, handed over while the vault is open (memory only).
- *  `rules` carries the same site-matching tables the browser extension uses. */
+/** What Android's autofill service and the Windows helper may offer, handed over while the vault is
+ *  open (memory only). `rules` carries the same site-matching tables the browser extension uses, plus
+ *  the app -> site table so both natives match apps without a second copy of it. */
 function refreshAutofill() {
-  if (!platform.hasAutofill || !vault) return;
+  if (!vault) return;
+  if (!platform.hasAutofill && !platform.isDesktopApp) return;
   const counts = useCounts(vault);
   const ls = byUse(logins(), counts), cs = otps();
-  platform.setAutofill({
-    rules: { multi: [...MULTI], groups: SAME_SIGN_IN },
+  const payload = {
+    rules: { multi: [...MULTI], groups: SAME_SIGN_IN, appDomains: appDomains() },
     logins: ls.map((l) => {
       const otp = codeFor(l.data);
       // No address saved: the site its name names (the same exact rule the extension uses).
-      const hosts = l.data.urls.length ? l.data.urls.map(hostOf).filter((x) => x && !x.includes(" ")) : [namedSite(l.data.name)].filter(Boolean);
+      const urls = l.data.urls.filter((u) => !u.toLowerCase().startsWith("androidapp://"));
+      const hosts = urls.length ? urls.map(hostOf).filter((x) => x && !x.includes(" ")) : [namedSite(l.data.name)].filter(Boolean);
       return {
         id: l.id, name: l.data.name, username: l.data.username, email: l.data.email ?? "", password: l.data.password, hosts,
+        apps: loginApps(l.data),
         words: [...new Set([word(l.data.name), ...hosts.map((x) => word(siteKey(x).split(".")[0] ?? ""))].filter((w) => w.length > 2))],
         ...(otp ? { otp: otpOf(otp) } : {}),
         uses: counts.get(l.id) ?? 0,
       };
     }),
     codes: cs.map((c) => ({ id: c.id, issuer: nameOf(c), account: c.data.otp.account, words: [word(c.data.otp.issuer), word(nameOf(c))].filter((w) => w.length > 2), otp: otpOf(c.data.otp) })),
-    passkeys: passkeys().map((p) => ({ id: p.id, rpId: p.data.rpId, credentialId: p.data.credentialId, userHandle: p.data.userHandle, username: p.data.username, displayName: p.data.displayName ?? "", privateKeyPkcs8: p.data.privateKeyPkcs8 })),
-  });
+    passkeys: platform.isDesktopApp ? [] : passkeys().map((p) => ({ id: p.id, rpId: p.data.rpId, credentialId: p.data.credentialId, userHandle: p.data.userHandle, username: p.data.username, displayName: p.data.displayName ?? "", privateKeyPkcs8: p.data.privateKeyPkcs8 })),
+  };
+  if (platform.hasAutofill) platform.setAutofill(payload);
+  if (platform.isDesktopApp) void platform.setDesktopFill(fillAppsOn ? payload : null).catch(() => { /* helper off: nothing to fill */ });
 }
 
 /** Logins Android asked to save ("Save to Vault?") while signing in somewhere: kept when the vault is open. */
@@ -1560,17 +1609,22 @@ async function takeAndroidSaves() {
   const saves = platform.takeSaves();
   for (const s of saves) {
     if (!s.password) continue;
-    const site = s.url ? loginsFor(s.url, logins()) : logins().filter((l) => s.app && l.data.urls.includes(`androidapp://${s.app}`));
+    const app = s.app ? appId(s.app) : "";
+    const known = app ? siteForApp(app) : "";
+    const url = s.url || (known ? `https://${known}` : "");
+    const bySite = url ? loginsFor(url, logins()) : [];
+    const site = app ? [...bySite, ...logins().filter((l) => loginApps(l.data).includes(app))] : bySite;
     const who = s.username.toLowerCase();
     const same = s.username ? site.find((l) => l.data.username.toLowerCase() === who || (l.data.email ?? "").toLowerCase() === who) : site.length === 1 ? site[0] : undefined;
     if (same) {
-      if (same.data.password !== s.password) { vault.update(same.id, { ...same.data, password: s.password }); toast(`Password updated · ${same.data.name}`); }
+      const withApp = app && !loginApps(same.data).includes(app) ? { ...same.data, apps: [...loginApps(same.data), app] } : same.data;
+      if (withApp.password !== s.password || withApp !== same.data) { vault.update(same.id, { ...withApp, password: s.password }); toast(`Login updated · ${same.data.name}`); }
       continue;
     }
-    const host = s.url ? hostOf(s.url) : "";
-    const name = host ? (siteKey(host).split(".")[0] ?? host).replace(/^./, (c) => c.toUpperCase()) : (s.app.split(".").filter((p) => !/^(com|org|net|android|app)$/.test(p)).pop() ?? s.app).replace(/^./, (c) => c.toUpperCase());
+    const host = url ? hostOf(url) : "";
+    const name = host ? (siteKey(host).split(".")[0] ?? host).replace(/^./, (c) => c.toUpperCase()) : (app.split(".").filter((p) => !/^(com|org|net|android|app)$/.test(p)).pop() ?? app).replace(/^./, (c) => c.toUpperCase());
     const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.username);
-    vault.add({ type: "login", name, urls: host ? [`https://${host}`] : [`androidapp://${s.app}`], username: isEmail ? "" : s.username, ...(isEmail ? { email: s.username } : {}), password: s.password, notes: "" });
+    vault.add({ type: "login", name, urls: host ? [`https://${host}`] : [], ...(app ? { apps: [app] } : {}), username: isEmail ? "" : s.username, ...(isEmail ? { email: s.username } : {}), password: s.password, notes: "" });
     toast(`Login saved · ${name}`);
   }
   if (saves.length) { await save(); renderList(); }
@@ -1581,6 +1635,22 @@ async function takeAndroidSaves() {
 // ------------------------------------------------------------------ start
 // An otpauth:// link opened while Vault runs (Windows: a second start; Android: MainActivity).
 platform.on("link", (p) => { void platform.showWindow(); offerLink(String(p)); });
+// Windows: a login Vault filled in an app was picked: count it, so the most used comes first.
+platform.on("fill-used", (id) => { void used([String(id)]); });
+// Windows: a login typed into an app's sign-in screen (Discord, XIVLauncher, ...): offer to keep it.
+platform.on("fill-save", (p) => {
+  const v = (p ?? {}) as { name?: string; url?: string; app?: string; username?: string; password?: string };
+  if (!vault || !v.password) return;
+  void platform.showWindow();
+  loginEditor(null, {
+    name: v.name || v.app || "New login",
+    urls: v.url ? [v.url] : [],
+    ...(v.app ? { apps: [appId(v.app)] } : {}),
+    username: v.username ?? "",
+    password: v.password,
+    notes: "",
+  });
+});
 addEventListener("vault-link", async () => { const l = await platform.takeLaunchLink(); if (l) offerLink(l); });
 if (platform.hasAutofill) { setInterval(() => void takeAndroidSaves(), 2000); addEventListener("focus", () => void takeAndroidSaves()); }
 if (platform.isDesktopApp) void platform.setLinkHandler(linksOn).catch(() => {});
