@@ -101,3 +101,5 @@ form.edit input, form.edit textarea { width: 100%; }
 .foot .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { color: var(--st, var(--faint)); }
 #toast { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); background: var(--surface3); border: 1px solid var(--border); padding: 7px 12px; font-size: 12px; white-space: nowrap; }
+label.chk { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--text, #f5f5f5); text-transform: none; letter-spacing: 0; font-size: 12px; }
+label.chk input { width: auto; margin: 0; }

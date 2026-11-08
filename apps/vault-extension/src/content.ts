@@ -182,6 +182,23 @@ function fillLogin(username: string, password: string, anchor?: HTMLInputElement
   if (user && name) setValue(user, name);
   if (pw && password) setValue(pw, password);
   (pw ?? user)?.focus();
+  return pw;
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const buttonsIn = (scope: ParentNode) => [...scope.querySelectorAll<HTMLElement>("button, input[type=submit], [role=button]")].filter((b) => visible(b) && !(b as HTMLButtonElement).disabled);
+
+/** Presses Sign in for a filled sign-in form (never on a sign-up or change-password form). */
+async function signIn(pw: HTMLInputElement) {
+  if (isSignup(pw)) return;
+  await sleep(150);   // frameworks enable the button after the input events
+  const scope = scopeOf(pw);
+  const form = pw.form;
+  const btns = buttonsIn(scope);
+  const go = btns.find((b) => (b as HTMLButtonElement).type === "submit") ?? btns.find((b) => SUBMIT_RE.test(`${b.textContent ?? ""} ${(b as HTMLInputElement).value ?? ""} ${b.getAttribute("aria-label") ?? ""}`));
+  if (go) go.click();
+  else if (form) form.requestSubmit();
+  else pw.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, composed: true }));
 }
 
 function fillCode(code: string, anchor?: HTMLInputElement) {
@@ -367,12 +384,14 @@ async function offerFor(field: HTMLInputElement, why: "focus" | "click" | "input
   });
 }
 
-async function fillFrom(id: string, field?: HTMLInputElement) {
+/** Picking a login fills the name and the password and signs in (unless that is turned off in the settings). */
+async function fillFrom(id: string, field?: HTMLInputElement, submit = true) {
   quiet();
   const r = await send<{ username?: string; email?: string; password?: string; error?: string }>({ t: "fill", id });
   if (r.error) return;
   quiet();
-  fillLogin(r.username ?? "", r.password ?? "", field, r.email ?? "");
+  const pw = fillLogin(r.username ?? "", r.password ?? "", field, r.email ?? "");
+  if (submit && pw && r.password && (await settings()).autoSubmit !== false) await signIn(pw);
 }
 
 document.addEventListener("focusin", (e) => {
@@ -471,30 +490,38 @@ document.addEventListener("keydown", (e) => {
   const t = targetOf(e);
   if (e.key === "Enter" && t instanceof HTMLInputElement) captured(scopeOf(t));   // a picked suggestion never gets here
 }, true);
+// A password typed and the page leaves without any of the above (script-driven sign-ins): keep it too.
+addEventListener("pagehide", () => captured(document));
 
 // ------------------------------------------------------------------ "Save this login?"
 let barEl: HTMLElement | null = null;
+let barTimer = 0;
+/** The prompt stays on every page of the sign-in (the background asks again on each load) until Save, Never, Not now, or `until`. */
 function offerSave(o: Offer) {
+  if (barEl?.isConnected && barEl.dataset.id === o.id) return;
   barEl?.remove();
+  clearTimeout(barTimer);
   const r = shadow();
   barEl = document.createElement("div");
   barEl.className = "bar";
+  barEl.dataset.id = o.id;
   const update = o.state === "changed";
   barEl.innerHTML = `<div class="t">${update ? "Update the password in Vault?" : "Save this login to Vault?"}</div>
     <div class="s">${esc(o.username || "(no username)")} · ${esc(o.name ?? o.site)}</div>
     <div class="row"><button class="quiet" data-x>Not now</button>${update ? "" : `<button data-never>Never here</button>`}<button class="primary" data-save>${update ? "Update" : "Save"}</button></div>`;
-  const done = () => { barEl?.remove(); barEl = null; };
-  barEl.querySelector<HTMLElement>("[data-x]")!.onclick = done;
+  const done = () => { clearTimeout(barTimer); barEl?.remove(); barEl = null; };
+  barEl.querySelector<HTMLElement>("[data-x]")!.onclick = (e) => { if (!e.isTrusted) return; void send({ t: "save", id: o.id, decision: "dismiss" }); done(); };
   barEl.querySelector<HTMLElement>("[data-never]")?.addEventListener("click", (e) => { if (!e.isTrusted) return; void send({ t: "save", id: o.id, decision: "never" }); done(); });
   barEl.querySelector<HTMLElement>("[data-save]")!.onclick = async (e) => {
     if (!e.isTrusted) return;
     const res = await send<{ saved?: string; error?: string; locked?: boolean }>({ t: "save", id: o.id, decision: "save" });
     const s = barEl?.querySelector(".s");
     if (res.saved) { done(); cache = null; }
-    else if (s) s.textContent = res.locked ? "Vault is locked: unlock it in the toolbar, then sign in here again." : `Couldn't save: ${res.error ?? "try again"}`;
+    else if (res.error === "expired") done();
+    else if (s) s.textContent = res.locked ? "Vault is locked: unlock it in the toolbar, then press Save again." : `Couldn't save: ${res.error ?? "try again"}`;
   };
   r.append(barEl);
-  setTimeout(() => barEl?.isConnected && done(), 45_000);
+  barTimer = window.setTimeout(done, Math.max(1000, (o.until ?? Date.now() + 300_000) - Date.now()));
 }
 
 // ------------------------------------------------------------------ from the toolbar and the shortcut
@@ -506,7 +533,10 @@ chrome.runtime.onMessage.addListener((m: { t: string } & Record<string, string>,
     const active = getActiveElement();
     const focused = active instanceof HTMLInputElement ? active : undefined;
     if (focused && kindOf(focused) === "otp" && m.code) fillCode(m.code, focused);
-    else fillLogin(m.username ?? "", m.password ?? "", focused && kindOf(focused) ? focused : undefined, m.email ?? "");
+    else {
+      const pw = fillLogin(m.username ?? "", m.password ?? "", focused && kindOf(focused) ? focused : undefined, m.email ?? "");
+      if (pw && m.password) void settings().then((s) => { if (s.autoSubmit !== false) void signIn(pw); });
+    }
   }
   if (m.t === "fillBest") void fillBest();
   // Unlocked (or locked) in the toolbar: the list under the field changes at once, no reload.
@@ -533,7 +563,31 @@ async function fillBest() {
   if (l) await fillFrom(l.id, focused && kindOf(focused) ? focused : undefined);
 }
 
-if (window === top) void send<Offer | null>({ t: "pending" }).then((o) => o && offerSave(o)).catch(() => {});
+// Asked on every page load; asked again shortly after, because a fast redirect can load this page before the worker has stored the sign-in.
+async function askPending() {
+  for (const gap of [0, 1500, 2500]) {
+    await sleep(gap);
+    const o = await send<Offer | null>({ t: "pending" }).catch(() => null);
+    if (o) return offerSave(o);
+  }
+}
+if (window === top) void askPending();
+
+// A login marked "Sign in automatically" signs in when its site's sign-in page loads: once per page load,
+// and never right after a sign-in was tried on this site in this tab (a failed login page, a redirect loop).
+let autoRan = false;
+async function autoLogin() {
+  if (autoRan || window !== top) return;
+  autoRan = true;
+  const r = await send<{ id: string | null }>({ t: "autoLogin" }).catch(() => ({ id: null }));
+  if (!r.id) return;
+  for (let i = 0; i < 20; i++) {   // up to 5 s for a script-built form
+    const pw = inputs(document).find((x) => x.type === "password" && kindOf(x) === "password" && !x.value);
+    if (pw) { await fillFrom(r.id, pw); return; }
+    await sleep(250);
+  }
+}
+void autoLogin();
 
 // ------------------------------------------------------------------ passkeys (from inject.ts in the page)
 type PkReq = { __vault: "req"; id: number; kind: "create" | "get"; options: PkCreate | PkGet; conditional: boolean };

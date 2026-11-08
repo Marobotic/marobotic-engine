@@ -205,6 +205,7 @@ async function detailScreen(id: string) {
     if (d.password) body.append(field("Password", d.password, { secret: true, copy: d.password }));
     if (d.code) body.append(codeField(d.code.code, d.code.remaining, d.code.period));
     if (d.urls.length) body.append(field("Websites", d.urls.map((u) => `<a href="#" data-url="${esc(u)}">${esc(u)}</a>`).join("<br>"), { html: true }));
+    if (d.autoSignIn) body.append(field("Sign in automatically", "On: signs in when the site's login page opens"));
     if (d.notes) body.append(field("Notes", d.notes));
     acts.append(h(`<button id="edit">&#xf044; Edit</button>`), h(`<button class="primary" id="fill">Fill</button>`));
   } else if (d.kind === "totp") {
@@ -266,6 +267,7 @@ async function editScreen(d: Extract<Detail, { kind: "login" }> | null) {
       ${d?.code ? `<div class="pwrow"><input value="${esc(`${d.code.issuer} · ${d.code.account}`)}" disabled><button type="button" id="rmOtp">Remove</button></div>` : ""}
       <input id="otpKey" placeholder="${d?.code ? "Replace with a new setup key or link" : "Setup key (GHBE AHFH ...) or otpauth:// link"}" autocomplete="off" spellcheck="false">
       <label>Website</label><input id="url" value="${esc(d?.urls.join(", ") ?? host)}" placeholder="example.com">
+      <label class="chk"><input id="auto" type="checkbox" ${d?.autoSignIn ? "checked" : ""}> Sign in automatically when the site's login page opens</label>
       <label>Notes</label><textarea id="notes">${esc(d?.notes ?? "")}</textarea>
       <div class="err" id="err"></div>
     </form></div>`),
@@ -281,7 +283,7 @@ async function editScreen(d: Extract<Detail, { kind: "login" }> | null) {
     const login: LoginInput = {
       ...(d ? { id: d.id } : {}), name: $<HTMLInputElement>("#name").value, username: $<HTMLInputElement>("#user").value, email: $<HTMLInputElement>("#email").value, password: pass.value,
       urls: $<HTMLInputElement>("#url").value.split(/[\s,]+/).filter(Boolean), notes: $<HTMLTextAreaElement>("#notes").value,
-      otpKey: $<HTMLInputElement>("#otpKey").value, removeOtp,
+      otpKey: $<HTMLInputElement>("#otpKey").value, removeOtp, autoSignIn: $<HTMLInputElement>("#auto").checked,
     };
     if (!login.name.trim() && !login.urls.length) return void ($("#err").textContent = "Give it a title or a website.");
     const r = await send<{ ok?: boolean; error?: string }>({ t: "saveLogin", login });
@@ -344,6 +346,7 @@ async function settingsScreen() {
       ${sw("suggest", "Suggest logins", "Under username and password fields on sites you have logins for.")}
       ${sw("suggestCodes", "Suggest 2FA codes", "Under 2FA code fields, with the code for that site.")}
       ${sw("suggestPasswords", "Suggest strong passwords", "Under new-password fields when you sign up or change a password.")}
+      ${sw("autoSubmit", "Sign in when you pick a login", "Picking a login (or Ctrl+Shift+L) fills the name and the password and presses Sign in.")}
       ${sw("offerSave", "Offer to save logins", "After you sign in with a login Vault doesn't have yet, or a changed password.")}
       ${sw("passkeys", "Passkeys in Vault", "Save new passkeys in Vault and sign in with them, on every device. Off: the browser handles passkeys.")}
       <div class="group">Browser</div>
