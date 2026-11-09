@@ -24,11 +24,10 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .top .sync-line { margin: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* 2FA rows: icon | account (big) + service (small) | code | ⋯, the countdown under them */
-.code-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px 12px; padding: 12px 8px 10px 14px; border: 1px solid var(--border); border-left: 3px solid var(--border); margin-bottom: 8px; background: var(--surface); cursor: pointer; transition: background-color 90ms var(--ease); }
-.code-row.ff { border-left-color: var(--gold); }
+.code-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px 12px; padding: 12px 10px 10px 14px; border: 1px solid var(--border); margin-bottom: 8px; background: var(--surface); cursor: pointer; transition: background-color 90ms var(--ease); }
 .code-row:hover { background: var(--surface2); }
 .code-row .code { font: 700 26px var(--mono); letter-spacing: 3px; color: var(--fg); text-align: right; white-space: nowrap; }
-.code-row .code.low { color: color-mix(in srgb, var(--accent) 70%, white); }
+.code-row .code.low { color: color-mix(in srgb, var(--orange) 72%, var(--fg)); }
 .code-row .code.copied, .mini .mono.copied { color: var(--teal); letter-spacing: 1px; }
 .code-row .m-level { grid-column: 1 / -1; height: 3px; margin-right: 6px; }
 /* The countdown bars slide with transform, not width: a width change lays out the whole list, and with
@@ -57,16 +56,15 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .filter button { flex: 1; min-width: 0; height: 32px; }
 .bar .filter.grow { flex: 1 1 260px; }
 .search { width: 100%; margin-bottom: 14px; }
-.item.login { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 11px 8px 10px 14px; border: 1px solid var(--border); border-left: 3px solid var(--teal); margin-bottom: 8px; background: var(--surface); transition: background-color 90ms var(--ease); }
+.item.login { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 11px 10px 10px 14px; border: 1px solid var(--border); margin-bottom: 8px; background: var(--surface); transition: background-color 90ms var(--ease); }
 .item.login:hover { background: var(--surface2); }
-.item.login.passkey { border-left-color: #8A63D2; }
-.kindtag { align-self: center; font-size: 10px; letter-spacing: 1px; color: #b49be6; border: 1px solid #4a3a6e; padding: 1px 6px; margin-right: 4px; }
+.kindtag { align-self: center; display: inline-flex; align-items: center; height: 20px; padding: 0 7px; font: 600 12px var(--mono); letter-spacing: .8px; text-transform: uppercase; color: var(--muted); background: color-mix(in srgb, var(--muted) 16%, transparent); margin-right: 4px; }
 .item.login .tools { display: flex; gap: 2px; }
 .item.login .actions { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .mini { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); cursor: pointer; font: inherit; }
 .mini:hover { border-color: var(--fg); }
 .mini .mono { font: 700 15px var(--mono); letter-spacing: 2px; min-width: 7ch; text-align: left; }
-.mini .mono.low { color: color-mix(in srgb, var(--accent) 70%, white); }
+.mini .mono.low { color: color-mix(in srgb, var(--orange) 72%, var(--fg)); }
 .mini-bar { width: 42px; height: 3px; }
 
 /* login editor */
@@ -148,7 +146,6 @@ details.more summary:hover { color: var(--fg); }
   .top .sync-line, .sync-line, .txt span, .code-row .auto, .settings .set span, details.more summary, .keystate,
   .signin .forgot, .signin .hint, fa .hint { font-size: 13px; }
   label.lab, .pin, fa .m-section { font-size: 12px; }
-  .kindtag { font-size: 11px; }
   .txt b { font-size: 15px; }
   .m-btn.compact { height: 40px; min-width: 40px; padding: 0 12px; font-size: 14px; }
   .bar .m-btn { height: 40px; }
@@ -206,7 +203,7 @@ body:has(.backdrop) { overflow: hidden; }
 }
 
 /* the account's picture, or its initial */
-.me { width: 30px; height: 30px; flex: none; padding: 0; border-radius: 50%; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; background: var(--surface2, #252525); border: 1px solid var(--border); color: var(--muted, #969696); font: 700 13px var(--mono); cursor: pointer; }
+.me { width: 30px; height: 30px; flex: none; padding: 0; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; background: var(--surface2, #252525); border: 1px solid var(--border); color: var(--muted, #969696); font: 700 13px var(--mono); cursor: pointer; }
 .me img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .me.lg { width: 44px; height: 44px; font-size: 18px; cursor: default; }
 
@@ -228,3 +225,18 @@ body:has(.backdrop) { overflow: hidden; }
   .sp-body > .content { padding: 4px 14px 28px; }
   .acct { align-items: flex-start; gap: 14px; }
 }
+
+/* keyboard focus: the accent marks what is focused (the kit's "one accent" rule). Fields keep their
+   border-colour focus, so they drop the ring rather than showing both. */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.m-field:focus-visible, .modal textarea:focus-visible, select:focus-visible { outline: none; }
+.m-switch:focus-visible, .m-seg button:focus-visible, .me:focus-visible { outline-offset: 1px; }
+
+/* windows enter by fading in and scaling up; the settings page slides in from the right. Reduced
+   motion is handled by engine.css. */
+.backdrop { animation: v-fade 110ms var(--ease); }
+.backdrop .m-modal { animation: v-pop 110ms var(--ease); }
+.settings-page { animation: v-page 110ms var(--ease); }
+@keyframes v-fade { from { opacity: 0; } }
+@keyframes v-pop { from { opacity: 0; transform: scale(0.97); } }
+@keyframes v-page { from { opacity: 0; transform: translateX(10px); } }
