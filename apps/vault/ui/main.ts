@@ -933,7 +933,7 @@ function loginRow(i: LoginRow): HTMLElement {
   const small = d.email && d.username ? `${d.username} · ${site}` : site;
   const apps = loginApps(d);
   const row = h(`
-    <div class="item login" data-login="${i.id}">
+    <div class="item login${d.favorite ? " favorite" : ""}" data-login="${i.id}">
       <span class="tileslot"></span>
       ${whoLines(d.email || d.username, apps.length ? `${small} · ${apps.length} app${apps.length === 1 ? "" : "s"}` : small, !!d.favorite)}
       <div class="tools">
@@ -970,7 +970,7 @@ function siteForCode(i: TotpRow): string {
 function codeRow(i: TotpRow, isFf: boolean): HTMLElement {
   const auto = isFf && autoXlId === i.id;
   const row = h(`
-    <div class="code-row ${isFf ? "ff" : ""}" data-id="${i.id}">
+    <div class="code-row${isFf ? " ff" : ""}${i.data.favorite ? " favorite" : ""}" data-id="${i.id}">
       <span class="tileslot"></span>
       ${whoLines(i.data.otp.account, nameOf(i), !!i.data.favorite)}
       <div class="code" data-code>······</div>
