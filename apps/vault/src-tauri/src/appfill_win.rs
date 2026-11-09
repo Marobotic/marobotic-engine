@@ -12,7 +12,7 @@
 //    read (elevated) simply has no fields.
 use crate::autofill::{self, Field, Form, Index};
 use std::sync::atomic::AtomicI32;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{
@@ -52,11 +52,58 @@ const OTP_WORDS: [&str; 6] = [
     "security code",
     "auth code",
 ];
+#[cfg(debug_assertions)]
+const APPFILL_FIXTURE_ENV: &str = "VAULT_APPFILL_FIXTURE";
+#[cfg(debug_assertions)]
+const APPFILL_FIXTURE: &str = r#"{
+  "rules": { "appDomains": { "discord.exe": "localhost" } },
+  "logins": [{
+    "id": "overlay-preview",
+    "name": "Local test",
+    "username": "tester",
+    "email": "tester@localhost",
+    "password": "unused-preview-value",
+    "hosts": ["localhost"],
+    "apps": ["discord.exe"],
+    "uses": 2
+  }, {
+    "id": "overlay-preview-2",
+    "name": "Local test (2)",
+    "username": "tester2",
+    "email": "tester2@localhost",
+    "password": "unused-preview-value-2",
+    "hosts": ["localhost"],
+    "apps": ["discord.exe"],
+    "uses": 1
+  }]
+}"#;
 const VK_ESCAPE: usize = 0x1b;
+const VK_RETURN: u32 = 0x0d;
+const VK_UP: u32 = 0x26;
+const VK_DOWN: u32 = 0x28;
+const VK_BACK: u32 = 0x08;
+const VK_DELETE: u32 = 0x2e;
 static ESC_PRESSED: AtomicBool = AtomicBool::new(false);
 static MOUSE_PRESSED: AtomicBool = AtomicBool::new(false);
 static MOUSE_X: AtomicI32 = AtomicI32::new(0);
 static MOUSE_Y: AtomicI32 = AtomicI32::new(0);
+static PASSWORD_INPUT_TRACKING: AtomicBool = AtomicBool::new(false);
+static PASSWORD_INPUT_SEEN: AtomicBool = AtomicBool::new(false);
+static OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
+static NAV_KEY: AtomicU8 = AtomicU8::new(0);
+
+#[cfg(debug_assertions)]
+fn appfill_fixture() -> Option<Index> {
+    if std::env::var_os(APPFILL_FIXTURE_ENV).is_some() {
+        return serde_json::from_str(APPFILL_FIXTURE).ok();
+    }
+    None
+}
+
+#[cfg(not(debug_assertions))]
+fn appfill_fixture() -> Option<Index> {
+    None
+}
 
 #[derive(Default)]
 struct InputHooks {
@@ -65,45 +112,70 @@ struct InputHooks {
 }
 
 impl InputHooks {
-    fn enable(&mut self) -> bool {
-        // These global hooks run only while an overlay is visible; close() removes both hooks.
-        ESC_PRESSED.store(false, Ordering::Relaxed);
-        MOUSE_PRESSED.store(false, Ordering::Relaxed);
+    fn enable_keyboard(&mut self) -> bool {
         if self.keyboard.is_none() {
             self.keyboard =
                 unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), None, 0) }
                     .ok()
                     .map(|hook| hook.0 as isize);
         }
+        self.keyboard.is_some()
+    }
+
+    fn enable_overlay(&mut self) -> bool {
+        // These global hooks run only while the popup is visible. A keyboard-only hook is used
+        // while an unreadable password field has focus, then removed when that focus ends.
+        ESC_PRESSED.store(false, Ordering::Relaxed);
+        MOUSE_PRESSED.store(false, Ordering::Relaxed);
+        if !self.enable_keyboard() {
+            return false;
+        }
         if self.mouse.is_none() {
             self.mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), None, 0) }
                 .ok()
                 .map(|hook| hook.0 as isize);
         }
-        if self.keyboard.is_some() && self.mouse.is_some() {
-            true
-        } else {
-            false
-        }
+        self.mouse.is_some()
     }
 
-    fn disable(&mut self) -> bool {
-        let was_active = self.keyboard.is_some() || self.mouse.is_some();
+    fn disable_keyboard(&mut self) {
         if let Some(hook) = self.keyboard.take() {
             let _ = unsafe { UnhookWindowsHookEx(HHOOK(hook as *mut core::ffi::c_void)) };
         }
+    }
+
+    fn disable_overlay(&mut self) -> bool {
+        let was_visible = self.mouse.is_some();
         if let Some(hook) = self.mouse.take() {
             let _ = unsafe { UnhookWindowsHookEx(HHOOK(hook as *mut core::ffi::c_void)) };
         }
+        if !PASSWORD_INPUT_TRACKING.load(Ordering::Relaxed) {
+            self.disable_keyboard();
+        }
         ESC_PRESSED.store(false, Ordering::Relaxed);
         MOUSE_PRESSED.store(false, Ordering::Relaxed);
-        was_active
+        OVERLAY_ACTIVE.store(false, Ordering::Relaxed);
+        NAV_KEY.store(0, Ordering::Relaxed);
+        was_visible
+    }
+
+    fn disable(&mut self) {
+        self.disable_keyboard();
+        if let Some(hook) = self.mouse.take() {
+            let _ = unsafe { UnhookWindowsHookEx(HHOOK(hook as *mut core::ffi::c_void)) };
+        }
+        PASSWORD_INPUT_TRACKING.store(false, Ordering::Relaxed);
+        PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
+        OVERLAY_ACTIVE.store(false, Ordering::Relaxed);
+        NAV_KEY.store(0, Ordering::Relaxed);
+        ESC_PRESSED.store(false, Ordering::Relaxed);
+        MOUSE_PRESSED.store(false, Ordering::Relaxed);
     }
 }
 
 impl Drop for InputHooks {
     fn drop(&mut self) {
-        let _ = self.disable();
+        self.disable();
     }
 }
 
@@ -119,9 +191,19 @@ struct Shown {
 
 enum ShownKind {
     /// The list for a sign-in form.
-    Fill { form: Form, fields: Vec<IUIAutomationElement>, exe: String, title: String },
+    Fill {
+        form: Form,
+        fields: Vec<IUIAutomationElement>,
+        exe: String,
+        title: String,
+    },
     /// "Save what was typed?": the values, waiting for Save or Not now.
-    Save { name: String, url: String, user: String, pass: String },
+    Save {
+        name: String,
+        url: String,
+        user: String,
+        pass: String,
+    },
 }
 
 /// A sign-in seen on screen, kept in memory only, so Save can still offer it after the app clears its
@@ -140,26 +222,28 @@ pub struct Fill {
     hide: Mutex<bool>,
     window: Mutex<Option<WebviewWindow>>,
     input_hooks: Mutex<InputHooks>,
+    password_watch: AtomicBool,
 }
 
 impl Fill {
     pub fn new() -> Self {
         Fill {
-            index: Mutex::new(None),
+            index: Mutex::new(appfill_fixture()),
             pick: Mutex::new(None),
             save: Mutex::new(false),
             hide: Mutex::new(false),
             window: Mutex::new(None),
             input_hooks: Mutex::new(InputHooks::default()),
+            password_watch: AtomicBool::new(false),
         }
     }
 
     /// Vault's window hands over the list while it is unlocked; `None` (locking) clears it.
     pub fn set(&self, json: Option<String>) {
-        let parsed = match json {
+        let parsed = appfill_fixture().or_else(|| match json {
             Some(text) if !text.trim().is_empty() => serde_json::from_str::<Index>(&text).ok(),
             _ => None,
-        };
+        });
         let empty = parsed.is_none();
         *self.index.lock().unwrap() = parsed;
         if empty {
@@ -189,13 +273,49 @@ impl Fill {
             .map(|h| h.0 as isize)
     }
     fn close(&self) {
-        let was_active = self.input_hooks.lock().unwrap().disable();
-        if was_active {
+        self.password_watch.store(false, Ordering::Relaxed);
+        PASSWORD_INPUT_TRACKING.store(false, Ordering::Relaxed);
+        PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
+        let was_visible = self.input_hooks.lock().unwrap().disable_overlay();
+        if was_visible {
             if let Some(window) = self.window.lock().unwrap().as_ref() {
                 let _ = window.set_always_on_top(false);
                 let _ = window.hide();
             }
         }
+    }
+
+    fn watch_password_input(&self, watch: bool) -> bool {
+        let was_watching = self.password_watch.swap(watch, Ordering::Relaxed);
+        PASSWORD_INPUT_TRACKING.store(watch, Ordering::Relaxed);
+        if !watch {
+            if !was_watching {
+                return true;
+            }
+            PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
+            let hooks = &mut *self.input_hooks.lock().unwrap();
+            if hooks.mouse.is_none() {
+                hooks.disable_keyboard();
+            }
+            return true;
+        }
+        if !was_watching {
+            PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
+        }
+        let ready = self.input_hooks.lock().unwrap().enable_keyboard();
+        if !ready {
+            self.password_watch.store(false, Ordering::Relaxed);
+            PASSWORD_INPUT_TRACKING.store(false, Ordering::Relaxed);
+            PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
+        }
+        ready
+    }
+
+    fn enable_overlay_input(&self) -> bool {
+        NAV_KEY.store(0, Ordering::Relaxed);
+        let ready = self.input_hooks.lock().unwrap().enable_overlay();
+        OVERLAY_ACTIVE.store(ready, Ordering::Relaxed);
+        ready
     }
 }
 
@@ -223,7 +343,11 @@ fn no_activate(window: &WebviewWindow) {
     let Ok(hwnd) = window.hwnd() else { return };
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            style | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize,
+        );
     }
 }
 
@@ -238,15 +362,28 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
     let mut scan: Option<Scan> = None;
     let mut capture: Option<Capture> = None;
     let mut hidden_for = String::new();
+    let mut password_focus_key = String::new();
+    let mut password_filled_for = String::new();
+    let mut password_filled_seen = false;
 
     loop {
-        std::thread::sleep(Duration::from_millis(if shown.is_some() {
+        let input_watch = PASSWORD_INPUT_TRACKING.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(if shown.is_some() || input_watch {
             80
         } else {
             260
         }));
-        if shown.is_some() {
+        if shown.is_some() || PASSWORD_INPUT_TRACKING.load(Ordering::Relaxed) {
             pump_messages();
+        }
+
+        if shown.is_some() {
+            let key = NAV_KEY.swap(0, Ordering::Acquire);
+            if key != 0 {
+                if let Some(window) = fill.window.lock().unwrap().as_ref() {
+                    let _ = window.emit("fill-nav", key);
+                }
+            }
         }
 
         if ESC_PRESSED.swap(false, Ordering::Relaxed) && shown.is_some() {
@@ -303,10 +440,16 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
         let save_click = std::mem::take(&mut *fill.save.lock().unwrap());
         if pick.is_some() || save_click {
             if let Some(now) = shown.take() {
+                let target = now.target;
                 match (now.kind, pick) {
                     (ShownKind::Fill { form, fields, .. }, Some(id)) => {
                         if let Some(login) = index.logins.iter().find(|l| l.id == id) {
                             fill_form(&form, &fields, login);
+                            password_filled_for = form
+                                .password
+                                .map(|i| format!("{target}|{i}"))
+                                .unwrap_or_default();
+                            password_filled_seen = false;
                             let _ = app.emit_to("main", "fill-used", id);
                         }
                     }
@@ -356,6 +499,7 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
             }
             fill.close();
             scan = None;
+            password_focus_key.clear();
             capture = None;
             continue;
         }
@@ -364,6 +508,9 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
         if !hwnd.0.is_null() && shown.as_ref().is_some_and(|s| s.target != hwnd.0 as isize) {
             fill.close();
             shown = None;
+            password_focus_key.clear();
+            password_filled_for.clear();
+            password_filled_seen = false;
         }
         // The popup itself in front (a click on it, on a window that never activates): keep it up and
         // wait for the pick that click sent.
@@ -374,6 +521,9 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
             fill.close();
             shown = None;
             scan = None;
+            password_focus_key.clear();
+            password_filled_for.clear();
+            password_filled_seen = false;
             continue;
         }
         let exe = process_exe(hwnd);
@@ -381,6 +531,9 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
             fill.close();
             shown = None;
             scan = None;
+            password_focus_key.clear();
+            password_filled_for.clear();
+            password_filled_seen = false;
             continue;
         }
         let title = window_title(hwnd);
@@ -390,6 +543,9 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
             fill.close();
             shown = None;
             scan = None;
+            password_focus_key.clear();
+            password_filled_for.clear();
+            password_filled_seen = false;
             continue;
         };
         let same_focus = scan.as_ref().is_some_and(|s| {
@@ -401,7 +557,20 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
                 })
         });
         if !same_focus {
+            let previous_focus_key = scan.as_ref().map(Scan::focused_key).unwrap_or_default();
             scan = unsafe { scan_window(automation, hwnd, &focused) };
+            let next_focus_key = scan.as_ref().map(Scan::focused_key).unwrap_or_default();
+            if password_filled_seen
+                && previous_focus_key == password_filled_for
+                && next_focus_key != password_filled_for
+            {
+                password_filled_for.clear();
+                password_filled_seen = false;
+            }
+            if next_focus_key != password_focus_key {
+                password_focus_key = next_focus_key;
+                PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
+            }
             // A different window or field is a fresh focus, so a prior dismissal no longer applies.
             if scan.as_ref().is_some_and(|s| s.focused_key() != hidden_for) {
                 hidden_for.clear();
@@ -409,6 +578,7 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
             capture = capture.filter(|c| c.exe == exe && c.at.elapsed() < SAVE_FOR);
         }
         let Some(scan_now) = scan.as_ref() else {
+            fill.watch_password_input(false);
             offer_save(&fill, &index, &exe, &title, capture.as_ref(), &mut shown);
             continue;
         };
@@ -416,6 +586,7 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
         let logins = index.logins_for_app(&exe);
         let Some(form) = autofill::classify(&scan_now.fields) else {
             // The form is gone (signed in) or this is not one.
+            fill.watch_password_input(false);
             offer_save(&fill, &index, &exe, &title, capture.as_ref(), &mut shown);
             continue;
         };
@@ -430,20 +601,74 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
         // Only show while a login box has focus. Passwords already present (including a saved
         // login prefilled by the target app) must never be covered by suggestions.
         let Some(focused_index) = scan_now.focused_index else {
+            fill.watch_password_input(false);
             fill.close();
             shown = None;
             continue;
         };
         if form.user != Some(focused_index) && form.password != Some(focused_index) {
+            fill.watch_password_input(false);
             fill.close();
             shown = None;
             continue;
         }
-        let typed = scan_now.focused_value();
         remember_capture(&mut capture, &exe, scan_now, &form);
-        if form.password == Some(focused_index)
-            && typed.as_deref().is_some_and(|v| !v.trim().is_empty())
-        {
+        let typed_user = form
+            .user
+            .and_then(|i| scan_now.value_at(i))
+            .unwrap_or_default();
+        let exact_saved_user = login_exactly_matches_user(&logins, &typed_user);
+        let password_value = form.password.and_then(|i| scan_now.value_at(i));
+        if form.user == Some(focused_index) && exact_saved_user {
+            fill.close();
+            shown = None;
+            continue;
+        }
+
+        let password_is_unreadable = form.password == Some(focused_index)
+            && scan_now.fields.get(focused_index).is_some_and(|field| {
+                password_value_is_unreadable(field, password_value.as_deref())
+            });
+        let focused_key = scan_now.focused_key();
+        let mut password_filled_by_vault =
+            !password_filled_for.is_empty() && password_filled_for == focused_key;
+        if password_filled_by_vault {
+            password_filled_seen = true;
+            if PASSWORD_INPUT_SEEN.load(Ordering::Relaxed) {
+                // A real keystroke after Vault's fill means the user has taken over this field.
+                password_filled_for.clear();
+                password_filled_seen = false;
+                password_filled_by_vault = false;
+            }
+        }
+        let password_keyboard_ready = fill.watch_password_input(password_is_unreadable);
+        let password_user_typed = password_is_unreadable
+            && password_keyboard_ready
+            && PASSWORD_INPUT_SEEN.load(Ordering::Relaxed);
+        let password_typed = password_has_content(
+            password_value.as_deref(),
+            password_is_unreadable,
+            password_user_typed,
+            password_filled_by_vault,
+        );
+
+        if !password_can_offer(
+            password_is_unreadable,
+            password_keyboard_ready,
+            password_user_typed,
+            password_filled_by_vault,
+        ) {
+            // WPF PasswordBox and similar controls hide their value from UIA. Until a key is typed
+            // since focus (or Vault just filled this field), an empty and a prefilled box look the
+            // same. Stay hidden instead of treating the protected value as empty.
+            if shown.is_some() {
+                fill.close();
+                shown = None;
+                let _ = fill.watch_password_input(true);
+            }
+            continue;
+        }
+        if form.password == Some(focused_index) && password_typed && !password_is_unreadable {
             fill.close();
             shown = None;
             continue;
@@ -460,14 +685,13 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
             continue;
         }
 
-        let password_typed = form
-            .password
-            .is_some_and(|i| scan_now.value_at(i).is_some_and(|v| !v.is_empty()));
-        let save_row = password_typed && !scan_now.user_is_saved(&logins, &form);
-        let typed_user = form
-            .user
-            .and_then(|i| scan_now.value_at(i))
-            .unwrap_or_default();
+        // A protected value can mark the field as typed, but Vault cannot save text UIA hides.
+        let password_readable_and_typed = password_value
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty());
+        let save_row = password_typed
+            && password_readable_and_typed
+            && !scan_now.user_is_saved(&logins, &form);
         let rows: Vec<Row> = logins
             .iter()
             .filter(|l| {
@@ -480,10 +704,16 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
             .take(5)
             .map(|l| {
                 let (title, sub) = autofill::row_for(l, form.email_field);
+                let site = index
+                    .site_for_app(&exe)
+                    .map(str::to_string)
+                    .or_else(|| l.hosts.first().map(|host| index.site_key(host)))
+                    .unwrap_or_default();
                 Row {
                     id: l.id.clone(),
                     title,
                     sub,
+                    site,
                 }
             })
             .collect();
@@ -525,7 +755,8 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
         if shown.as_ref().is_some_and(|s| s.sig == sig) {
             continue;
         }
-        if !show(&fill, &rows, save_row, anchor, target, &protected, "fill") {
+        let shown_now = show(&fill, &rows, save_row, anchor, target, &protected, "fill");
+        if !shown_now {
             fill.close();
             shown = None;
             continue;
@@ -548,10 +779,36 @@ unsafe extern "system" fn keyboard_hook_proc(
     message: windows::Win32::Foundation::WPARAM,
     data: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    if code >= 0 && (message.0 as u32 == WM_KEYDOWN || message.0 as u32 == WM_SYSKEYDOWN) {
+    if code >= 0 {
         let key = *(data.0 as *const windows::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT);
-        if key.vkCode as usize == VK_ESCAPE {
+        let message = message.0 as u32;
+        let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+        let navigation = match key.vkCode {
+            VK_UP => Some(1),
+            VK_DOWN => Some(2),
+            VK_RETURN => Some(3),
+            _ => None,
+        };
+        if OVERLAY_ACTIVE.load(Ordering::Relaxed)
+            && navigation.is_some()
+            && matches!(
+                message,
+                WM_KEYDOWN | WM_SYSKEYDOWN | windows::Win32::UI::WindowsAndMessaging::WM_KEYUP | windows::Win32::UI::WindowsAndMessaging::WM_SYSKEYUP
+            )
+        {
+            if down {
+                NAV_KEY.store(navigation.unwrap(), Ordering::Release);
+            }
+            return windows::Win32::Foundation::LRESULT(1);
+        }
+        if down && key.vkCode as usize == VK_ESCAPE {
             ESC_PRESSED.store(true, Ordering::Relaxed);
+        }
+        if down
+            && PASSWORD_INPUT_TRACKING.load(Ordering::Relaxed)
+            && matches!(key.vkCode, VK_BACK | VK_DELETE | 0x20..=0x5a | 0x60..=0x6f | 0xba..=0xe2 | 0xe7)
+        {
+            PASSWORD_INPUT_SEEN.store(true, Ordering::Relaxed);
         }
     }
     CallNextHookEx(None, code, message, data)
@@ -583,7 +840,9 @@ fn pump_messages() {
 
 fn is_ours(app: &AppHandle, hwnd: HWND) -> bool {
     // The popup is handled before this (a click on it must not close it); these are Vault's other windows.
-    app.webview_windows().iter().any(|(label, w)| label != POPUP && w.hwnd().map(|h| h.0 == hwnd.0).unwrap_or(false))
+    app.webview_windows()
+        .iter()
+        .any(|(label, w)| label != POPUP && w.hwnd().map(|h| h.0 == hwnd.0).unwrap_or(false))
 }
 
 fn process_exe(hwnd: HWND) -> String {
@@ -592,15 +851,29 @@ fn process_exe(hwnd: HWND) -> String {
     if pid == 0 {
         return String::new();
     }
-    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { return String::new() };
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return String::new();
+    };
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
-    let ok = unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_FORMAT(0), PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok();
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .is_ok();
     let _ = unsafe { CloseHandle(handle) };
     if !ok {
         return String::new();
     }
-    String::from_utf16_lossy(&buf[..len as usize]).rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase()
+    String::from_utf16_lossy(&buf[..len as usize])
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 fn window_title(hwnd: HWND) -> String {
@@ -626,7 +899,11 @@ impl Scan {
             if index == focused_index {
                 continue;
             }
-            let Some(element) = self.fields.get(index).and_then(|field| self.elements.get(field.index)) else {
+            let Some(element) = self
+                .fields
+                .get(index)
+                .and_then(|field| self.elements.get(field.index))
+            else {
                 continue;
             };
             if let Ok(rect) = unsafe { element.CurrentBoundingRectangle() } {
@@ -653,9 +930,6 @@ impl Scan {
                 .map(|i| i.to_string())
                 .unwrap_or_default()
         )
-    }
-    fn focused_value(&self) -> Option<String> {
-        unsafe { value_of(self.elements.get(self.focused_index?)?) }
     }
     fn value_at(&self, field_index: usize) -> Option<String> {
         let f = self.fields.get(field_index)?;
@@ -688,7 +962,8 @@ impl Scan {
 }
 
 unsafe fn value_of(element: &IUIAutomationElement) -> Option<String> {
-    let pattern: IUIAutomationValuePattern = element.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+    let pattern: IUIAutomationValuePattern =
+        element.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
     pattern.CurrentValue().ok().map(|v| v.to_string())
 }
 
@@ -779,9 +1054,17 @@ unsafe fn scan_window(
 
 fn remember_capture(capture: &mut Option<Capture>, exe: &str, scan: &Scan, form: &Form) {
     let user = form.user.and_then(|i| scan.value_at(i)).unwrap_or_default();
-    let pass = form.password.and_then(|i| scan.value_at(i)).unwrap_or_default();
+    let pass = form
+        .password
+        .and_then(|i| scan.value_at(i))
+        .unwrap_or_default();
     if pass.len() >= 4 && !user.trim().is_empty() {
-        *capture = Some(Capture { exe: exe.to_string(), user: user.trim().to_string(), pass, at: Instant::now() });
+        *capture = Some(Capture {
+            exe: exe.to_string(),
+            user: user.trim().to_string(),
+            pass,
+            at: Instant::now(),
+        });
     }
 }
 
@@ -827,13 +1110,7 @@ fn offer_save(
         .unwrap_or_default();
     let sig = format!(
         "save|{}|{}|{}|{}|{}|{}|{}",
-        hwnd.0 as isize,
-        c.user,
-        name,
-        rect.left,
-        rect.top,
-        rect.right,
-        rect.bottom
+        hwnd.0 as isize, c.user, name, rect.left, rect.top, rect.right, rect.bottom
     );
     if shown.as_ref().is_some_and(|s| s.sig == sig) {
         return;
@@ -842,6 +1119,7 @@ fn offer_save(
         id: "__save".into(),
         title: format!("Save login for {name}?"),
         sub: c.user.clone(),
+        site: index.site_for_app(exe).unwrap_or_default().to_string(),
     }];
     let height = (rows.len() as i32 + 1) * ROW + 8;
     let save_anchor = RECT {
@@ -871,9 +1149,11 @@ struct Row {
     id: String,
     title: String,
     sub: String,
+    site: String,
 }
 
 fn login_matches_user(login: &autofill::Login, typed: &str) -> bool {
+    let typed = typed.trim();
     if typed.is_empty() {
         return true;
     }
@@ -885,6 +1165,35 @@ fn login_matches_user(login: &autofill::Login, typed: &str) -> bool {
             .iter()
             .any(|v| v.contains(&typed))
             || login.name.to_lowercase().starts_with(&typed))
+}
+
+fn login_exactly_matches_user(logins: &[&autofill::Login], typed: &str) -> bool {
+    !typed.is_empty()
+        && logins
+            .iter()
+            .any(|l| l.username.eq_ignore_ascii_case(typed))
+}
+
+fn password_value_is_unreadable(field: &Field, value: Option<&str>) -> bool {
+    field.is_password && value.map_or(true, str::is_empty)
+}
+
+fn password_can_offer(
+    unreadable: bool,
+    keyboard_ready: bool,
+    user_typed: bool,
+    filled_by_vault: bool,
+) -> bool {
+    !unreadable || (keyboard_ready && user_typed && !filled_by_vault)
+}
+
+fn password_has_content(
+    value: Option<&str>,
+    unreadable: bool,
+    user_typed: bool,
+    filled_by_vault: bool,
+) -> bool {
+    value.is_some_and(|v| !v.trim().is_empty()) || (unreadable && user_typed) || filled_by_vault
 }
 
 fn login_matches_password(
@@ -939,8 +1248,8 @@ fn show(
     {
         return false;
     }
-    let x = anchor.left.min(right - width).max(left);
-    let overlaps_action = |y: i32| {
+    let below_x = anchor.left.min(right - width).max(left);
+    let overlaps_protected = |x: i32, y: i32| {
         let popup = RECT {
             left: x,
             top: y,
@@ -954,12 +1263,23 @@ fn show(
                 && popup.bottom > r.top
         })
     };
-    let below_fits = below + tall <= bottom && !overlaps_action(below);
-    let above_fits = above >= top && !overlaps_action(above);
-    let y = if below_fits {
-        below
+    let below_fits = below + tall <= bottom && !overlaps_protected(below_x, below);
+    let above_fits = above >= top && !overlaps_protected(below_x, above);
+    let side_vertical_fits = bottom - tall >= top;
+    let side_y = anchor.top.max(top).min(bottom - tall);
+    let right_x = anchor.right + 6;
+    let left_x = anchor.left - width - 6;
+    let right_fits =
+        side_vertical_fits && right_x + width <= right && !overlaps_protected(right_x, side_y);
+    let left_fits = side_vertical_fits && left_x >= left && !overlaps_protected(left_x, side_y);
+    let (x, y) = if below_fits {
+        (below_x, below)
     } else if above_fits {
-        above
+        (below_x, above)
+    } else if right_fits {
+        (right_x, side_y)
+    } else if left_fits {
+        (left_x, side_y)
     } else {
         return false;
     };
@@ -967,13 +1287,13 @@ fn show(
     let _ = window.set_position(PhysicalPosition::new(x, y));
     let payload: Vec<serde_json::Value> = rows
         .iter()
-        .map(|r| serde_json::json!({ "id": r.id, "title": r.title, "sub": r.sub }))
+        .map(|r| serde_json::json!({ "id": r.id, "title": r.title, "sub": r.sub, "site": r.site }))
         .collect();
     let _ = window.emit(
         "fill-rows",
         serde_json::json!({ "rows": payload, "save": save_row, "mode": mode }),
     );
-    let hooks_ready = fill.input_hooks.lock().unwrap().enable();
+    let hooks_ready = fill.enable_overlay_input();
     if !hooks_ready {
         fill.close();
         return false;
@@ -1008,13 +1328,16 @@ fn fill_form(form: &Form, fields: &[IUIAutomationElement], login: &autofill::Log
 }
 
 fn set_value(element: &IUIAutomationElement, text: &str) {
-    let pattern: Option<IUIAutomationValuePattern> = unsafe { element.GetCurrentPatternAs(UIA_ValuePatternId).ok() };
+    let pattern: Option<IUIAutomationValuePattern> =
+        unsafe { element.GetCurrentPatternAs(UIA_ValuePatternId).ok() };
     if let Some(pattern) = pattern {
         if unsafe { pattern.SetValue(&BSTR::from(text)) }.is_ok() {
             return;
         }
     }
-    let focused = unsafe { element.CurrentHasKeyboardFocus() }.map(|b| b.as_bool()).unwrap_or(false);
+    let focused = unsafe { element.CurrentHasKeyboardFocus() }
+        .map(|b| b.as_bool())
+        .unwrap_or(false);
     if focused {
         type_text(text);
     }
@@ -1022,7 +1345,8 @@ fn set_value(element: &IUIAutomationElement, text: &str) {
 
 fn type_text(text: &str) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY,
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+        VIRTUAL_KEY,
     };
     let mut inputs: Vec<INPUT> = Vec::new();
     for unit in text.encode_utf16() {
@@ -1033,7 +1357,15 @@ fn type_text(text: &str) {
             }
             inputs.push(INPUT {
                 r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: unit,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
             });
         }
     }
@@ -1045,4 +1377,60 @@ fn type_text(text: &str) {
 /// The page's Esc / a tap outside closes the popup.
 pub fn hide(fill: &Fill) {
     fill.dismiss();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_saved_username_is_suppressed_but_a_partial_match_remains_offerable() {
+        let login = autofill::Login {
+            id: "saved".into(),
+            username: "MaroUser".into(),
+            email: "maro@example.invalid".into(),
+            ..Default::default()
+        };
+        let logins = [&login];
+
+        assert!(login_exactly_matches_user(&logins, "MAROUSER"));
+        assert!(!login_exactly_matches_user(&logins, " marouser "));
+        assert!(!login_exactly_matches_user(&logins, "maro@example.invalid"));
+        assert!(!login_matches_user(&login, "MAROUSeR"));
+        assert!(login_matches_user(&login, "maro"));
+    }
+
+    #[test]
+    fn unreadable_wpf_password_is_not_assumed_empty() {
+        let password = Field {
+            index: 0,
+            labels: "password".into(),
+            is_password: true,
+            focused: true,
+        };
+        let ordinary = Field {
+            is_password: false,
+            ..password.clone()
+        };
+
+        assert!(password_value_is_unreadable(&password, None));
+        assert!(password_value_is_unreadable(&password, Some("")));
+        assert!(!password_value_is_unreadable(&password, Some("typed")));
+        assert!(!password_value_is_unreadable(&ordinary, None));
+    }
+
+    #[test]
+    fn unreadable_password_waits_for_user_input_after_focus() {
+        assert!(!password_can_offer(true, true, false, false));
+        assert!(!password_has_content(None, true, false, false));
+        assert!(!password_has_content(Some(""), true, false, false));
+
+        assert!(password_can_offer(true, true, true, false));
+        assert!(password_has_content(None, true, true, false));
+        assert!(password_has_content(Some(""), true, true, false));
+        assert!(!password_can_offer(true, true, true, true));
+        assert!(password_has_content(None, true, false, true));
+        assert!(password_can_offer(false, false, false, false));
+        assert!(password_has_content(Some("readable"), false, false, false));
+    }
 }
