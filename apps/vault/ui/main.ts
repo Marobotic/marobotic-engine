@@ -665,7 +665,7 @@ function settingsModal() {
           ${platform.isMobile ? "" : `
           <div class="m-section">Browser extension</div>
           <div class="set">
-            <div><b>Browser extension</b><span>Vault for Chrome, Brave and Edge signs in with this same account and syncs on its own (this app doesn't need to be open). It fills logins and 2FA codes, saves new logins and passkeys, and signs in with passkeys; they show up here too.</span></div>
+            <div><b>Fill in Chrome, Brave and Edge</b><span>Fills passwords and 2FA codes, saves new logins and passkeys, and syncs with your Vault account.</span></div>
             <button class="m-btn compact" id="extensionSetup">Install for Chrome/Edge</button>
           </div>
           ${platform.isDesktopApp ? `
