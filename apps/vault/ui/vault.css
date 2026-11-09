@@ -37,6 +37,7 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .code-row .actions { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .code-row .auto { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; cursor: pointer; }
 .empty { padding: 48px 0; text-align: center; color: var(--muted); display: grid; gap: 14px; justify-items: center; }
+.empty:has(.m-btn)::before { content: "\f023"; font: 400 30px/1 var(--mono); color: var(--faint); }   /* a lock above an empty vault, not a no-match search */
 
 /* modal */
 .backdrop { position: fixed; inset: 0; background: color-mix(in srgb, black 55%, transparent); display: grid; place-items: center; padding: 16px; z-index: 10; }
