@@ -55,8 +55,10 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .drop { border: 1px dashed var(--faint); padding: 22px; text-align: center; color: var(--muted); cursor: pointer; }
 .drop:hover { border-color: var(--fg); color: var(--fg); }
 
-#toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: min(560px, calc(100vw - 32px)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-body:has(.backdrop) #toast { top: 16px; bottom: auto; }   /* above a modal's footer, never over a field */
+#toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; width: max-content; max-width: min(560px, calc(100vw - 32px)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Keep feedback visible on the list; overlays own their full surface and never have a toast over a field. */
+body:has(.backdrop) #toast { z-index: 9; }
+body:has(.settings-page) #toast { z-index: 4; }
 .sync-line { margin: -8px 0 14px; font-size: 12px; }
 
 /* toolbar: tabs | search | import */
@@ -81,6 +83,9 @@ body:has(.backdrop) #toast { top: 16px; bottom: auto; }   /* above a modal's foo
 .mini:hover { border-color: var(--fg); }
 .mini .mono { font: 700 15px var(--mono); letter-spacing: 2px; min-width: 7ch; text-align: left; }
 .mini-bar { width: 42px; height: 2px; }
+.item.login .mini { border-color: transparent; background: transparent; padding: 0 8px; }
+.item.login .mini:hover, .item.login .mini:focus-visible { border-color: var(--border); background: var(--bg); }
+.item.login .mini-bar { background: var(--surface3); }
 
 /* login editor */
 .pw { display: flex; gap: 8px; align-items: center; }
@@ -103,6 +108,7 @@ body:has(.backdrop) #toast { top: 16px; bottom: auto; }   /* above a modal's foo
 .settings .set b { display: block; font-size: 14px; }
 .settings .set span { display: block; color: var(--muted); font: 13px/1.5 var(--sans); overflow-wrap: anywhere; max-width: 60ch; }
 .settings .set select.m-field { width: auto; min-width: 150px; cursor: pointer; }
+.settings > .content > .m-section { margin-top: 12px; }
 
 /* right-click / ⋯ menu */
 .menu-backdrop { position: fixed; inset: 0; z-index: 30; }

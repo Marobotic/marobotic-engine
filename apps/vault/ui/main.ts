@@ -629,6 +629,7 @@ function settingsModal() {
       </header>
       <div class="settings sp-body">
         <div class="content">
+          <div class="m-section">Account</div>
           <div class="acct">
             <span class="me xl" id="mePic"></span>
             <div class="acct-txt">
