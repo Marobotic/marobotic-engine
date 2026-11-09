@@ -17,25 +17,28 @@ html, body { overflow-x: hidden; }
 label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2px; text-transform: uppercase; }
 /* a form label sits 4px above its field (the kit's labelGap), not the flat 12px content gap */
 .modal .content > label.lab { margin-bottom: -8px; }
+/* section headers inside a form group their fields, a little tighter than the kit's block spacing */
+.modal .content .m-section { margin: 8px 0 -4px; }
 
 .kit { padding: 18px; background: var(--surface); border: 1px solid var(--border); font: 600 17px/1.7 var(--mono); letter-spacing: 1px; word-spacing: 6px; text-align: center; user-select: all; }
 .check { display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 13px; cursor: pointer; }
 
 /* top bar */
-.top { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; min-width: 0; }
+.top { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; min-width: 0; }
 .top .grow { flex: 1; min-width: 0; }
 .top .sync-line { margin: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* 2FA rows: icon | account (big) + service (small) | code | ⋯, the countdown under them */
-.code-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px 12px; padding: 12px 10px 10px 14px; border: 1px solid var(--border); margin-bottom: 8px; background: var(--surface); cursor: pointer; transition: background-color 90ms var(--ease), border-color 90ms var(--ease); }
+/* 2FA rows: icon | service (big) + account (small) | code | ⋯, the countdown as a 2px line on the bottom edge */
+.code-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px 12px; padding: 12px 10px 12px 14px; border: 1px solid var(--border); margin-bottom: 8px; background: var(--surface); cursor: pointer; position: relative; transition: background-color 90ms var(--ease), border-color 90ms var(--ease); }
 .code-row:hover { background: var(--surface2); border-color: var(--faint); }
-.code-row .code { font: 700 26px var(--mono); letter-spacing: 3px; color: var(--fg); text-align: right; white-space: nowrap; }
-.code-row .code.low { color: color-mix(in srgb, var(--orange) 72%, var(--fg)); }
+.code-row .code { font: 700 26px var(--mono); font-variant-numeric: tabular-nums; letter-spacing: 2px; color: var(--fg); text-align: right; white-space: nowrap; }
+.code-row .code.low, .mini .mono.low { color: var(--orange); }
 .code-row .code.copied, .mini .mono.copied { color: var(--teal); letter-spacing: 1px; }
-.code-row .m-level { grid-column: 1 / -1; height: 3px; margin-right: 6px; }
+.code-row .m-level { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; }
 /* The countdown bars slide with transform, not width: a width change lays out the whole list, and with
-   a hundred codes ticking every second that kept Vault busy all the time. */
-.code-row .m-level > i, .mini-bar > i { width: 100%; transform: scaleX(var(--s, 0)); transform-origin: left; transition: transform 1s linear; }
+   a hundred codes ticking every second that kept Vault busy all the time. Neutral grey, orange at the end. */
+.code-row .m-level > i, .mini-bar > i { width: 100%; transform: scaleX(var(--s, 0)); transform-origin: left; transition: transform 1s linear; background: var(--faint); }
+.code-row .m-level.full > i, .mini-bar.full > i { background: var(--orange); }
 .code-row .actions { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .code-row .auto { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; cursor: pointer; }
 .empty { padding: 48px 0; text-align: center; color: var(--muted); display: grid; gap: 14px; justify-items: center; }
@@ -47,34 +50,37 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .modal .content textarea:focus { border-color: var(--fg); }
 .modal .result { font-size: 13px; color: var(--muted); white-space: pre-wrap; }
 .modal .result.err { color: var(--accent); }
+.m-modal footer { position: sticky; bottom: 0; background: var(--surface); z-index: 1; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .drop { border: 1px dashed var(--faint); padding: 22px; text-align: center; color: var(--muted); cursor: pointer; }
 .drop:hover { border-color: var(--fg); color: var(--fg); }
 
-#toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 20; }
+#toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: min(560px, calc(100vw - 32px)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body:has(.backdrop) #toast { top: 16px; bottom: auto; }   /* above a modal's footer, never over a field */
 .sync-line { margin: -8px 0 14px; font-size: 12px; }
 
-/* toolbar, filter, logins */
-.bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
-.bar .grow { flex: 1 1 220px; min-width: 0; }
-.filter { display: flex; }
-.filter button { flex: 1; min-width: 0; height: 32px; }
-.bar .m-btn { height: 32px; }
-.bar .filter.grow { flex: 1 1 260px; }
-.search { width: 100%; margin-bottom: 14px; }
-.item.login { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 11px 10px 10px 14px; border: 1px solid var(--border); margin-bottom: 8px; background: var(--surface); transition: background-color 90ms var(--ease), border-color 90ms var(--ease); }
+/* toolbar: tabs | search | import */
+.bar { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; flex-wrap: nowrap; }
+.filter { display: flex; flex: none; }
+.filter button { flex: 1; min-width: 0; height: 36px; }
+.bar .m-btn { height: 36px; flex: none; }
+.searchbox { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; }
+.searchbox .s-ic { position: absolute; left: 11px; color: var(--faint); pointer-events: none; font-size: 13px; }
+.searchbox .m-field { width: 100%; height: 36px; padding-left: 32px; padding-right: 56px; }
+.searchbox .s-key { position: absolute; right: 9px; color: var(--faint); font: 11px var(--mono); border: 1px solid var(--border); padding: 0 5px; pointer-events: none; }
+.item.login { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 8px 14px; min-height: 56px; border: 1px solid var(--border); margin-bottom: 8px; background: var(--surface); transition: background-color 90ms var(--ease), border-color 90ms var(--ease); }
 .item.login:hover { background: var(--surface2); border-color: var(--faint); }
 /* pinned entries carry a gold bar, the theme's "pinned" state (same idea as .m-card.stripe) */
 .item.login.favorite, .code-row.favorite { position: relative; }
 .item.login.favorite::before, .code-row.favorite::before { content: ""; position: absolute; left: 1px; top: 1px; bottom: 1px; width: 4px; background: var(--gold); }
 .kindtag { align-self: center; display: inline-flex; align-items: center; height: 20px; padding: 0 7px; font: 600 12px var(--mono); letter-spacing: .8px; text-transform: uppercase; color: var(--muted); background: color-mix(in srgb, var(--muted) 16%, transparent); margin-right: 4px; }
-.item.login .tools { display: flex; gap: 2px; }
-.item.login .actions { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 8px; }
+.item.login .tools { display: flex; gap: 2px; align-items: center; }
+.item.login .tools .hover { display: none; }
+.item.login:hover .tools .hover, .item.login:focus-within .tools .hover { display: inline-flex; }
 .mini { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); cursor: pointer; font: inherit; }
 .mini:hover { border-color: var(--fg); }
 .mini .mono { font: 700 15px var(--mono); letter-spacing: 2px; min-width: 7ch; text-align: left; }
-.mini .mono.low { color: color-mix(in srgb, var(--orange) 72%, var(--fg)); }
-.mini-bar { width: 42px; height: 3px; }
+.mini-bar { width: 42px; height: 2px; }
 
 /* login editor */
 .pw { display: flex; gap: 8px; align-items: center; }
@@ -95,7 +101,7 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .settings .set:first-child { border-top: 0; padding-top: 4px; }
 .settings .set > div { flex: 1; min-width: 0; }
 .settings .set b { display: block; font-size: 14px; }
-.settings .set span { display: block; color: var(--muted); font: 12px/1.45 var(--sans); overflow-wrap: anywhere; }
+.settings .set span { display: block; color: var(--muted); font: 13px/1.5 var(--sans); overflow-wrap: anywhere; max-width: 60ch; }
 .settings .set select.m-field { width: auto; min-width: 150px; cursor: pointer; }
 
 /* right-click / ⋯ menu */
@@ -141,10 +147,11 @@ details.more > .hint { margin-top: 4px; }
   .top { gap: 10px; margin-bottom: 14px; }
   .top #settings .lbl { display: none; }
   .bar { flex-wrap: nowrap; }
-  .bar .filter.grow { flex: 1 1 0; min-width: 0; }
-  .bar .m-btn { flex: none; height: 32px; }
+  .bar .m-btn { flex: none; }
+  .bar .m-btn .lbl { display: none; }
+  .searchbox .s-key { display: none; }
   .row3 { grid-template-columns: 1fr 1fr; }
-  .code-row, .item.login { gap: 6px 10px; padding: 10px 4px 9px 10px; }
+  .code-row, .item.login { gap: 6px 10px; padding: 8px 10px; }
   .code-row .code { font-size: 21px; letter-spacing: 1.5px; }
   .tile { width: 32px; height: 32px; font-size: 12px; }
   .tile.icon { padding: 5px; }
@@ -168,6 +175,7 @@ details.more > .hint { margin-top: 4px; }
   .tile { width: 36px; height: 36px; font-size: 13px; }
   .tile.icon img { width: 26px; height: 26px; }
   .me { width: 40px; height: 40px; font-size: 15px; }
+  .item.login .tools .hover { display: inline-flex; }   /* no hover on touch: keep edit/menu visible */
 }
 
 /* a login's one-time code in its editor */
