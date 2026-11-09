@@ -15,6 +15,8 @@ html, body { overflow-x: hidden; }
 .gate .m-field, .modal .m-field, .modal textarea { width: 100%; }
 .gate .err { color: color-mix(in srgb, var(--accent) 60%, white); font-size: 13px; min-height: 18px; }
 label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2px; text-transform: uppercase; }
+/* a form label sits 4px above its field (the kit's labelGap), not the flat 12px content gap */
+.modal .content > label.lab { margin-bottom: -8px; }
 
 .kit { padding: 18px; background: var(--surface); border: 1px solid var(--border); font: 600 17px/1.7 var(--mono); letter-spacing: 1px; word-spacing: 6px; text-align: center; user-select: all; }
 .check { display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 13px; cursor: pointer; }
@@ -67,7 +69,7 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .item.login.favorite::before, .code-row.favorite::before { content: ""; position: absolute; left: 1px; top: 1px; bottom: 1px; width: 4px; background: var(--gold); }
 .kindtag { align-self: center; display: inline-flex; align-items: center; height: 20px; padding: 0 7px; font: 600 12px var(--mono); letter-spacing: .8px; text-transform: uppercase; color: var(--muted); background: color-mix(in srgb, var(--muted) 16%, transparent); margin-right: 4px; }
 .item.login .tools { display: flex; gap: 2px; }
-.item.login .actions { grid-column: 2 / -1; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.item.login .actions { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 8px; }
 .mini { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); cursor: pointer; font: inherit; }
 .mini:hover { border-color: var(--fg); }
 .mini .mono { font: 700 15px var(--mono); letter-spacing: 2px; min-width: 7ch; text-align: left; }
@@ -118,6 +120,12 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .row2 > div, .row3 > div { display: grid; gap: 6px; min-width: 0; }
 details.more summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 details.more summary:hover { color: var(--fg); }
+/* the expander's fields line up like the rest of the form: label 4px over its field, groups 12px apart */
+details.more { margin-top: 2px; }
+details.more > summary { margin-bottom: 12px; }
+details.more > label.lab { display: block; margin: 12px 0 4px; }
+details.more > label.lab:first-of-type { margin-top: 0; }
+details.more > .hint { margin-top: 4px; }
 .modal p.sans { margin: 0; color: var(--muted); line-height: 1.5; }
 
 /* camera QR scanner (phones) */
