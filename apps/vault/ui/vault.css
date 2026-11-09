@@ -43,6 +43,7 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .modal .content textarea { min-height: 110px; padding: 10px 11px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); font: 13px var(--mono); resize: vertical; outline: none; }
 .modal .content textarea:focus { border-color: var(--fg); }
 .modal .result { font-size: 13px; color: var(--muted); white-space: pre-wrap; }
+.modal .result.err { color: var(--accent); }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .drop { border: 1px dashed var(--faint); padding: 22px; text-align: center; color: var(--muted); cursor: pointer; }
 .drop:hover { border-color: var(--fg); color: var(--fg); }

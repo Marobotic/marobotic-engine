@@ -1119,7 +1119,7 @@ function codeEditor(t: TotpRow) {
         issuer: val("issuer"), account: val("account"), secret: val("secret"),
         digits: Number(val("digits")), period: Number(val("period")), algorithm: val("algorithm") as Algorithm,
       });
-    } catch (e) { $("#result", back).textContent = (e as Error).message; return; }
+    } catch (e) { const r = $("#result", back); r.textContent = (e as Error).message; r.classList.add("err"); return; }
     await save();
     toast(`Saved · ${val("name") || val("issuer") || "2FA code"}`);
     close();
@@ -1219,7 +1219,7 @@ function loginEditor(existing: LoginRow | null, prefill?: Partial<LoginItem>) {
   $<HTMLFormElement>("form", back).onsubmit = async (ev) => {
     ev.preventDefault();
     const name = $<HTMLInputElement>("#name", back).value.trim();
-    if (!name) return void ($("#result", back).textContent = "Give it a name.");
+    if (!name) { const r = $("#result", back); r.textContent = "Give it a name."; r.classList.add("err"); return; }
     const username = $<HTMLInputElement>("#user", back).value.trim();
     const email = $<HTMLInputElement>("#email", back).value.trim();
     const typed = back.querySelector<HTMLInputElement>("#otpKey")?.value.trim() ?? "";
@@ -1227,7 +1227,7 @@ function loginEditor(existing: LoginRow | null, prefill?: Partial<LoginItem>) {
       try {
         if (/^otpauth/i.test(typed)) { const r = importText(typed); if (!r.entries[0]) throw new Error(r.skipped[0] ?? "that link has no 2FA code"); otp = r.entries[0]; }
         else { const k = checkKey(typed); if (!k.ok) throw new Error(k.message); otp = normalizeEntry({ issuer: name, account: email || username, secret: k.clean }); }
-      } catch (e) { return void ($("#result", back).textContent = `One-time code: ${(e as Error).message}`); }
+      } catch (e) { const r = $("#result", back); r.textContent = `One-time code: ${(e as Error).message}`; r.classList.add("err"); return; }
     }
     const data: LoginItem = {
       type: "login",
