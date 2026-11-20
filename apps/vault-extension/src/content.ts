@@ -341,14 +341,14 @@ function fitting(field: HTMLInputElement, kind: Kind, logins: LoginHit[]): Login
   return exact.length ? exact : logins.filter((l) => l.username.toLowerCase().startsWith(user) || l.email.toLowerCase().startsWith(user));
 }
 
-/** Right after Vault fills a field (or the list is dismissed), focus moving around doesn't reopen it. */
+/** Right after Vault fills a field, focus moving around doesn't reopen it. A field clicked away from
+ *  stays dismissed: focusing, clicking or typing in it does nothing until a double-click on it. */
 let quietUntil = 0;
 let dismissed: HTMLInputElement | null = null;
 const quiet = (ms = 1500) => { quietUntil = Date.now() + ms; closeBox(); };
 
 async function offerFor(field: HTMLInputElement, why: "focus" | "click" | "input") {
-  if (Date.now() < quietUntil || (dismissed === field && why !== "click")) return;
-  if (why === "click") dismissed = null;
+  if (Date.now() < quietUntil || dismissed === field) return;
   const kind = kindOf(field);
   if (!kind) return;
   const s = await settings();
@@ -380,18 +380,19 @@ async function offerFor(field: HTMLInputElement, why: "focus" | "click" | "input
   openBox(field, "sign in", (add) => {
     if (m.locked) return add(lockedHtml, unlock);
     for (const p of keys) add(passkeyHtml(p), () => { quiet(); void usePasskey(p.id); });
-    for (const l of fit) add(loginHtml(l), () => void fillFrom(l.id, field));
+    for (const l of fit) add(loginHtml(l), () => void fillFrom(l.id, field, false));
   });
 }
 
-/** Picking a login fills the name and the password and signs in (unless that is turned off in the settings). */
-async function fillFrom(id: string, field?: HTMLInputElement, submit = true) {
+/** Picking a login only fills the name and the password; signing in is for the toolbar fill and the
+ *  opt-in automatic sign-in, because a picked suggestion can come before a captcha has finished. */
+async function fillFrom(id: string, field?: HTMLInputElement, submit = false) {
   quiet();
   const r = await send<{ username?: string; email?: string; password?: string; error?: string }>({ t: "fill", id });
   if (r.error) return;
   quiet();
   const pw = fillLogin(r.username ?? "", r.password ?? "", field, r.email ?? "");
-  if (submit && pw && r.password && (await settings()).autoSubmit !== false) await signIn(pw);
+  if (submit && pw && r.password) await signIn(pw);
 }
 
 document.addEventListener("focusin", (e) => {
@@ -404,6 +405,19 @@ document.addEventListener("focusin", (e) => {
 document.addEventListener("click", (e) => {
   const t = targetOf(e);
   if (t instanceof HTMLInputElement && kindOf(t) && !(box && t === boxFor)) void offerFor(t, "click");
+}, true);
+// A click anywhere else closes the list, and that field stays dismissed (a different field opens as usual).
+document.addEventListener("pointerdown", (e) => {
+  if (!box || !boxFor) return;
+  const path = e.composedPath?.() ?? [];
+  if (path.includes(boxFor) || (host && path.includes(host))) return;   // the field it belongs to, or the list
+  dismissed = boxFor;
+  closeBox();
+}, true);
+// Double-clicking a field shows the list again after it was dismissed.
+document.addEventListener("dblclick", (e) => {
+  const t = targetOf(e);
+  if (t instanceof HTMLInputElement && kindOf(t)) { dismissed = null; quietUntil = 0; void offerFor(t, "click"); }
 }, true);
 // Typing narrows the list, or closes it when nothing fits.
 let typing = 0;
@@ -535,7 +549,7 @@ chrome.runtime.onMessage.addListener((m: { t: string } & Record<string, string>,
     if (focused && kindOf(focused) === "otp" && m.code) fillCode(m.code, focused);
     else {
       const pw = fillLogin(m.username ?? "", m.password ?? "", focused && kindOf(focused) ? focused : undefined, m.email ?? "");
-      if (pw && m.password) void settings().then((s) => { if (s.autoSubmit !== false) void signIn(pw); });
+      if (pw && m.password) void signIn(pw);
     }
   }
   if (m.t === "fillBest") void fillBest();
@@ -560,7 +574,7 @@ async function fillBest() {
     return;
   }
   const l = m.logins?.[0];
-  if (l) await fillFrom(l.id, focused && kindOf(focused) ? focused : undefined);
+  if (l) await fillFrom(l.id, focused && kindOf(focused) ? focused : undefined, false);
 }
 
 // Asked on every page load; asked again shortly after, because a fast redirect can load this page before the worker has stored the sign-in.
@@ -583,7 +597,7 @@ async function autoLogin() {
   if (!r.id) return;
   for (let i = 0; i < 20; i++) {   // up to 5 s for a script-built form
     const pw = inputs(document).find((x) => x.type === "password" && kindOf(x) === "password" && !x.value);
-    if (pw) { await fillFrom(r.id, pw); return; }
+    if (pw) { await fillFrom(r.id, pw, true); return; }
     await sleep(250);
   }
 }
