@@ -40,6 +40,8 @@ let filter: "totp" | "login" = "totp";
 let pendingLink: string | null = null;                                         // an otpauth:// link waiting for the vault to open
 let linksOn = localStorage.getItem("vault.links") !== "off";                  // Windows: Vault opens otpauth:// links
 let fillAppsOn = localStorage.getItem("vault.fillApps") !== "off";            // Windows: fill logins in other apps
+/** Browser-only preview (?dev): a sample vault, shown with the desktop app's rows. Never in the app. */
+const devPreview = !platform.inApp && location.search.includes("dev");
 const copiedUntil = new Map<string, number>();                                // row id -> when "Copied" goes back to the code
 
 function h(html: string): DocumentFragment {
@@ -473,7 +475,7 @@ async function copy(text: string, said: string, clearAfter = 0): Promise<boolean
   return true;
 }
 
-const myEmail = () => file?.email || localStorage.getItem("vault.email") || "";
+const myEmail = () => file?.email || vault?.email || localStorage.getItem("vault.email") || "";
 let picShown: Promise<string | null> | null = null;   // the account picture, looked up once per change
 /** The account's picture in `node`, or its initial until (or unless) there is one; true when there is. */
 function showMe(node: HTMLElement): Promise<boolean> {
@@ -490,32 +492,49 @@ function showMe(node: HTMLElement): Promise<boolean> {
   });
 }
 
+/** The settings gear: Hourglass's Material outlined vector, the same in every app. */
+const GEAR = `<svg class="ecosystem-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.43 12.98 c0.04 -0.32 0.07 -0.64 0.07 -0.98 c0 -0.34 -0.03 -0.66 -0.07 -0.98 l2.11 -1.65 c0.19 -0.15 0.24 -0.42 0.12 -0.64 l-2.0 -3.46 c-0.09 -0.16 -0.26 -0.25 -0.44 -0.25 c-0.06 0 -0.12 0.01 -0.17 0.03 l-2.49 1 c-0.52 -0.4 -1.08 -0.73 -1.69 -0.98 l-0.38 -2.65 C14.46 2.18 14.25 2 14.0 2 h-4.0 c-0.25 0 -0.46 0.18 -0.49 0.42 l-0.38 2.65 c-0.61 0.25 -1.17 0.59 -1.69 0.98 l-2.49 -1.0 c-0.06 -0.02 -0.12 -0.03 -0.18 -0.03 c-0.17 0 -0.34 0.09 -0.43 0.25 l-2.0 3.46 c-0.13 0.22 -0.07 0.49 0.12 0.64 l2.11 1.65 c-0.04 0.32 -0.07 0.65 -0.07 0.98 c0 0.33 0.03 0.66 0.07 0.98 l-2.11 1.65 c-0.19 0.15 -0.24 0.42 -0.12 0.64 l2 3.46 c0.09 0.16 0.26 0.25 0.44 0.25 c0.06 0 0.12 -0.01 0.17 -0.03 l2.49 -1.0 c0.52 0.4 1.08 0.73 1.69 0.98 l0.38 2.65 c0.03 0.24 0.24 0.42 0.49 0.42 h4.0 c0.25 0 0.46 -0.18 0.49 -0.42 l0.38 -2.65 c0.61 -0.25 1.17 -0.59 1.69 -0.98 l2.49 1 c0.06 0.02 0.12 0.03 0.18 0.03 c0.17 0 0.34 -0.09 0.43 -0.25 l2 -3.46 c0.12 -0.22 0.07 -0.49 -0.12 -0.64 l-2.11 -1.65 z M17.45 11.27 c0.04 0.31 0.05 0.52 0.05 0.73 c0 0.21 -0.02 0.43 -0.05 0.73 l-0.14 1.13 l0.89 0.7 l1.08 0.84 l-0.7 1.21 l-1.27 -0.51 l-1.04 -0.42 l-0.9 0.68 c-0.43 0.32 -0.84 0.56 -1.25 0.73 l-1.06 0.43 l-0.16 1.13 l-0.2 1.35 h-1.4 l-0.19 -1.35 l-0.16 -1.13 l-1.06 -0.43 c-0.43 -0.18 -0.83 -0.41 -1.23 -0.71 l-0.91 -0.7 l-1.06 0.43 l-1.27 0.51 l-0.7 -1.21 l1.08 -0.84 l0.89 -0.7 l-0.14 -1.13 c-0.03 -0.31 -0.05 -0.54 -0.05 -0.74 s0.02 -0.43 0.05 -0.73 l0.14 -1.13 l-0.89 -0.7 l-1.08 -0.84 l0.7 -1.21 l1.27 0.51 l1.04 0.42 l0.9 -0.68 c0.43 -0.32 0.84 -0.56 1.25 -0.73 l1.06 -0.43 l0.16 -1.13 l0.2 -1.35 h1.39 l0.19 1.35 l0.16 1.13 l1.06 0.43 c0.43 0.18 0.83 0.41 1.23 0.71 l0.91 0.7 l1.06 -0.43 l1.27 -0.51 l0.7 1.21 l-1.07 0.85 l-0.89 0.7 l0.14 1.13 z M12.0 8.0 c-2.21 0 -4.0 1.79 -4.0 4.0 s1.79 4.0 4.0 4.0 s4.0 -1.79 4.0 -4.0 s-1.79 -4.0 -4.0 -4.0 z M12.0 14.0 c-1.1 0 -2.0 -0.9 -2.0 -2.0 s0.9 -2.0 2 -2.0 s2 0.9 2 2 s-0.9 2 -2.0 2 z"/></svg>`;
+
 function homeScreen() {
   if (vault) platform.bridge.set(vault.email, toBase64(vault.keyBytes()), session);
   keepBoot();
+  const codes = filter === "totp";
   app.replaceChildren(h(`
-    <div class="top">
-      <div class="brand"><span class="logo"></span> Vault</div>
-      <div class="m-sync sync-line grow" id="sync" style="--state: var(--faint)">${session ? "Syncing…" : `Offline - saved on ${here}`}</div>
-      <button class="me" id="me" type="button" title="Account" aria-label="Account"></button>
-      <button class="m-btn subtle compact" id="settings" title="Settings" aria-label="Settings"><svg class="ecosystem-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.43 12.98 c0.04 -0.32 0.07 -0.64 0.07 -0.98 c0 -0.34 -0.03 -0.66 -0.07 -0.98 l2.11 -1.65 c0.19 -0.15 0.24 -0.42 0.12 -0.64 l-2.0 -3.46 c-0.09 -0.16 -0.26 -0.25 -0.44 -0.25 c-0.06 0 -0.12 0.01 -0.17 0.03 l-2.49 1 c-0.52 -0.4 -1.08 -0.73 -1.69 -0.98 l-0.38 -2.65 C14.46 2.18 14.25 2 14.0 2 h-4.0 c-0.25 0 -0.46 0.18 -0.49 0.42 l-0.38 2.65 c-0.61 0.25 -1.17 0.59 -1.69 0.98 l-2.49 -1.0 c-0.06 -0.02 -0.12 -0.03 -0.18 -0.03 c-0.17 0 -0.34 0.09 -0.43 0.25 l-2.0 3.46 c-0.13 0.22 -0.07 0.49 0.12 0.64 l2.11 1.65 c-0.04 0.32 -0.07 0.65 -0.07 0.98 c0 0.33 0.03 0.66 0.07 0.98 l-2.11 1.65 c-0.19 0.15 -0.24 0.42 -0.12 0.64 l2 3.46 c0.09 0.16 0.26 0.25 0.44 0.25 c0.06 0 0.12 -0.01 0.17 -0.03 l2.49 -1.0 c0.52 0.4 1.08 0.73 1.69 0.98 l0.38 2.65 c0.03 0.24 0.24 0.42 0.49 0.42 h4.0 c0.25 0 0.46 -0.18 0.49 -0.42 l0.38 -2.65 c0.61 -0.25 1.17 -0.59 1.69 -0.98 l2.49 1 c0.06 0.02 0.12 0.03 0.18 0.03 c0.17 0 0.34 -0.09 0.43 -0.25 l2 -3.46 c0.12 -0.22 0.07 -0.49 -0.12 -0.64 l-2.11 -1.65 z M17.45 11.27 c0.04 0.31 0.05 0.52 0.05 0.73 c0 0.21 -0.02 0.43 -0.05 0.73 l-0.14 1.13 l0.89 0.7 l1.08 0.84 l-0.7 1.21 l-1.27 -0.51 l-1.04 -0.42 l-0.9 0.68 c-0.43 0.32 -0.84 0.56 -1.25 0.73 l-1.06 0.43 l-0.16 1.13 l-0.2 1.35 h-1.4 l-0.19 -1.35 l-0.16 -1.13 l-1.06 -0.43 c-0.43 -0.18 -0.83 -0.41 -1.23 -0.71 l-0.91 -0.7 l-1.06 0.43 l-1.27 0.51 l-0.7 -1.21 l1.08 -0.84 l0.89 -0.7 l-0.14 -1.13 c-0.03 -0.31 -0.05 -0.54 -0.05 -0.74 s0.02 -0.43 0.05 -0.73 l0.14 -1.13 l-0.89 -0.7 l-1.08 -0.84 l0.7 -1.21 l1.27 0.51 l1.04 0.42 l0.9 -0.68 c0.43 -0.32 0.84 -0.56 1.25 -0.73 l1.06 -0.43 l0.16 -1.13 l0.2 -1.35 h1.39 l0.19 1.35 l0.16 1.13 l1.06 0.43 c0.43 0.18 0.83 0.41 1.23 0.71 l0.91 0.7 l1.06 -0.43 l1.27 -0.51 l0.7 1.21 l-1.07 0.85 l-0.89 0.7 l0.14 1.13 z M12.0 8.0 c-2.21 0 -4.0 1.79 -4.0 4.0 s1.79 4.0 4.0 4.0 s4.0 -1.79 4.0 -4.0 s-1.79 -4.0 -4.0 -4.0 z M12.0 14.0 c-1.1 0 -2.0 -0.9 -2.0 -2.0 s0.9 -2.0 2 -2.0 s2 0.9 2 2 s-0.9 2 -2.0 2 z"/></svg><span class="lbl"> Settings</span></button>
-    </div>
-    <div class="bar">
-      <div class="m-seg filter grow" id="filter"></div>
-      <button class="m-btn primary compact" id="import" title="${filter === "totp" ? "Add or import 2FA codes" : "Add or import logins"}">&#xf019;<span class="lbl"> Import</span></button>
-    </div>
-    <input class="m-field search" id="q" placeholder="Search" value="${esc(query)}">
-    <div id="list"></div>`));
+    <div class="library">
+      <aside class="rail" aria-label="Vault">
+        <div class="brand">${pixelLock(3)}<span class="lbl">Vault</span></div>
+        <nav class="nav" id="filter" aria-label="Library"></nav>
+        <button class="m-nav rail-set" id="settings" type="button" title="Settings" aria-label="Settings">${GEAR}<span class="lbl">Settings</span></button>
+        <div class="rail-me">
+          <button class="me" id="me" type="button" title="Account" aria-label="Account"></button>
+          <b class="who" title="${esc(myEmail())}">${esc(myEmail() || "This vault")}</b>
+          <div class="m-sync sync-line" id="sync" style="--state: var(--faint)">${session ? "Syncing…" : `Offline - saved on ${here}`}</div>
+        </div>
+      </aside>
+      <main class="pane">
+        <header class="pane-head">
+          <h1>${codes ? "2FA codes" : "Passwords"}</h1><span class="count" id="libraryCount"></span>
+          <label class="find"><span class="ic" aria-hidden="true">&#xf002;</span><input class="m-field" id="q" type="search" aria-label="Search" placeholder="Search ${codes ? "codes" : "logins"}" value="${esc(query)}" autocomplete="off" spellcheck="false"></label>
+          <button class="m-btn" id="import" type="button" title="Import from another app or a .csv">&#xf019;<span class="lbl"> Import</span></button>
+          <button class="m-btn primary" id="add" type="button" title="${codes ? "Add a 2FA code: scan its QR code or type its setup key" : "New login"}">&#xf067;<span class="lbl"> ${codes ? "Add code" : "New login"}</span></button>
+        </header>
+        <div id="list"></div>
+      </main>
+    </div>`));
+  $("#add").onclick = () => (filter === "totp" ? addCodeModal() : loginEditor(null));
   $("#settings").onclick = () => settingsModal();
   $("#me").onclick = () => settingsModal();
   void showMe($("#me"));
-  $("#import").onclick = () => (filter === "totp" ? addCodeModal() : importModal());
+  $("#import").onclick = () => importModal();
   const seg = $("#filter");
-  for (const [v, label] of [["totp", "2FA codes"], ["login", "Passwords"]] as const) {
+  for (const [v, label, icon] of [["totp", "2FA codes", "&#xf023;"], ["login", "Passwords", "&#xf084;"]] as const) {
     const b = document.createElement("button");
-    b.textContent = label;
-    b.className = filter === v ? "on" : "";
-    b.onclick = () => { filter = v; homeScreen(); };
+    b.type = "button";
+    b.title = label;
+    b.innerHTML = `<span class="ni" aria-hidden="true">${icon}</span><span class="nl">${label}</span><span class="nc" data-n="${v}"></span>`;
+    if (filter === v) b.setAttribute("aria-current", "page");
+    b.className = filter === v ? "m-nav current on" : "m-nav";
+    b.onclick = () => { if (filter !== v) { filter = v; homeScreen(); } };
     seg.append(b);
   }
   let typed = 0;
@@ -654,12 +673,13 @@ function settingsModal() {
   const back = h(`
     <div class="settings-page">
       <header class="sp-head">
-        <button class="m-btn subtle compact sp-back" type="button" data-close title="Back" aria-label="Back"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M15 5l-7 7 7 7"/></svg></button>
+        <button class="m-btn compact sp-back" type="button" data-close><span aria-hidden="true">←</span> Back</button>
         <b>Settings</b>
       </header>
       <div class="settings sp-body">
         <div class="content">
-          <div class="acct">
+          <div class="m-section">Account</div>
+          <div class="acct group">
             <span class="me xl" id="mePic"></span>
             <div class="acct-txt">
               <b>${esc(myEmail())}</b>
@@ -672,54 +692,60 @@ function settingsModal() {
             </div>
             <input type="file" id="picFile" accept="image/*" hidden>
           </div>
-          <div class="set">
-            <div><b>Lock automatically</b><span>${platform.isAndroid ? "On Android, Vault stays unlocked until the phone restarts, or until you lock it." : `Sign out of Vault after this long without use.${platform.isMobile ? "" : " Closing the window keeps Vault open in the tray; Quit from the tray icon locks it."}`}</span></div>
-            <select class="m-field" id="lockAfter">${LOCK_CHOICES.map((m) => `<option value="${m}" ${m === lockAfterMin ? "selected" : ""}>${lockLabel(m)}</option>`).join("")}</select>
+          <div class="m-section">Security</div>
+          <div class="group">
+            <div class="set">
+              <div><b>Lock automatically</b><span>${platform.isAndroid ? "On Android, Vault stays unlocked until the phone restarts, or until you lock it." : `Sign out of Vault after this long without use.${platform.isMobile ? "" : " Closing the window keeps Vault open in the tray; Quit from the tray icon locks it."}`}</span></div>
+              <select class="m-field" id="lockAfter">${LOCK_CHOICES.map((m) => `<option value="${m}" ${m === lockAfterMin ? "selected" : ""}>${lockLabel(m)}</option>`).join("")}</select>
+            </div>
+            ${platform.quickUnlock.state() !== "unavailable" ? `
+            <div class="set">
+              <div><b>Biometric login</b><span>Your password is sealed by the phone and only opens after your fingerprint, face or the phone's PIN.</span></div>
+              <span class="m-switch ${platform.quickUnlock.state() === "saved" ? "on" : ""}" id="quickSw" role="switch" tabindex="0"></span>
+            </div>` : ""}
+            ${platform.stay.available ? `
+            <div class="set">
+              <div><b>Stay logged in</b><span>${STAY_NOTE} Signing out with Lock now turns it off.</span></div>
+              <span class="m-switch ${stayOn ? "on" : ""}" id="staySet" role="switch" tabindex="0"></span>
+            </div>` : ""}
+            <div class="set">
+              <div><b>Recovery kit</b><span>The only way back into your vault if your account password is reset. Making a new one stops the old one working.</span></div>
+              <button class="m-btn compact" id="kit">New kit</button>
+            </div>
           </div>
-          <div class="set">
-            <div><b>Recovery kit</b><span>The only way back into your vault if your account password is reset. Making a new one stops the old one working.</span></div>
-            <button class="m-btn compact" id="kit">New kit</button>
+          <div class="m-section">Filling</div>
+          <div class="group">
+            ${platform.hasAutofill ? `
+            <div class="set">
+              <div><b>Autofill in apps and browsers</b><span id="afState"></span></div>
+              <button class="m-btn compact" id="afSet">Choose Vault</button>
+            </div>
+            <div class="set">
+              <div><b>Set up autofill</b><span>Everything Vault needs from this phone to fill logins and 2FA codes in apps and browsers, step by step.</span></div>
+              <button class="m-btn compact" id="setupOpen">Open</button>
+            </div>
+            <div class="set" id="readyRow" ${platform.keptReady() ? "hidden" : ""}>
+              <div><b>Keep Vault ready</b><span>Android pauses Vault in the background, so suggestions come late or not at all. Allow it to run without battery restrictions.</span></div>
+              <button class="m-btn compact" id="ready">Allow</button>
+            </div>` : ""}
+            <div class="set" ${platform.isMobile ? "hidden" : ""}>
+              <div><b>Browser extension</b><span>Vault for Chrome, Brave and Edge signs in with this same account and syncs on its own (this app doesn't need to be open). It fills logins and 2FA codes, saves new logins and passkeys, and signs in with passkeys; they show up here too.</span></div>
+              ${platform.isDesktopApp ? `<button class="m-btn compact" id="extensionSetup">Set up</button>` : ""}
+            </div>
+            ${platform.isDesktopApp ? `
+            <div class="set">
+              <div><b>Only Vault fills passwords</b><span>Brave, Chrome and Edge stop suggesting and filling the passwords they saved themselves, and their address and card autofill. Windows asks for administrator approval once. Nothing is deleted; the browser says it is "managed" while this is on. Restart the browser after changing it. Move its old passwords in first: export a .csv from the browser, then Import here.<br><span id="lockdownState"></span></span></div>
+              <span class="m-switch" id="lockdown" role="switch" tabindex="0"></span>
+            </div>
+            <div class="set">
+              <div><b>Fill in Windows apps</b><span>Put the cursor in a sign-in box in an app like Discord or XIVLauncher and Vault shows your login next to it, then fills it without taking the focus from what you're typing. It reads only the sign-in fields of the app in front, and only while Vault is unlocked.</span></div>
+              <span class="m-switch ${fillAppsOn ? "on" : ""}" id="fillApps" role="switch" tabindex="0"></span>
+            </div>
+            <div class="set">
+              <div><b>Open 2FA setup links</b><span>When a site offers "Add to authenticator app" (an otpauth:// link), it opens in Vault.</span></div>
+              <span class="m-switch ${linksOn ? "on" : ""}" id="links" role="switch" tabindex="0"></span>
+            </div>` : ""}
           </div>
-          <div class="set" ${platform.isMobile ? "hidden" : ""}>
-            <div><b>Browser extension</b><span>Vault for Chrome, Brave and Edge signs in with this same account and syncs on its own (this app doesn't need to be open). It fills logins and 2FA codes, saves new logins and passkeys, and signs in with passkeys; they show up here too.</span></div>
-            ${platform.isDesktopApp ? `<button class="m-btn compact" id="extensionSetup">Set up</button>` : ""}
-          </div>
-          ${platform.stay.available ? `
-          <div class="set">
-            <div><b>Stay logged in</b><span>${STAY_NOTE} Signing out with Lock now turns it off.</span></div>
-            <span class="m-switch ${stayOn ? "on" : ""}" id="staySet" role="switch" tabindex="0"></span>
-          </div>` : ""}
-          ${platform.isDesktopApp ? `
-          <div class="set">
-            <div><b>Only Vault fills passwords</b><span>Brave, Chrome and Edge stop suggesting and filling the passwords they saved themselves, and their address and card autofill. Windows asks for administrator approval once. Nothing is deleted; the browser says it is "managed" while this is on. Restart the browser after changing it. Move its old passwords in first: export a .csv from the browser, then Import here.<br><span id="lockdownState"></span></span></div>
-            <span class="m-switch" id="lockdown" role="switch" tabindex="0"></span>
-          </div>
-          <div class="set">
-            <div><b>Fill in Windows apps</b><span>Put the cursor in a sign-in box in an app like Discord or XIVLauncher and Vault shows your login next to it, then fills it without taking the focus from what you're typing. It reads only the sign-in fields of the app in front, and only while Vault is unlocked.</span></div>
-            <span class="m-switch ${fillAppsOn ? "on" : ""}" id="fillApps" role="switch" tabindex="0"></span>
-          </div>
-          <div class="set">
-            <div><b>Open 2FA setup links</b><span>When a site offers "Add to authenticator app" (an otpauth:// link), it opens in Vault.</span></div>
-            <span class="m-switch ${linksOn ? "on" : ""}" id="links" role="switch" tabindex="0"></span>
-          </div>` : ""}
-          ${platform.hasAutofill ? `
-          <div class="set">
-            <div><b>Autofill in apps and browsers</b><span id="afState"></span></div>
-            <button class="m-btn compact" id="afSet">Choose Vault</button>
-          </div>
-          <div class="set">
-            <div><b>Set up autofill</b><span>Everything Vault needs from this phone to fill logins and 2FA codes in apps and browsers, step by step.</span></div>
-            <button class="m-btn compact" id="setupOpen">Open</button>
-          </div>
-          <div class="set" id="readyRow" ${platform.keptReady() ? "hidden" : ""}>
-            <div><b>Keep Vault ready</b><span>Android pauses Vault in the background, so suggestions come late or not at all. Allow it to run without battery restrictions.</span></div>
-            <button class="m-btn compact" id="ready">Allow</button>
-          </div>` : ""}
-          ${platform.quickUnlock.state() !== "unavailable" ? `
-          <div class="set">
-            <div><b>Biometric login</b><span>Your password is sealed by the phone and only opens after your fingerprint, face or the phone's PIN.</span></div>
-            <span class="m-switch ${platform.quickUnlock.state() === "saved" ? "on" : ""}" id="quickSw" role="switch" tabindex="0"></span>
-          </div>` : ""}
         </div>
         <div class="app-version" id="appVersion" hidden></div>
       </div>
@@ -859,27 +885,41 @@ function renderList() {
     rowCache.set(id, { key, row });
     return row;
   };
-  if (filter === "login") for (const i of ls) if (matchesQuery(`${i.data.name} ${i.data.email ?? ""} ${i.data.username} ${i.data.urls.join(" ")} ${loginApps(i.data).join(" ")}`)) rows.push(cached("l" + i.id, String(i.updated), () => loginRow(i)));
+  // Pinned first, then (2FA) the FFXIV accounts with their XIVLauncher buttons, then the rest.
+  const pinned: HTMLElement[] = [], ffRows: HTMLElement[] = [], rest: HTMLElement[] = [], keys: HTMLElement[] = [];
+  if (filter === "login") for (const i of ls) if (matchesQuery(`${i.data.name} ${i.data.email ?? ""} ${i.data.username} ${i.data.urls.join(" ")} ${loginApps(i.data).join(" ")}`)) (i.data.favorite ? pinned : rest).push(cached("l" + i.id, String(i.updated), () => loginRow(i)));
   const ps = passkeys().sort((a, b) => (a.data.rpName || a.data.rpId).localeCompare(b.data.rpName || b.data.rpId));
-  if (filter === "login") for (const i of ps) if (matchesQuery(`${i.data.rpName ?? ""} ${i.data.rpId} ${i.data.username}`)) rows.push(cached("p" + i.id, String(i.updated), () => passkeyRow(i)));
-  const ff = new Set(platform.isDesktopApp ? ffxivEntries(ts.map((i) => i.data.otp)) : []);   // sending to XIVLauncher is desktop only
+  if (filter === "login") for (const i of ps) if (matchesQuery(`${i.data.rpName ?? ""} ${i.data.rpId} ${i.data.username}`)) keys.push(cached("p" + i.id, String(i.updated), () => passkeyRow(i)));
+  const ff = new Set(platform.isDesktopApp || devPreview ? ffxivEntries(ts.map((i) => i.data.otp)) : []);   // sending to XIVLauncher is desktop only
   if (filter === "totp") for (const i of ts) if (matchesQuery(`${nameOf(i)} ${i.data.otp.issuer} ${i.data.otp.account}`)) {
     const isFf = ff.has(i.data.otp);
-    rows.push(cached("c" + i.id, `${i.updated}|${isFf}|${isFf && autoXlId === i.id}`, () => codeRow(i, isFf)));
+    (i.data.favorite ? pinned : isFf ? ffRows : rest).push(cached("c" + i.id, `${i.updated}|${isFf}|${isFf && autoXlId === i.id}`, () => codeRow(i, isFf)));
   }
 
-  if (!rows.length) {
-    const shown = filter === "totp" ? ts.length : ls.length + ps.length;
-    const msg = shown ? "Nothing matches your search." : filter === "totp" ? "No 2FA codes yet." : "No passwords yet.";
-    const hint = shown ? "" : filter === "totp" ? `Scan a QR code${platform.isDesktopApp ? " on your screen" : platform.isMobile ? " with the camera" : ""}, type a setup key, or import from Google Authenticator.` : "Add a login, or import passwords from your browser or another app.";
+  const total = { totp: ts.length, login: ls.length + ps.length };
+  for (const [k, n] of Object.entries(total)) { const el = document.querySelector(`#filter [data-n=${k}]`); if (el) el.textContent = String(n); }
+  const shown = pinned.length + ffRows.length + rest.length + keys.length;
+  const count = $("#libraryCount");
+  if (count) count.textContent = query.trim() ? `${shown} of ${total[filter]}` : String(total[filter]);
+  if (!shown) {
+    const has = total[filter];
+    const msg = has ? "Nothing matches your search." : filter === "totp" ? "No 2FA codes yet." : "No passwords yet.";
+    const hint = has ? "" : filter === "totp" ? `Scan a QR code${platform.isDesktopApp ? " on your screen" : platform.isMobile ? " with the camera" : ""}, type a setup key, or import from Google Authenticator.` : "Add a login, or import passwords from your browser or another app.";
     list.replaceChildren(h(`<div class="empty"><div>${msg}</div>${hint ? `<div class="faint">${hint}</div>` : ""}
-      ${shown ? "" : filter === "totp" ? `<button class="m-btn primary" id="e2">&#xf023; Add 2FA</button>` : `<button class="m-btn primary" id="e1">&#xf084; New login</button>`}</div>`));
+      ${has ? "" : filter === "totp" ? `<button class="m-btn primary" id="e2">&#xf023; Add 2FA</button>` : `<button class="m-btn primary" id="e1">&#xf084; New login</button>`}</div>`));
     $("#e1")?.addEventListener("click", () => loginEditor(null));
     $("#e2")?.addEventListener("click", () => addCodeModal());
     return;
   }
   closeMenu();
-  list.replaceChildren(...rows);
+  // A section header over each group, once there is more than one.
+  const groups = ([["Pinned", pinned], ["FFXIV", ffRows], [filter === "totp" ? "Codes" : "Logins", rest], ["Passkeys", keys]] as const).filter(([, r]) => r.length);
+  const out: Node[] = [];
+  for (const [title, rows] of groups) {
+    if (groups.length > 1) out.push(h(`<div class="m-section grp">${title}<span class="detail">${rows.length}</span></div>`));
+    out.push(...rows);
+  }
+  list.replaceChildren(...out);
   tick();
 }
 
@@ -887,10 +927,12 @@ function renderList() {
 function passkeyRow(i: PasskeyRow): HTMLElement {
   const d = i.data;
   const row = h(`
-    <div class="item login passkey">
-      <span class="tileslot"></span>
-      ${whoLines(d.username || d.displayName || "", `Passkey · ${d.rpName || d.rpId}`, false)}
-      <div class="tools"><span class="kindtag">PASSKEY</span><button class="m-btn subtle compact" data-del title="Delete">&#xf1f8;</button></div>
+    <div class="item login passkey card">
+      <div class="head">
+        <span class="tileslot"></span>
+        ${whoLines(d.rpName || d.rpId, d.username || d.displayName || "", false, d.rpName ? d.rpId : "")}
+        <div class="tools"><span class="m-chip kindtag">Passkey</span><button class="m-btn subtle compact" type="button" data-del title="Delete">&#xf1f8;</button></div>
+      </div>
     </div>`).firstElementChild as HTMLElement;
   row.querySelector(".tileslot")!.replaceWith(entryIcon(d.rpName || d.rpId, siteKey(d.rpId)));
   row.title = `Signs you in on ${d.rpId}${d.created ? ` · saved ${new Date(d.created).toLocaleDateString()}` : ""}. Passkeys are used by the Vault browser extension and by Vault on Android.`;
@@ -950,32 +992,34 @@ function rowMenu(i: LoginRow | TotpRow, x: number, y: number) {
   }
 }
 
-/** The two lines next to an icon: the account big, the service under it. */
-const whoLines = (big: string, small: string, pinned: boolean) =>
-  `<div class="txt"><b title="${esc(big || small)}">${pinned ? '<span class="pin">&#xf08d;</span> ' : ""}${esc(big || small)}</b>${big && small ? `<span title="${esc(small)}">${esc(small)}</span>` : ""}</div>`;
+/** One shared identity block: service first, then the account, then (logins) where it signs in. */
+const whoLines = (big: string, small: string, pinned: boolean, where = "") =>
+  `<div class="txt"><b title="${esc(big || small)}">${pinned ? '<span class="pin" title="Pinned">&#xf08d;</span> ' : ""}${esc(big || small)}</b>${big && small ? `<span title="${esc(small)}">${esc(small)}</span>` : ""}${where ? `<span class="where" title="${esc(where)}">${esc(where)}</span>` : ""}</div>`;
 
 function loginRow(i: LoginRow): HTMLElement {
   const d = i.data;
   const host = d.urls[0] ? hostOf(d.urls[0]) : "";
   const linked = codeFor(d);
-  const site = host && host !== d.name.toLowerCase() ? `${d.name} · ${host}` : d.name;
-  // The email big when there is one (most sites sign in with it), the username under it.
-  const small = d.email && d.username ? `${d.username} · ${site}` : site;
   const apps = loginApps(d);
+  const account = [d.email, d.username].filter(Boolean).join(" · ");
+  const where = [host, apps.length ? `${apps.length} app${apps.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+  const copies = [
+    d.email ? `<button class="cell" type="button" data-cemail title="Copy the email">&#xf0e0;<span>Email</span></button>` : "",
+    d.username ? `<button class="cell" type="button" data-cuser title="Copy the username">&#xf007;<span>User</span></button>` : "",
+    d.password ? `<button class="cell" type="button" data-cpass title="Copy the password (clears in 30s)">&#xf084;<span>Password</span></button>` : "",
+  ].join("");
   const row = h(`
-    <div class="item login" data-login="${i.id}">
-      <span class="tileslot"></span>
-      ${whoLines(d.email || d.username, apps.length ? `${small} · ${apps.length} app${apps.length === 1 ? "" : "s"}` : small, !!d.favorite)}
-      <div class="tools">
-        <button class="m-btn subtle compact" data-edit title="Edit">&#xf044;</button>
-        <button class="m-btn subtle compact" data-menu title="More">&#xf142;</button>
+    <div class="item login card" data-login="${i.id}">
+      <div class="head">
+        <span class="tileslot"></span>
+        ${whoLines(d.name, account || where, !!d.favorite, account ? where : "")}
+        <div class="tools">
+          <button class="m-btn subtle compact" type="button" data-edit title="Edit">&#xf044;</button>
+          <button class="m-btn subtle compact" type="button" data-menu title="More">&#xf142;</button>
+        </div>
       </div>
-      <div class="actions">
-        ${d.email ? `<button class="m-btn subtle compact" data-cemail>&#xf0e0; Email</button>` : ""}
-        ${d.username ? `<button class="m-btn subtle compact" data-cuser>&#xf007; User</button>` : ""}
-        ${d.password ? `<button class="m-btn subtle compact" data-cpass>&#xf084; Password</button>` : ""}
-        ${linked ? `<button class="mini" title="Copy the 2FA code" data-ccode><span class="mono" data-code>······</span><span class="m-level mini-bar"><i data-bar></i></span></button>` : ""}
-      </div>
+      ${linked ? `<button class="mini" type="button" title="Copy the 2FA code" data-ccode><span class="k">2FA</span><span class="mono" data-code>······</span><span class="m-level mini-bar"><i data-bar></i></span><span class="left" data-left></span></button>` : ""}
+      ${copies ? `<div class="actions">${copies}</div>` : ""}
     </div>`).firstElementChild as HTMLElement;
   row.querySelector(".tileslot")!.replaceWith(entryIcon(d.name, siteOf({ urls: d.urls, name: d.name })));
   const who = d.email || d.username || d.name;
@@ -1000,15 +1044,17 @@ function siteForCode(i: TotpRow): string {
 function codeRow(i: TotpRow, isFf: boolean): HTMLElement {
   const auto = isFf && autoXlId === i.id;
   const row = h(`
-    <div class="code-row ${isFf ? "ff" : ""}" data-id="${i.id}">
-      <span class="tileslot"></span>
-      ${whoLines(i.data.otp.account, nameOf(i), !!i.data.favorite)}
-      <div class="code" data-code>······</div>
-      <button class="m-btn subtle compact menu" data-menu title="More">&#xf142;</button>
+    <div class="code-row card ${isFf ? "ff" : ""}" data-id="${i.id}" title="Click to copy the code">
+      <div class="head">
+        <span class="tileslot"></span>
+        ${whoLines(nameOf(i), i.data.otp.account, !!i.data.favorite)}
+        <button class="m-btn subtle compact menu" type="button" data-menu title="More">&#xf142;</button>
+      </div>
+      <div class="now"><div class="code" data-code>······</div><span class="left" data-left></span></div>
       <div class="m-level"><i data-bar></i></div>
       ${isFf ? `<div class="actions">
-        <button class="m-btn compact" data-xl>&#xf1d8; Send to XIVLauncher</button>
-        <label class="auto" title="Send this account's code by itself whenever XIVLauncher asks (one account at a time)"><span class="m-switch ${auto ? "on" : ""}" data-auto></span> Auto-send</label>
+        <button class="cell xl" type="button" data-xl>&#xf1d8;<span>Send to XIVLauncher</span></button>
+        <label class="cell auto" title="Send this account's code by itself whenever XIVLauncher asks (one account at a time)"><span class="m-switch ${auto ? "on" : ""}" data-auto></span> Auto-send</label>
       </div>` : ""}
     </div>`).firstElementChild as HTMLElement;
   row.querySelector(".tileslot")!.replaceWith(entryIcon(nameOf(i), siteForCode(i)));
@@ -1055,6 +1101,8 @@ function paintCode(row: HTMLElement, r: { code: string; remaining: number }, per
   if (el.textContent !== text) el.textContent = text;
   el.classList.toggle("copied", copied);
   el.classList.toggle("low", !copied && r.remaining <= 5);
+  const left = row.querySelector<HTMLElement>("[data-left]");
+  if (left) { const s = copied ? "" : `${r.remaining}s`; if (left.textContent !== s) left.textContent = s; }
   const bar = row.querySelector<HTMLElement>("[data-bar]");
   if (bar) { bar.style.setProperty("--s", String(r.remaining / period)); bar.parentElement!.classList.toggle("full", r.remaining <= 5); }
 }
@@ -1072,21 +1120,25 @@ function codeEditor(t: TotpRow) {
       <form class="m-modal modal">
         <header>Edit 2FA code <button class="m-btn subtle compact" type="button" data-close title="Close">&#xf00d;</button></header>
         <div class="content">
-          <div class="pw"><span class="grow otpnow" id="now"></span><span class="faint" id="left"></span></div>
+          <div class="pw otpnow-row"><span class="grow otpnow" id="now"></span><span class="faint" id="left"></span></div>
           ${inLogin ? `<div class="faint hint">The 2FA code of the login ${esc(t.data.label ?? "")}: the list shows it under the login's name.</div>`
-            : `<label class="lab">Name</label><input class="m-field" id="name" value="${esc(t.data.label ?? "")}" placeholder="${esc(o.issuer || "e.g. Discord")}">`}
-          <label class="lab">Service</label><input class="m-field" id="issuer" value="${esc(o.issuer)}" placeholder="e.g. Discord" autocapitalize="off">
-          <label class="lab">Account</label><input class="m-field" id="account" value="${esc(o.account)}" placeholder="the email or username it's for" autocomplete="off" autocapitalize="off">
+            : `<div class="fld"><label class="lab" for="name">Name</label><input class="m-field" id="name" value="${esc(t.data.label ?? "")}" placeholder="${esc(o.issuer || "e.g. Discord")}"></div>`}
+          <div class="row2">
+            <div class="fld"><label class="lab" for="issuer">Service</label><input class="m-field" id="issuer" value="${esc(o.issuer)}" placeholder="e.g. Discord" autocapitalize="off"></div>
+            <div class="fld"><label class="lab" for="account">Account</label><input class="m-field" id="account" value="${esc(o.account)}" placeholder="the email or username it's for" autocomplete="off" autocapitalize="off"></div>
+          </div>
           <details class="more"><summary>Setup key and settings</summary>
-            <label class="lab">Setup key</label>
-            <div class="pw"><input class="m-field grow key" id="secret" placeholder="Empty keeps the current key" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="m-btn subtle compact" type="button" id="showKey">Show current</button></div>
-            <div class="keystate" id="keyState"></div>
-            <label class="lab">Digits</label>${sel("digits", [6, 7, 8], o.digits)}
-            <label class="lab">New code every</label>${sel("period", [30, 60], o.period, (v) => `${v} seconds`)}
-            <label class="lab">Algorithm</label>${sel("algorithm", ["SHA1", "SHA256", "SHA512"], o.algorithm)}
+            <div class="fld"><label class="lab" for="secret">Setup key</label>
+              <div class="pw"><input class="m-field grow key" id="secret" placeholder="Empty keeps the current key" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="m-btn compact" type="button" id="showKey">Show current</button></div>
+              <div class="keystate" id="keyState"></div></div>
+            <div class="row3">
+              <div><label class="lab" for="digits">Digits</label>${sel("digits", [6, 7, 8], o.digits)}</div>
+              <div><label class="lab" for="period">New code every</label>${sel("period", [30, 60], o.period, (v) => `${v} seconds`)}</div>
+              <div><label class="lab" for="algorithm">Algorithm</label>${sel("algorithm", ["SHA1", "SHA256", "SHA512"], o.algorithm)}</div>
+            </div>
             <div class="faint hint">Only change these if the site says so: a wrong setting gives wrong codes.</div>
           </details>
-          ${inLogin ? "" : `<label class="lab">Notes</label><textarea id="notes">${esc(t.data.notes ?? "")}</textarea>`}
+          ${inLogin ? "" : `<div class="fld"><label class="lab" for="notes">Notes</label><textarea id="notes">${esc(t.data.notes ?? "")}</textarea></div>`}
           <div class="result" id="result"></div>
         </div>
         <footer>
@@ -1163,24 +1215,27 @@ function loginEditor(existing: LoginRow | null, prefill?: Partial<LoginItem>) {
   const fromLink = !d.otp && otp ? (d.totpId ?? standaloneCodes().find((c) => c.data.otp === otp)?.id) : undefined;   // an older separate code
   const back = h(`
     <div class="backdrop">
-      <form class="m-modal modal">
-        <header>${existing ? "Edit login" : "New login"} <button class="m-btn subtle compact" type="button" data-close></button></header>
+      <form class="m-modal modal wide">
+        <header>${existing ? "Edit login" : "New login"} <button class="m-btn subtle compact" type="button" data-close title="Close">&#xf00d;</button></header>
         <div class="content">
-          <label class="lab">Name</label><input class="m-field" id="name" value="${esc(d.name)}" placeholder="e.g. GitHub" required>
-          <label class="lab">Website</label><input class="m-field" id="url" value="${esc(d.urls.filter((u) => !u.toLowerCase().startsWith("androidapp://")).join(", "))}" placeholder="github.com">
-          <label class="lab">Apps</label><input class="m-field" id="apps" value="${esc(loginApps(d).join(", "))}" placeholder="discord.exe, com.discord" autocapitalize="off" autocorrect="off" spellcheck="false">
-          <div class="faint hint" id="appsHint">The Windows program and the Android app this login fills too. Vault already fills the ones above that sign in to this website.</div>
-          <label class="lab">Email</label><input class="m-field" id="email" type="email" value="${esc(d.email ?? "")}" autocomplete="off" autocapitalize="off">
-          <label class="lab">Username</label><input class="m-field" id="user" value="${esc(d.username)}" autocomplete="off" autocapitalize="off" placeholder="only if the site has one besides the email">
-          <label class="lab">Password</label>
-          <div class="pw"><input class="m-field grow" id="pass" type="password" value="${esc(d.password)}" autocomplete="off"><button class="m-btn subtle compact" type="button" id="show"></button><button class="m-btn subtle compact" type="button" id="gen"> Generate</button></div>
-          <label class="lab">One-time code (2FA)</label>
-          <div id="otpBox" class="otpbox"></div>
-          <label class="lab">Notes</label><textarea id="notes">${esc(d.notes ?? "")}</textarea>
+          <div class="row2">
+            <div class="fld"><label class="lab" for="name">Name</label><input class="m-field" id="name" value="${esc(d.name)}" placeholder="e.g. GitHub" required></div>
+            <div class="fld"><label class="lab" for="url">Website</label><input class="m-field" id="url" value="${esc(d.urls.filter((u) => !u.toLowerCase().startsWith("androidapp://")).join(", "))}" placeholder="github.com"></div>
+          </div>
+          <div class="row2">
+            <div class="fld"><label class="lab" for="email">Email</label><input class="m-field" id="email" type="email" value="${esc(d.email ?? "")}" autocomplete="off" autocapitalize="off"></div>
+            <div class="fld"><label class="lab" for="user">Username</label><input class="m-field" id="user" value="${esc(d.username)}" autocomplete="off" autocapitalize="off" placeholder="only if the site has one besides the email"></div>
+          </div>
+          <div class="fld"><label class="lab" for="pass">Password</label>
+            <div class="pw"><input class="m-field grow" id="pass" type="password" value="${esc(d.password)}" autocomplete="off"><button class="m-btn compact" type="button" id="show" title="Show or hide">&#xf06e;</button><button class="m-btn compact" type="button" id="gen">&#xf021; Generate</button></div></div>
+          <div class="fld"><label class="lab">One-time code (2FA)</label><div id="otpBox" class="otpbox"></div></div>
+          <div class="fld"><label class="lab" for="apps">Apps</label><input class="m-field" id="apps" value="${esc(loginApps(d).join(", "))}" placeholder="discord.exe, com.discord" autocapitalize="off" autocorrect="off" spellcheck="false">
+            <div class="faint hint" id="appsHint">The Windows program and the Android app this login fills too. Vault already fills the ones above that sign in to this website.</div></div>
+          <div class="fld"><label class="lab" for="notes">Notes</label><textarea id="notes">${esc(d.notes ?? "")}</textarea></div>
           <div class="result" id="result"></div>
         </div>
         <footer>
-          ${existing ? `<button class="m-btn danger" type="button" id="del"> Delete</button>` : ""}
+          ${existing ? `<button class="m-btn danger" type="button" id="del">&#xf1f8; Delete</button>` : ""}
           <span class="grow"></span>
           <button class="m-btn" type="button" data-close>Cancel</button>
           <button class="m-btn primary" type="submit">${existing ? "Save" : "Add login"}</button>
@@ -1328,7 +1383,7 @@ function addCodeModal() {
           <input type="file" id="files" accept="image/*" multiple hidden>
           <div class="m-section">or paste the setup key</div>
           <label class="lab" for="key">Setup key <span class="faint">("copy code for manual entry" on the site)</span></label>
-          <input class="m-field key" id="key" placeholder="e.g. GHBE AHFH ADJA 7KQ2 … or an otpauth:// link" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <input class="m-field key" id="key" placeholder="e.g. GHBE AHFH ADJA 7KQ2 …" autocomplete="off" autocapitalize="characters" spellcheck="false">
           <div class="keystate" id="keystate"></div>
           <div class="row2">
             <div><label class="lab" for="iss">Service</label><input class="m-field" id="iss" placeholder="e.g. GitHub"></div>
@@ -1731,10 +1786,11 @@ setInterval(() => {
   if (platform.isIos) await platform.quickUnlock.present();
   await init();
   // Browser-only preview: ?dev opens a throwaway local vault with sample data (never in the app).
-  if (!platform.inApp && location.search.includes("dev")) {
+  if (devPreview) {
     const made = Vault.create("dev@marobotic.dev", "dev", { kdf: { v: 1, alg: "argon2id13", ops: 1, memBytes: 8 * 1024 * 1024 } });
     vault = made.vault;
-    vault.add({ type: "login", name: "GitHub", urls: ["github.com"], username: "mi@marobotic.dev", password: "s3cr3t-demo", notes: "" });
+    vault.add({ type: "login", name: "GitHub", urls: ["github.com"], username: "mi@marobotic.dev", password: "s3cr3t-demo", notes: "", favorite: true });
+    vault.add({ type: "passkey", rpId: "github.com", rpName: "GitHub", credentialId: "dev", userHandle: "dev", username: "mi@marobotic.dev", privateKeyPkcs8: "", counter: 0, created: Date.now() });
     vault.add({ type: "login", name: "Square Enix", urls: ["https://secure.square-enix.com"], username: "maro", password: "demo-pw-9", notes: "" });
     vault.add({ type: "login", name: "Discord - Talk, Play, Hang Out with Friends", urls: [], username: "", email: "someone.with.a.long.address@example.com", password: "demo-pw-3", notes: "" });
     vault.add({ type: "totp", otp: normalizeEntry({ issuer: "GitHub", account: "mi@marobotic.dev", secret: "JBSWY3DPEHPK3PXP" }) });
