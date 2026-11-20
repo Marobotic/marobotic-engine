@@ -922,7 +922,7 @@ function rowMenu(i: LoginRow | TotpRow, x: number, y: number) {
 
 /** The two lines next to an icon: the account big, the service under it. */
 const whoLines = (big: string, small: string, pinned: boolean) =>
-  `<div class="txt"><b>${pinned ? '<span class="pin">&#xf08d;</span> ' : ""}${esc(big || small)}</b>${big && small ? `<span>${esc(small)}</span>` : ""}</div>`;
+  `<div class="txt"><b title="${esc(big || small)}">${pinned ? '<span class="pin">&#xf08d;</span> ' : ""}${esc(big || small)}</b>${big && small ? `<span title="${esc(small)}">${esc(small)}</span>` : ""}</div>`;
 
 function loginRow(i: LoginRow): HTMLElement {
   const d = i.data;

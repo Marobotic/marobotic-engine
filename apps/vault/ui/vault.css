@@ -1,4 +1,5 @@
 /* Vault's screens on the Marochy kit. */
+:root { --vault-library-width: 1728px; --vault-page-width: 840px; }
 body { overflow-y: auto; }
 #app { max-width: 760px; margin: 0 auto; padding: 24px 24px 40px; }
 html, body { overflow-x: hidden; }
@@ -19,18 +20,20 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .check { display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 13px; cursor: pointer; }
 
 /* top bar */
-.top { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; min-width: 0; }
+.top { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--border); min-width: 0; }
+.top .brand, .top #settings { flex: none; }
 .top .grow { flex: 1; min-width: 0; }
 .top .sync-line { margin: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* 2FA rows: icon | account (big) + service (small) | code | ⋯, the countdown under them */
-.code-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px 12px; padding: 12px 8px 10px 14px; border: 1px solid var(--border); border-left: 3px solid var(--border); margin-bottom: 8px; background: var(--surface); cursor: pointer; transition: background-color 90ms var(--ease); }
+.code-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 10px 12px; padding: 14px 10px 12px 14px; border: 1px solid var(--border); border-left: 3px solid var(--border); background: var(--surface); cursor: pointer; transition: background-color 90ms var(--ease), border-color 90ms var(--ease); }
 .code-row.ff { border-left-color: var(--gold); }
-.code-row:hover { background: var(--surface2); }
-.code-row .code { font: 700 26px var(--mono); letter-spacing: 3px; color: var(--fg); text-align: right; white-space: nowrap; }
+.code-row:hover { background: var(--surface2); border-color: var(--faint); }
+.code-row.ff:hover { border-left-color: var(--gold); }
+.code-row .code { font: 700 26px/1.2 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: 3px; color: var(--fg); text-align: right; white-space: nowrap; }
 .code-row .code.low { color: color-mix(in srgb, var(--accent) 70%, white); }
 .code-row .code.copied, .mini .mono.copied { color: var(--teal); letter-spacing: 1px; }
-.code-row .m-level { grid-column: 1 / -1; height: 3px; margin-right: 6px; }
+.code-row .m-level { grid-column: 1 / -1; height: 4px; }
 /* The countdown bars slide with transform, not width: a width change lays out the whole list, and with
    a hundred codes ticking every second that kept Vault busy all the time. */
 .code-row .m-level > i, .mini-bar > i { width: 100%; transform: scaleX(var(--s, 0)); transform-origin: left; transition: transform 1s linear; }
@@ -54,11 +57,14 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
 .bar .grow { flex: 1 1 220px; min-width: 0; }
 .filter { display: flex; }
-.filter button { flex: 1; min-width: 0; height: 32px; }
+.filter button { flex: 1; min-width: 0; height: 36px; transition: color 120ms var(--ease), background-color 120ms var(--ease), box-shadow 120ms var(--ease); }
+.bar > .m-btn { height: 38px; }
 .bar .filter.grow { flex: 1 1 260px; }
-.search { width: 100%; margin-bottom: 14px; }
-.item.login { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 11px 8px 10px 14px; border: 1px solid var(--border); border-left: 3px solid var(--teal); margin-bottom: 8px; background: var(--surface); transition: background-color 90ms var(--ease); }
-.item.login:hover { background: var(--surface2); }
+.search { width: 100%; margin-bottom: 16px; }
+#list { display: grid; gap: 10px; align-items: start; }
+#list > .empty { grid-column: 1 / -1; }
+.item.login { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px 12px; padding: 14px 10px 12px 14px; border: 1px solid var(--border); border-left: 3px solid var(--teal); background: var(--surface); transition: background-color 90ms var(--ease), border-color 90ms var(--ease); }
+.item.login:hover { background: var(--surface2); border-color: var(--faint); border-left-color: var(--teal); }
 .item.login.passkey { border-left-color: #8A63D2; }
 .kindtag { align-self: center; font-size: 10px; letter-spacing: 1px; color: #b49be6; border: 1px solid #4a3a6e; padding: 1px 6px; margin-right: 4px; }
 .item.login .tools { display: flex; gap: 2px; }
@@ -76,8 +82,8 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 
 /* per-entry icon: the site's favicon, or initials until one loads */
 .txt { min-width: 0; }
-.txt b { display: block; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.txt span { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.txt b { display: block; font-size: 15px; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.txt > span { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile { flex: none; width: 36px; height: 36px; display: grid; place-items: center; font: 700 14px var(--mono); letter-spacing: 0; user-select: none; }
 .tile.icon { background: color-mix(in srgb, var(--fg) 92%, var(--bg)); padding: 6px; }
 .tile.icon img { width: 24px; height: 24px; object-fit: contain; display: block; }
@@ -122,13 +128,35 @@ details.more summary:hover { color: var(--fg); }
 .camera .cam-bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); background: color-mix(in srgb, black 70%, transparent); color: var(--fg); }
 .settings .set .m-switch { flex: none; }
 
+/* Rows off screen are skipped until scrolled to (hundreds of logins and codes stay quick). */
+.code-row, .item.login { content-visibility: auto; contain-intrinsic-size: auto 72px; }
+
+/* Wide libraries use the same rows and controls as phones, in reading order across the grid.
+   auto-fill keeps a short/search-filtered list at card width instead of stretching one result. */
+@media (min-width: 1100px) {
+  #app { max-width: var(--vault-library-width); padding: 32px 32px 48px; }
+  .top { margin-bottom: 24px; padding-bottom: 20px; }
+  .brand { font-size: 20px; }
+  .bar { gap: 12px; }
+  #list { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; }
+  .code-row, .item.login { padding: 18px 16px 16px; gap: 16px 12px; }
+  .code-row { grid-template-columns: auto minmax(0, 1fr) auto; contain-intrinsic-size: auto 154px; }
+  .code-row.ff { contain-intrinsic-size: auto 210px; }
+  .item.login { contain-intrinsic-size: auto 136px; }
+  .code-row .menu { grid-column: 3; grid-row: 1; }
+  .code-row .code { grid-column: 1 / -1; grid-row: 2; text-align: left; font-size: 32px; letter-spacing: 4px; }
+  .code-row .actions, .item.login .actions { padding-top: 12px; border-top: 1px solid var(--border); }
+  .code-row .actions { gap: 12px 16px; }
+}
+
 /* narrow windows and phones */
 @media (max-width: 560px) {
   #app { padding: 14px 12px 28px; }
-  .top { gap: 10px; margin-bottom: 14px; }
+  .top { gap: 10px; margin-bottom: 14px; padding-bottom: 14px; }
   .top #settings .lbl { display: none; }
   .bar { flex-wrap: nowrap; }
   .bar .filter.grow { flex: 1 1 0; min-width: 0; }
+  .filter button { height: 32px; }
   .bar .m-btn { flex: none; height: 32px; }
   .row3 { grid-template-columns: 1fr 1fr; }
   .code-row, .item.login { gap: 6px 10px; padding: 10px 4px 9px 10px; }
@@ -195,9 +223,6 @@ body:has(.backdrop) { overflow: hidden; }
 /* Hourglass Material outlined settings vector. */
 .ecosystem-icon { width: 24px; height: 24px; flex: none; vertical-align: middle; }
 
-/* Rows off screen are skipped until scrolled to (hundreds of logins and codes stay quick). */
-.code-row, .item.login { content-visibility: auto; contain-intrinsic-size: auto 72px; }
-
 /* Phones: an app, not a web page - no pinch or double-tap zoom, no grey flash on taps, no rubber band
    or pull-to-refresh, and long-pressing a button doesn't select its text. */
 @media (pointer: coarse) {
@@ -212,11 +237,11 @@ body:has(.backdrop) { overflow: hidden; }
 
 /* Settings: a page of its own, not a window */
 .settings-page { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--bg); }
-.sp-head { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 max(16px, calc((100vw - 760px) / 2 + 16px)); border-bottom: 1px solid var(--border); font: 700 17px var(--mono); }
+.sp-head { display: flex; align-items: center; gap: 10px; min-height: 64px; padding: 0 max(24px, calc((100% - var(--vault-page-width)) / 2 + 24px)); border-bottom: 1px solid var(--border); font: 700 17px var(--mono); }
 .sp-back { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; }
 .sp-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.sp-body > .content { max-width: 760px; margin: 0 auto; padding: 8px 24px 40px; }
-.app-version { max-width: 760px; margin: 0 auto; padding: 0 24px 20px; color: var(--muted); font: 12px var(--sans); }
+.sp-body > .content { max-width: var(--vault-page-width); margin: 0 auto; padding: 8px 24px 40px; }
+.app-version { width: 100%; max-width: var(--vault-page-width); margin: 0 auto; padding: 0 24px 20px; color: var(--muted); font: 12px var(--sans); }
 .acct { display: flex; align-items: center; gap: 18px; padding: 18px 0 20px; }
 .me.xl { width: 64px; height: 64px; font-size: 26px; cursor: default; }
 .acct-txt { flex: 1; min-width: 0; display: grid; gap: 4px; }
