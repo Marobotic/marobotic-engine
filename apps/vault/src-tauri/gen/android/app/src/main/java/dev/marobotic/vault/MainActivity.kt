@@ -183,6 +183,10 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface fun unlockSave(id: Int, email: String, password: String) = runOnUiThread {
       unlock.save(email, password) { ok, err -> answer(id, JSONObject().put("ok", ok).put("error", err ?: "")) }
     }
+    // ---- stay unlocked until the phone restarts (BootSession.kt)
+    @JavascriptInterface fun bootSave(json: String): Boolean = BootSession.save(this@MainActivity, json)
+    @JavascriptInterface fun bootOpen(): String = BootSession.open(this@MainActivity) ?: ""
+    @JavascriptInterface fun bootClear() = BootSession.clear(this@MainActivity)
     @JavascriptInterface fun unlockOpen(id: Int) = runOnUiThread {
       unlock.open { email, password, err ->
         answer(id, if (email != null) JSONObject().put("email", email).put("password", password) else JSONObject().put("error", err ?: ""))

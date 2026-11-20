@@ -14,6 +14,8 @@ class PackageUpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_BOOT_COMPLETED -> {
+                // A restart ends "stay unlocked" (BootSession also checks the boot count by itself).
+                if (intent.action == Intent.ACTION_BOOT_COMPLETED) BootSession.clear(context)
                 OverlayState.sync(context)
                 OverlayState.notifyOff(context)
             }
