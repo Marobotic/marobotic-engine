@@ -930,7 +930,7 @@ function passkeyRow(i: PasskeyRow): HTMLElement {
     <div class="item login passkey card">
       <div class="head">
         <span class="tileslot"></span>
-        ${whoLines(d.rpName || d.rpId, d.username || d.displayName || "", false, d.rpName ? d.rpId : "")}
+        ${whoLines(d.username || d.displayName || "", d.rpName || d.rpId, false, d.rpName && d.rpName.toLowerCase() !== d.rpId ? d.rpId : "")}
         <div class="tools"><span class="m-chip kindtag">Passkey</span><button class="m-btn subtle compact" type="button" data-del title="Delete">&#xf1f8;</button></div>
       </div>
     </div>`).firstElementChild as HTMLElement;
@@ -992,7 +992,8 @@ function rowMenu(i: LoginRow | TotpRow, x: number, y: number) {
   }
 }
 
-/** One shared identity block: service first, then the account, then (logins) where it signs in. */
+/** One shared identity block: the account big (several accounts per service are told apart by it), the
+ *  service under it, then (logins, passkeys) where it signs in. */
 const whoLines = (big: string, small: string, pinned: boolean, where = "") =>
   `<div class="txt"><b title="${esc(big || small)}">${pinned ? '<span class="pin" title="Pinned">&#xf08d;</span> ' : ""}${esc(big || small)}</b>${big && small ? `<span title="${esc(small)}">${esc(small)}</span>` : ""}${where ? `<span class="where" title="${esc(where)}">${esc(where)}</span>` : ""}</div>`;
 
@@ -1001,24 +1002,27 @@ function loginRow(i: LoginRow): HTMLElement {
   const host = d.urls[0] ? hostOf(d.urls[0]) : "";
   const linked = codeFor(d);
   const apps = loginApps(d);
-  const account = [d.email, d.username].filter(Boolean).join(" · ");
+  // The email big when there is one (most sites sign in with it), else the username, else the name.
+  const account = d.email || d.username;
+  const service = d.email && d.username ? `${d.username} · ${d.name}` : d.name;
   const where = [host, apps.length ? `${apps.length} app${apps.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
   const copies = [
-    d.email ? `<button class="cell" type="button" data-cemail title="Copy the email">&#xf0e0;<span>Email</span></button>` : "",
-    d.username ? `<button class="cell" type="button" data-cuser title="Copy the username">&#xf007;<span>User</span></button>` : "",
-    d.password ? `<button class="cell" type="button" data-cpass title="Copy the password (clears in 30s)">&#xf084;<span>Password</span></button>` : "",
+    d.email ? `<button class="cell" type="button" data-cemail title="Copy the email">&#xf0e0;<span class="l">Email</span></button>` : "",
+    d.username ? `<button class="cell" type="button" data-cuser title="Copy the username">&#xf007;<span class="l">User</span></button>` : "",
+    d.password ? `<button class="cell" type="button" data-cpass title="Copy the password (clears in 30s)">&#xf084;<span class="l">Password</span></button>` : "",
+    // its 2FA code: one more copy button, the countdown along its bottom edge
+    linked ? `<button class="cell otp" type="button" data-ccode title="Copy the 2FA code"><span class="mono" data-code>······</span><span class="m-level"><i data-bar></i></span></button>` : "",
   ].join("");
   const row = h(`
     <div class="item login card" data-login="${i.id}">
       <div class="head">
         <span class="tileslot"></span>
-        ${whoLines(d.name, account || where, !!d.favorite, account ? where : "")}
+        ${account ? whoLines(account, service, !!d.favorite, where) : whoLines(d.name, where, !!d.favorite)}
         <div class="tools">
           <button class="m-btn subtle compact" type="button" data-edit title="Edit">&#xf044;</button>
           <button class="m-btn subtle compact" type="button" data-menu title="More">&#xf142;</button>
         </div>
       </div>
-      ${linked ? `<button class="mini" type="button" title="Copy the 2FA code" data-ccode><span class="k">2FA</span><span class="mono" data-code>······</span><span class="m-level mini-bar"><i data-bar></i></span><span class="left" data-left></span></button>` : ""}
       ${copies ? `<div class="actions">${copies}</div>` : ""}
     </div>`).firstElementChild as HTMLElement;
   row.querySelector(".tileslot")!.replaceWith(entryIcon(d.name, siteOf({ urls: d.urls, name: d.name })));
@@ -1047,7 +1051,7 @@ function codeRow(i: TotpRow, isFf: boolean): HTMLElement {
     <div class="code-row card ${isFf ? "ff" : ""}" data-id="${i.id}" title="Click to copy the code">
       <div class="head">
         <span class="tileslot"></span>
-        ${whoLines(nameOf(i), i.data.otp.account, !!i.data.favorite)}
+        ${whoLines(i.data.otp.account, nameOf(i), !!i.data.favorite)}
         <button class="m-btn subtle compact menu" type="button" data-menu title="More">&#xf142;</button>
       </div>
       <div class="now"><div class="code" data-code>······</div><span class="left" data-left></span></div>
@@ -1791,7 +1795,7 @@ setInterval(() => {
     vault = made.vault;
     vault.add({ type: "login", name: "GitHub", urls: ["github.com"], username: "mi@marobotic.dev", password: "s3cr3t-demo", notes: "", favorite: true });
     vault.add({ type: "passkey", rpId: "github.com", rpName: "GitHub", credentialId: "dev", userHandle: "dev", username: "mi@marobotic.dev", privateKeyPkcs8: "", counter: 0, created: Date.now() });
-    vault.add({ type: "login", name: "Square Enix", urls: ["https://secure.square-enix.com"], username: "maro", password: "demo-pw-9", notes: "" });
+    vault.add({ type: "login", name: "Square Enix", urls: ["https://secure.square-enix.com"], username: "maro", email: "maro@example.com", password: "demo-pw-9", notes: "" });
     vault.add({ type: "login", name: "Discord - Talk, Play, Hang Out with Friends", urls: [], username: "", email: "someone.with.a.long.address@example.com", password: "demo-pw-3", notes: "" });
     vault.add({ type: "totp", otp: normalizeEntry({ issuer: "GitHub", account: "mi@marobotic.dev", secret: "JBSWY3DPEHPK3PXP" }) });
     vault.add({ type: "totp", otp: normalizeEntry({ issuer: "Square Enix", account: "maro", secret: "GEZDGNBVGY3TQOJQ" }) });

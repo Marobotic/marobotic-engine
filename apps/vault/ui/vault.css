@@ -87,13 +87,13 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .code-row { cursor: pointer; }
 .code-row .now { display: flex; align-items: baseline; gap: 10px; margin-top: auto; padding: 18px 14px 12px; }
 .code-row .code { flex: 1; font: 700 30px/1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: 3px; color: var(--fg); white-space: nowrap; }
-.code-row .code.low, .mini .mono.low { color: color-mix(in srgb, var(--accent) 70%, white); }
-.code-row .code.copied, .mini .mono.copied { color: var(--teal); letter-spacing: 1px; }
-.code-row .left, .mini .left { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.code-row .code.low, .cell.otp .mono.low { color: color-mix(in srgb, var(--accent) 70%, white); }
+.code-row .code.copied, .cell.otp .mono.copied { color: var(--teal); letter-spacing: 1px; }
+.code-row .left { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 .code-row .m-level { flex: none; height: 4px; }
 /* The countdown bars slide with transform, not width: a width change lays out the whole list, and with
    a hundred codes ticking every second that kept Vault busy all the time. */
-.code-row .m-level > i, .mini-bar > i { width: 100%; transform: scaleX(var(--s, 0)); transform-origin: left; transition: transform 1s linear; }
+.code-row .m-level > i, .cell.otp .m-level > i { width: 100%; transform: scaleX(var(--s, 0)); transform-origin: left; transition: transform 1s linear; }
 /* FFXIV accounts: a gold edge and the XIVLauncher buttons under the countdown */
 .code-row.ff::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--gold); z-index: 1; }
 .code-row .actions { display: flex; }
@@ -101,16 +101,15 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .code-row .cell.auto { flex: 0 0 auto; gap: 8px; padding: 0 12px; }
 .code-row .cell.auto .m-switch { flex: none; }
 
-/* a login: who and where, its 2FA code, then one strip of copy buttons */
+/* a login: who and where, then one strip of copy buttons (its 2FA code is the last one), so every
+   login card has the same shape and a row of them lines up */
 .item.login .head { padding-bottom: 14px; }
-.mini { display: flex; align-items: center; gap: 10px; height: 34px; margin: 0 14px 14px; padding: 0 10px; border: 1px solid var(--border); background: var(--bg);
-        color: var(--fg); font: inherit; cursor: pointer; transition: border-color 90ms var(--ease); }
-.mini:hover { border-color: var(--fg); }
-.mini .k { color: var(--faint); font: 600 11px var(--mono); letter-spacing: 1px; }
-.mini .mono { min-width: 7ch; font: 700 15px var(--mono); font-variant-numeric: tabular-nums; letter-spacing: 2px; text-align: left; }
-.mini .mini-bar { flex: 1; height: 3px; }
-.mini .left { min-width: 3ch; text-align: right; }
 .item.login .actions { display: flex; margin-top: auto; border-top: 1px solid var(--border); }
+.cell.otp { position: relative; flex-grow: 1.15; color: var(--fg); }
+.cell.otp .mono { font: 700 15px var(--mono); font-variant-numeric: tabular-nums; letter-spacing: 1.5px; }
+.cell.otp .m-level { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; }
+/* email, username, password and a code: the four fit as icons (each says what it copies on hover) */
+.actions:has(> .cell:nth-child(4)) .cell .l { display: none; }
 .cell { flex: 1 1 0; min-width: 0; height: 38px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 6px; border: 0; border-left: 1px solid var(--border);
         background: transparent; color: var(--muted); font: 12px var(--mono); white-space: nowrap; overflow: hidden; cursor: pointer;
         transition: background-color 90ms var(--ease), color 90ms var(--ease); }
@@ -311,7 +310,6 @@ details.more > .fld + .row3, details.more > .row3 + .hint { margin-top: 12px; }
   .code-row .actions { grid-area: act; }
   .card .head { padding: 11px 2px 0 10px; gap: 10px; }
   .item.login .head { padding-bottom: 11px; }
-  .mini { margin: 0 10px 11px; }
 
   .tile { width: 32px; height: 32px; font-size: 12px; }
   .tile.icon { padding: 5px; }
@@ -349,7 +347,6 @@ details.more > .fld + .row3, details.more > .row3 + .hint { margin-top: 12px; }
   .pane-head .m-btn, #settings { width: 40px; height: 40px; }
   .nav .m-nav { height: 38px; font-size: 14px; }
   .cell { height: 44px; }
-  .mini { height: 40px; }
   .m-field { min-height: 42px; font-size: 15px; }
   .tile { width: 36px; height: 36px; font-size: 13px; }
   .tile.icon img { width: 26px; height: 26px; }
