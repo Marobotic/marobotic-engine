@@ -384,7 +384,7 @@ async function offerFor(field: HTMLInputElement, why: "focus" | "click" | "input
   });
 }
 
-/** Picking a login only fills the name and the password; signing in is for the toolbar fill and the
+/** Picking a login only fills the name and the password; signing in is only for the
  *  opt-in automatic sign-in, because a picked suggestion can come before a captcha has finished. */
 async function fillFrom(id: string, field?: HTMLInputElement, submit = false) {
   quiet();
@@ -547,10 +547,7 @@ chrome.runtime.onMessage.addListener((m: { t: string } & Record<string, string>,
     const active = getActiveElement();
     const focused = active instanceof HTMLInputElement ? active : undefined;
     if (focused && kindOf(focused) === "otp" && m.code) fillCode(m.code, focused);
-    else {
-      const pw = fillLogin(m.username ?? "", m.password ?? "", focused && kindOf(focused) ? focused : undefined, m.email ?? "");
-      if (pw && m.password) void signIn(pw);
-    }
+    else fillLogin(m.username ?? "", m.password ?? "", focused && kindOf(focused) ? focused : undefined, m.email ?? "");   // fill only: the person signs in (a captcha may still be running)
   }
   if (m.t === "fillBest") void fillBest();
   // Unlocked (or locked) in the toolbar: the list under the field changes at once, no reload.
