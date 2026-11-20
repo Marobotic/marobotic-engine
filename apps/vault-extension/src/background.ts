@@ -178,7 +178,9 @@ function followApp(force = false) { return bridgeTask(async () => {
   if (!force && Date.now() - lastFollow < 4000) return;
   lastFollow = Date.now();
   const app = await readApp();
-  const suppressed = (await mem.get<boolean>("handLocked")) ?? false;
+  let suppressed = (await mem.get<boolean>("handLocked")) ?? false;
+  // The app locked since: its next unlock opens the extension again, as before.
+  if (suppressed && app && !app.error && !app.unlocked) { await mem.del("handLocked"); suppressed = false; }
   const act = decideBridge(app, { open: !!vault, viaApp: await local.get("viaApp", false), email: vault?.email ?? "", suppressed });
   if (act === "lock") await lock();
   else if (act === "adopt" && app) await adopt(app);
