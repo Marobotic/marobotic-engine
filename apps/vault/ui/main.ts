@@ -1,6 +1,6 @@
 // Vault's window: sign in with the marobotic account, and the 2FA codes. Everything secret is opened
 // here, on the device; the copy on this PC and the one on the server are both sealed.
-import { init, KDF_V1, toBase64 } from "@marobotic/crypto";
+import { init, KDF_V1, toBase64, fromBase64 } from "@marobotic/crypto";
 import { totp, normalizeEntry, base32Decode, type OtpEntry, type Algorithm } from "@marobotic/otp";
 import { importText, importPasswordCsv, type ImportResult } from "@marobotic/importers";
 import { Vault, type VaultFile, type Item, type TotpItem, type LoginItem, type PasskeyItem } from "../src/vault.ts";
@@ -96,13 +96,13 @@ function sync(): Promise<void> {
     try {
       for (let i = 0; i < 3 && vault && session; i++) {
         const r = await account.pushVault(session, rev, vault.toFile());
-        if ("rev" in r) { rev = r.rev; setSyncState("synced"); return; }
+        if ("rev" in r) { rev = r.rev; setSyncState("synced"); keepBoot(); return; }
         rev = r.conflict.rev;
         if (vault.merge(r.conflict.file.items)) { forgetMatches(); file = vault.toFile(); await platform.saveVault(JSON.stringify(file)); renderList(); }
       }
     } catch (e) {
       setSyncState(e instanceof account.SignInError ? "signed out" : "offline");
-      if (e instanceof account.SignInError) session = null;
+      if (e instanceof account.SignInError) { session = null; keepBoot(); }
     } finally {
       syncing = null;
     }
@@ -138,6 +138,7 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
   session = null;
   signedInWith = null;
   platform.bridge.clear();
+  forgetBoot();
   stopAutoXl();
   platform.setAutofill(null);
   platform.setDesktopFill(null);
@@ -315,6 +316,34 @@ async function openAccount(email: string, pw: string, create = false) {
   homeScreen();
 }
 
+// Android: the open vault stays sealed on the phone until it restarts (platform.bootSession), so Android
+// ending Vault in the background never signs it out. Lock now, signing out and a restart do.
+let keptBoot = "";
+function keepBoot() {
+  if (!platform.bootSession.available || !vault) return;
+  const open = { email: vault.email, key: toBase64(vault.keyBytes()), session, rev };
+  const text = JSON.stringify(open);
+  if (text === keptBoot) return;
+  keptBoot = text;
+  platform.bootSession.save(open);
+}
+function forgetBoot() {
+  if (!platform.bootSession.available) return;
+  keptBoot = "";
+  platform.bootSession.clear();
+}
+/** At start: the vault Android ended in the background opens again, from this phone's copy. */
+function bootUnlock(): boolean {
+  const open = platform.bootSession.open();
+  if (!open || !file || file.email !== open.email) return false;
+  try { vault = Vault.withKey(file, fromBase64(open.key)); } catch { forgetBoot(); return false; }
+  session = open.session; rev = open.rev;
+  localStorage.setItem("vault.email", open.email);
+  homeScreen();
+  if (!session) setSyncState("offline");
+  return true;
+}
+
 function unlockOrNull(f: VaultFile, pw: string): Vault | null {
   try { return Vault.unlock(f, pw); } catch { return null; }
 }
@@ -463,6 +492,7 @@ function showMe(node: HTMLElement): Promise<boolean> {
 
 function homeScreen() {
   if (vault) platform.bridge.set(vault.email, toBase64(vault.keyBytes()), session);
+  keepBoot();
   app.replaceChildren(h(`
     <div class="top">
       <div class="brand"><span class="logo"></span> Vault</div>
@@ -643,7 +673,7 @@ function settingsModal() {
             <input type="file" id="picFile" accept="image/*" hidden>
           </div>
           <div class="set">
-            <div><b>Lock automatically</b><span>${platform.isAndroid ? "On Android, Vault stays unlocked until the app process ends or you lock it manually." : `Sign out of Vault after this long without use.${platform.isMobile ? "" : " Closing the window keeps Vault open in the tray; Quit from the tray icon locks it."}`}</span></div>
+            <div><b>Lock automatically</b><span>${platform.isAndroid ? "On Android, Vault stays unlocked until the phone restarts, or until you lock it." : `Sign out of Vault after this long without use.${platform.isMobile ? "" : " Closing the window keeps Vault open in the tray; Quit from the tray icon locks it."}`}</span></div>
             <select class="m-field" id="lockAfter">${LOCK_CHOICES.map((m) => `<option value="${m}" ${m === lockAfterMin ? "selected" : ""}>${lockLabel(m)}</option>`).join("")}</select>
           </div>
           <div class="set">
@@ -1723,6 +1753,7 @@ setInterval(() => {
   if (!text) return signInScreen();
   try {
     file = JSON.parse(text) as VaultFile;
+    if (bootUnlock()) return;
     signInScreen();
     if (stayOn) void stayUnlock(() => {});
   } catch {
