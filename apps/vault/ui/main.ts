@@ -42,6 +42,16 @@ let linksOn = localStorage.getItem("vault.links") !== "off";                  //
 let fillAppsOn = localStorage.getItem("vault.fillApps") !== "off";            // Windows: fill logins in other apps
 /** Browser-only preview (?dev): a sample vault, shown with the desktop app's rows. Never in the app. */
 const devPreview = !platform.inApp && location.search.includes("dev");
+declare const VAULT_VERSION: string;   // apps/vault/package.json's version, put in by build.mjs
+/** The app's version, read once: the installed app's own, else the one Vault was built as (a browser preview). */
+const version: Promise<string> = platform.appVersion().catch(() => "").then((v) => v || (typeof VAULT_VERSION === "string" ? VAULT_VERSION : ""));
+/** Every version label in `root` (the rail, the phone's status bar, sign-in, Settings): "Vault 0.3.19". */
+function showVersion(root: ParentNode) {
+  void version.then((v) => root.querySelectorAll<HTMLElement>("[data-ver]").forEach((el) => {
+    el.innerHTML = v ? `<span class="vw">Vault </span>${esc(v)}` : "";
+    el.hidden = !v;
+  }));
+}
 const copiedUntil = new Map<string, number>();                                // row id -> when "Copied" goes back to the code
 
 function h(html: string): DocumentFragment {
@@ -169,7 +179,9 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
         <button class="m-btn ${quick ? "" : "primary"}" type="submit">${forgot ? "Send reset link" : create ? "Create account" : "Sign in"}</button>
       </form>
       <div class="other">${forgot ? "Remembered it? " : create ? "Already have an account? " : "New here? "}<a href="#" id="flip">${forgot || create ? "Sign in" : "Create an account"}</a></div>
+      <div class="ver" data-ver hidden></div>
     </div>`));
+  showVersion(app);
   const form = $<HTMLFormElement>("form", app);
   const err = (t: string) => { $("#err").textContent = t; $("#notice").textContent = ""; };
   app.querySelectorAll<HTMLElement>("[data-mode]").forEach((b) => (b.onclick = () => signInScreen("", b.dataset.mode as "signin" | "create")));
@@ -508,7 +520,7 @@ function homeScreen() {
         <div class="rail-me">
           <button class="me" id="me" type="button" title="Account" aria-label="Account"></button>
           <b class="who" title="${esc(myEmail())}">${esc(myEmail() || "This vault")}</b>
-          <div class="m-sync sync-line" id="sync" style="--state: var(--faint)">${session ? "Syncing…" : `Offline - saved on ${here}`}</div>
+          <div class="status"><div class="m-sync sync-line" id="sync" style="--state: var(--faint)">${session ? "Syncing…" : `Offline - saved on ${here}`}</div><span class="ver" data-ver hidden></span></div>
         </div>
       </aside>
       <main class="pane">
@@ -521,6 +533,7 @@ function homeScreen() {
         <div id="list"></div>
       </main>
     </div>`));
+  showVersion(app);
   $("#add").onclick = () => (filter === "totp" ? addCodeModal() : loginEditor(null));
   $("#settings").onclick = () => settingsModal();
   $("#me").onclick = () => settingsModal();
@@ -747,14 +760,11 @@ function settingsModal() {
             </div>` : ""}
           </div>
         </div>
-        <div class="app-version" id="appVersion" hidden></div>
+        <div class="app-version" id="appVersion" data-ver hidden></div>
       </div>
     </div>`).firstElementChild as HTMLElement;
   document.body.append(back);
-  void platform.appVersion().then((version) => {
-    const label = $("#appVersion", back);
-    if (version && label) { label.textContent = `Vault ${version}`; label.hidden = false; }
-  }).catch(() => {});
+  showVersion(back);
   const close = () => back.remove();
   back.querySelectorAll<HTMLElement>("[data-close]").forEach((b) => (b.onclick = close));
   const qs = $("#quickSw", back);
@@ -1401,7 +1411,7 @@ function addCodeModal() {
             </div>
           </details>
           <div class="m-section">or paste a link</div>
-          <input class="m-field" id="link" placeholder="otpauth://totp/… or otpauth-migration://…" autocomplete="off" spellcheck="false">
+          <input class="m-field" id="link" placeholder="otpauth://… link" autocomplete="off" spellcheck="false">
           <div class="m-section">from another app</div>
           <div class="faint hint">Google Authenticator: Transfer accounts, then scan or choose its QR codes above (all accounts at once).</div>
           <button class="m-btn" type="button" id="more">&#xf084; Passwords from a .csv, or many links at once</button>

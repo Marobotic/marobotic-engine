@@ -43,9 +43,14 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 /* the account at the bottom: its picture and email, the sync state under them */
 .rail-me { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; min-width: 0; margin-top: 10px; padding: 12px 6px 2px 8px; border-top: 1px solid var(--border); }
 .rail-me .who { font: 600 13px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rail-me .sync-line { grid-column: 1 / -1; align-items: baseline; line-height: 1.4; white-space: normal; }
+/* under them: the sync state, then the version (always shown, every layout) */
+.rail-me .status { grid-column: 1 / -1; display: grid; gap: 4px; min-width: 0; }
+.rail-me .sync-line { align-items: baseline; line-height: 1.4; white-space: normal; }
 .rail-me .sync-line::before { flex: none; transform: translateY(-1px); }
 .sync-line { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ver { color: var(--faint); font: 12px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rail-me .ver { padding-left: 15px; }
+.signin .ver { margin-top: 6px; text-align: center; }
 
 .pane { min-width: 0; padding: 0 var(--gutter) 48px; }
 .pane-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; height: 64px; margin: 0 calc(-1 * var(--gutter)) 20px;
@@ -132,7 +137,7 @@ body:has(.backdrop) { overflow: hidden; }
 .modal > .content { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; gap: 14px; }
 .modal > footer { flex: none; align-items: center; }
 .modal footer .grow { flex: 1; }
-.modal .fld { display: grid; gap: 6px; min-width: 0; }
+.modal .fld { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
 .modal .content textarea { min-height: 96px; padding: 10px 11px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); font: 13px var(--mono); resize: vertical; outline: none; }
 .modal .content textarea:focus { border-color: var(--fg); }
 .modal .result { font-size: 13px; color: var(--muted); white-space: pre-wrap; }
@@ -266,75 +271,83 @@ details.more > .fld + .row3, details.more > .row3 + .hint { margin-top: 12px; }
   .rail .lbl, .nav .nl, .nav .nc, .rail-me .who { display: none; }
   .nav .m-nav, .rail-set { justify-content: center; padding: 0; }
   .rail-me { grid-template-columns: auto; justify-content: center; justify-items: center; gap: 8px; padding: 12px 0 2px; }
+  .rail-me .status { justify-items: center; }
   .rail-me .sync-line { gap: 0; font-size: 0; }   /* the sync square only */
+  .rail-me .ver { padding: 0; font-size: 11px; }
+  .rail-me .ver .vw { display: none; }   /* the number only */
   .find { width: clamp(160px, 26vw, 280px); }
 }
 
-/* ------------------------------------------------------------------ phones: top bar, tabs, one column */
+/* ------------------------------------------------------------------ phones: a header with search, one column, a tab bar
+   The same elements as the rail and the pane: the pane's header becomes a large title with Import and Add
+   and the search under it; the rail becomes the tab bar at the thumb (2FA codes | Passwords | Settings)
+   with the sync state and the version on a quiet status line above it. */
 @media (max-width: 699px) {
-  .library { grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "brand sync me set" "nav nav imp add" "q q q q" "list list list list";
-             align-content: start; gap: 12px 8px; padding: 12px 12px 28px; }
-  .library::before { content: ""; grid-row: 1; grid-column: 1 / -1; align-self: end; height: 1px; margin: 0 -12px; background: var(--border); }
-  .rail, .pane, .pane-head, .rail-me { display: contents; }
-  .pane-head h1, .pane-head .count, .rail-me .who, .rail .lbl, .pane-head .lbl, .nav .nc { display: none; }
-  .rail .brand { grid-area: brand; height: auto; margin: 0 4px 12px 0; padding: 0; }
-  #sync { grid-area: sync; align-self: center; align-items: center; margin-bottom: 12px; white-space: nowrap; }
-  #sync::before { transform: none; }
-  #me { grid-area: me; align-self: center; margin-bottom: 12px; }
-  #settings { grid-area: set; width: 36px; height: 36px; margin: 0 0 12px; padding: 0; justify-content: center; }
-  #settings .ecosystem-icon { width: 22px; height: 22px; }
-  #filter { grid-area: nav; display: flex; border: 1px solid var(--border); gap: 0; }
-  #import { grid-area: imp; }
-  #add { grid-area: add; }
-  .pane-head .m-btn { width: 36px; height: 36px; padding: 0; }
-  .find { grid-area: q; width: 100%; }
-  #list { grid-area: list; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  #list > .grp { margin-top: 8px; }
-  #list > .grp:first-child { margin-top: 0; }
-
-  .nav .m-nav { flex: 1 1 0; justify-content: center; gap: 8px; height: 34px; padding: 0 8px; border-left: 1px solid var(--border); font-size: 13px; }
-  .nav .m-nav:first-child { border-left: 0; }
-  .nav .m-nav.current { color: var(--accent); font-weight: 600; background: color-mix(in srgb, var(--accent) 20%, transparent); box-shadow: inset 0 -2px var(--accent); }
-  .nav .m-nav.current::before { display: none; }
-
-  /* a code on one line: who, the code, the menu; the countdown under it */
-  #list .code-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "tile txt now menu" "bar bar bar bar" "act act act act"; column-gap: 10px; }
-  .code-row .head { display: contents; }
-  .code-row .tile { grid-area: tile; margin: 11px 0 11px 10px; align-self: center; }
-  .code-row .txt { grid-area: txt; align-self: center; }
-  .code-row .menu { grid-area: menu; align-self: center; margin-right: 2px; }
-  .code-row .now { grid-area: now; align-self: center; margin: 0; padding: 0; }
-  .code-row .code { font-size: 22px; letter-spacing: 1.5px; }
-  .code-row .left { display: none; }
-  .code-row .m-level { grid-area: bar; }
-  .code-row .actions { grid-area: act; }
-  .card .head { padding: 11px 2px 0 10px; gap: 10px; }
-  .item.login .head { padding-bottom: 11px; }
-
-  .tile { width: 32px; height: 32px; font-size: 12px; }
-  .tile.icon { padding: 5px; }
-  .tile.icon img { width: 22px; height: 22px; }
-  .txt b { font-size: 14px; }
-  #list .card { contain-intrinsic-size: auto 60px; }
-  #list .item.login { contain-intrinsic-size: auto 104px; }
-}
-
-@media (max-width: 560px) {
+  :root { --tabbar: 58px; --status: 28px; --dock: calc(var(--tabbar) + var(--status) + 1px + env(safe-area-inset-bottom)); }
   #app { padding: 14px 12px 28px; }
   #app:has(> .library) { padding: 0; }
-  .gate { margin-top: 6vh; }
-  .row3 { grid-template-columns: 1fr 1fr; }
-  .modal .row2:has(> .fld) { grid-template-columns: minmax(0, 1fr); }
-  .settings .set { flex-wrap: wrap; }
-  .modal > .content { padding: 10px 14px 16px; }
-  .modal > header { padding: 16px 14px 8px; }
-  .modal > footer { padding: 12px 14px; }
-  .sp-head { height: 56px; padding: 0 12px; }
-  .sp-body > .content { padding: 16px 12px 20px; }
+  .library { display: block; }
+
+  .rail { position: fixed; z-index: 4; left: 0; right: 0; top: auto; bottom: 0; height: auto; flex-direction: row; flex-wrap: wrap; gap: 0;
+          padding: 0 0 env(safe-area-inset-bottom); border-right: 0; border-top: 1px solid var(--border); overflow: visible; }
+  .rail .brand, .rail #me, .rail-me .who, .nav .nc { display: none; }
+  .rail-me, #filter { display: contents; }
+  .rail .status { order: -1; flex: 1 0 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; height: var(--status);
+                  padding: 0 16px; border-bottom: 1px solid var(--border); }
+  .rail .status .sync-line { min-width: 0; align-items: center; line-height: 1.3; }
+  .rail .status .sync-line::before { transform: none; }
+  .rail .status .ver { flex: none; padding: 0; }
+  .nav .m-nav, .rail-set { flex: 1 1 0; flex-direction: column; justify-content: center; gap: 5px; height: var(--tabbar); margin: 0; padding: 0;
+                           font-size: 11px; letter-spacing: .2px; text-align: center; }
+  .nav .m-nav .ni { width: auto; font-size: 18px; line-height: 20px; }
+  .nav .m-nav .nl { flex: none; }
+  .rail-set .ecosystem-icon { width: 20px; height: 20px; }
+  .rail-set .lbl { display: inline; }
+  .nav .m-nav.current { background: transparent; color: var(--accent); font-weight: 600; }
+  .nav .m-nav.current::before { left: calc(50% - 14px); top: 0; width: 28px; height: 2px; }
+  /* typing a search: the keyboard has the bottom of the screen, the tab bar steps aside */
+  body:has(#q:focus) .rail { display: none; }
+  body:has(.rail) #toast { bottom: calc(var(--dock) + 14px); }
+
+  .pane { padding: 0 12px calc(var(--dock) + 20px); }
+  .pane-head { flex-wrap: wrap; height: auto; gap: 12px 8px; margin: 0 -12px 14px; padding: calc(12px + env(safe-area-inset-top)) 12px 12px; }
+  .pane-head h1 { align-self: baseline; font-size: 22px; font-weight: 700; }
+  .pane-head .count { align-self: baseline; font-size: 15px; }
+  .pane-head .m-btn { width: 44px; height: 44px; padding: 0; font-size: 16px; }
+  .pane-head .lbl { display: none; }
+  .find { order: 5; flex: 1 0 100%; width: 100%; }
+  .find .m-field { height: 44px; }
+  #list { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  #list > .grp { margin-top: 10px; }
+  #list > .grp:first-child { margin-top: 0; }
+  .card .head { padding: 12px 4px 0 12px; }
+  .item.login .head { padding-bottom: 12px; }
+  .code-row .now { padding: 14px 12px 12px; }
+  .code-row .actions .cell { height: 44px; }
+  .cell { height: 44px; }
+  .empty { padding: 56px 12px; }
+
+  /* Settings and every window: the whole screen, with Back at the top left */
+  .sp-head { height: calc(56px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 12px 0; gap: 12px; }
+  .sp-head .sp-back { height: 44px; }
+  .sp-body > .content { padding: 16px 12px calc(24px + env(safe-area-inset-bottom)); }
   .sp-body .m-section { margin-top: 22px; }
   .group { padding: 0 14px; }
   .acct { align-items: flex-start; gap: 14px; padding: 14px; }
+  .settings .set { flex-wrap: wrap; }
   .app-version { padding: 0 12px 20px; }
+  .backdrop:has(> .modal > header) { padding: 0; place-items: stretch; }
+  .modal:has(> header) { width: 100%; max-width: none; height: 100dvh; max-height: none; border: 0; }
+  .modal:has(> header) > header { justify-content: flex-start; min-height: calc(56px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 12px 0; border-bottom: 1px solid var(--border); }
+  .modal > header [data-close] { order: -1; width: 44px; height: 44px; padding: 0; font-size: 0; }
+  .modal > header [data-close]::before { content: "\f060"; font-size: 16px; }
+  .modal > .content { padding: 16px 12px 20px; }
+  .modal > footer { padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); }
+  .modal footer .m-btn { height: 44px; }
+  .row3 { grid-template-columns: 1fr 1fr; }
+  .modal .row2:has(> .fld) { grid-template-columns: minmax(0, 1fr); }
+  .gate { margin-top: 6vh; }
+  .signin { padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
 }
 
 /* Phones: text read without zooming and buttons big enough for a thumb. */
@@ -343,15 +356,12 @@ details.more > .fld + .row3, details.more > .row3 + .hint { margin-top: 12px; }
   .sync-line, .txt span, .code-row .auto, .settings .set span, details.more summary, .keystate, .signin .forgot, .signin .hint, .cell { font-size: 13px; }
   label.lab, .pin { font-size: 12px; }
   .txt b { font-size: 15px; }
-  .m-btn.compact { height: 40px; min-width: 40px; padding: 0 12px; font-size: 14px; }
-  .pane-head .m-btn, #settings { width: 40px; height: 40px; }
-  .nav .m-nav { height: 38px; font-size: 14px; }
-  .cell { height: 44px; }
-  .m-field { min-height: 42px; font-size: 15px; }
+  .m-btn.compact { height: 44px; min-width: 44px; padding: 0 12px; font-size: 14px; }
+  .m-field { min-height: 44px; font-size: 15px; }
   .tile { width: 36px; height: 36px; font-size: 13px; }
   .tile.icon img { width: 26px; height: 26px; }
   .me { width: 40px; height: 40px; font-size: 15px; }
-  .code-row .menu { min-width: 40px; }
+  .nav .m-nav, .rail-set { font-size: 12px; }
 }
 
 /* Phones: an app, not a web page - no pinch or double-tap zoom, no grey flash on taps, no rubber band
