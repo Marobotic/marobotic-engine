@@ -16,7 +16,11 @@ export async function signIn(email: string, password: string): Promise<string> {
   return `session-${email}`;
 }
 
-export async function fetchVault(_session: string): Promise<{ rev: number; file: VaultFile }> {
+export async function fetchVault(_session: string): Promise<{ rev: number; file: VaultFile } | null> {
+  const fault = (globalThis as { __mockFetch?: string }).__mockFetch;
+  if (fault === "offline") throw new Offline("Offline");
+  if (fault === "expired") throw new SignInError("Expired");
+  if (fault === "empty") return null;
   if (!file) {
     const v = Vault.create("test@marobotic.dev", "test-pass", { kdf: { v: 1, alg: "argon2id13", ops: 1, memBytes: 8 * 1024 * 1024 } }).vault;
     const code = v.add({ type: "totp", otp: normalizeEntry({ issuer: "localhost", account: "tester", secret: "JBSWY3DPEHPK3PXP" }) });
