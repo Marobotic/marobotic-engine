@@ -255,7 +255,9 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
   };
 }
 
-const STAY_NOTE = "Vault keeps your sign-in sealed by Windows, opens by itself when you sign in to Windows, and starts with it. Anyone who can use this Windows account can open Vault, so leave it off on a shared PC.";
+const STAY_NOTE = navigator.userAgent.includes("Windows")
+  ? "Vault keeps your sign-in sealed by Windows, opens by itself when you sign in to Windows, and starts with it. Anyone who can use this Windows account can open Vault, so leave it off on a shared PC."
+  : "Vault keeps your sign-in in your desktop keyring (KWallet), opens by itself when you log in, and starts with your session. Anyone who can use this Linux account can open Vault, so leave it off on a shared PC.";
 
 /** Turns Stay logged in on (seal the sign-in, start with Windows) or off (delete both) for the session just opened. */
 async function applyStay(on: boolean) {

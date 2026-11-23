@@ -576,20 +576,64 @@ fn appfill_hide(fill: tauri::State<std::sync::Arc<appfill_win::Fill>>) {
     appfill_win::hide(&fill);
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn stay_store(app: &tauri::AppHandle) -> Result<stay::StayStore<stay::SecretService>, String> {
+    Ok(stay::StayStore::new(&app.path().app_data_dir().map_err(|e| e.to_string())?, stay::SecretService))
+}
+
+/// Linux: the sign-in goes to the desktop keyring and Vault starts with the session (in the tray).
+#[cfg(target_os = "linux")]
+#[tauri::command(async)]
+fn stay_save(app: tauri::AppHandle, email: String, password: String) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let store = stay_store(&app)?;
+    store.save(serde_json::json!({ "email": email, "password": password }).to_string().as_bytes())?;
+    if let Err(e) = stay::enable_autostart(&exe) {
+        store.clear();
+        stay::forget_secret();
+        return Err(e);
+    }
+    Ok(())
+}
+#[cfg(target_os = "linux")]
+#[tauri::command(async)]
+fn stay_open(app: tauri::AppHandle) -> Result<Option<Login>, String> {
+    let Some(bytes) = stay_store(&app)?.load()? else { return Ok(None) };
+    let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    match (v["email"].as_str(), v["password"].as_str()) {
+        (Some(email), Some(password)) => Ok(Some(Login { email: email.into(), password: password.into() })),
+        _ => Ok(None),
+    }
+}
+#[cfg(target_os = "linux")]
+#[tauri::command(async)]
+fn stay_clear(app: tauri::AppHandle) {
+    if let Ok(store) = stay_store(&app) {
+        store.clear();
+    }
+    stay::forget_secret();
+    stay::disable_autostart();
+}
+#[cfg(target_os = "linux")]
+#[tauri::command(async)]
+fn stay_present(app: tauri::AppHandle) -> bool {
+    stay_store(&app).is_ok_and(|s| s.present())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 #[tauri::command]
 fn stay_save(_email: String, _password: String) -> Result<(), String> {
     Err("Windows only".into())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 #[tauri::command]
 fn stay_open() -> Result<Option<Login>, String> {
     Ok(None)
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 #[tauri::command]
 fn stay_clear() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 #[tauri::command]
 fn stay_present() -> bool {
     false

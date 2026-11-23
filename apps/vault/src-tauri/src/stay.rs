@@ -66,6 +66,71 @@ mod dpapi {
     }
 }
 
+/// Linux: the sign-in lives in the desktop's Secret Service (KWallet, GNOME Keyring), sealed by the
+/// user's login; stay.bin only marks that it is there.
+#[cfg(target_os = "linux")]
+pub struct SecretService;
+
+#[cfg(target_os = "linux")]
+impl SecretService {
+    const ATTRS: [&'static str; 4] = ["service", "dev.marobotic.vault", "key", "stay"];
+}
+
+#[cfg(target_os = "linux")]
+impl Sealer for SecretService {
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, String> {
+        use std::io::Write;
+        let hex: String = plain.iter().map(|b| format!("{b:02x}")).collect();
+        let mut child = std::process::Command::new("secret-tool")
+            .args(["store", "--label=Vault sign-in"]).args(Self::ATTRS)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .spawn().map_err(|e| format!("Stay logged in needs secret-tool (libsecret): {e}"))?;
+        child.stdin.take().ok_or("secret-tool has no input")?.write_all(hex.as_bytes()).map_err(|e| e.to_string())?;
+        if !child.wait().map_err(|e| e.to_string())?.success() {
+            return Err("The desktop keyring refused to keep the sign-in".into());
+        }
+        Ok(b"secret-service:v1".to_vec())
+    }
+    fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, String> {
+        if sealed != b"secret-service:v1" {
+            return Err("This sign-in was sealed elsewhere".into());
+        }
+        let out = std::process::Command::new("secret-tool").arg("lookup").args(Self::ATTRS)
+            .output().map_err(|e| e.to_string())?;
+        let hex = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !out.status.success() || hex.len() % 2 != 0 || hex.is_empty() {
+            return Err("The desktop keyring no longer has the sign-in".into());
+        }
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|e| e.to_string())).collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn forget_secret() {
+    let _ = std::process::Command::new("secret-tool").arg("clear").args(SecretService::ATTRS).status();
+}
+
+/// Linux: start with the desktop session (XDG autostart), in the tray.
+#[cfg(target_os = "linux")]
+fn autostart_file() -> PathBuf {
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
+    config.join("autostart").join("dev.marobotic.vault.desktop")
+}
+
+#[cfg(target_os = "linux")]
+pub fn enable_autostart(exe: &Path) -> Result<(), String> {
+    let f = autostart_file();
+    fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
+    fs::write(&f, format!("[Desktop Entry]\nType=Application\nName=Vault\nExec=\"{}\" {HIDDEN_FLAG}\nIcon=dev.marobotic.vault\nX-GNOME-Autostart-enabled=true\n", exe.display()))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+pub fn disable_autostart() {
+    let _ = fs::remove_file(autostart_file());
+}
+
 #[cfg(not(windows))]
 impl Sealer for Dpapi {
     fn seal(&self, _: &[u8]) -> Result<Vec<u8>, String> {

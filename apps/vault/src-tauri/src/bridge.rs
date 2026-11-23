@@ -89,7 +89,13 @@ pub fn host_loop<R: Read, W: Write>(input: &mut R, output: &mut W, ask: &dyn Fn(
 
 /// Where Vault keeps its data (the same folder Tauri uses for identifier dev.marobotic.vault).
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join(HOST_NAME)
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
+    // Tauri's app_data_dir on Linux: $XDG_DATA_HOME (~/.local/share).
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
+    base.join(HOST_NAME)
 }
 
 /// One request line from the host: checked against the app's token, answered with one JSON line.
