@@ -21,6 +21,12 @@ mod appfill_win;
 
 
 fn vault_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    #[cfg(debug_assertions)]
+    if let Some(home) = std::env::var_os("VAULT_HOME") {
+        let dir = PathBuf::from(home);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        return Ok(dir.join("vault.json"));
+    }
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("vault.json"))

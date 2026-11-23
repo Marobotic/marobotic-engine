@@ -1,0 +1,128 @@
+/* Compact companion to the Vault extension popup, sized to a native app field. */
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  color: var(--fg);
+  font: 13px/1.4 var(--mono);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#card {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+#rows {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: calc(3 * var(--fill-unit, 1px)) 0;
+}
+
+.row {
+  width: 100%;
+  height: calc(56 * var(--fill-unit, 1px));
+  min-height: calc(56 * var(--fill-unit, 1px));
+  display: grid;
+  grid-template-columns: calc(32 * var(--fill-unit, 1px)) minmax(0, 1fr);
+  align-items: center;
+  gap: calc(10 * var(--fill-unit, 1px));
+  padding: 0 calc(10 * var(--fill-unit, 1px));
+  border: 1px solid transparent;
+  border-top-color: var(--border);
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 90ms var(--ease), border-color 90ms var(--ease);
+}
+
+.row:first-child { border-top-color: transparent; }
+.row:hover {
+  border-color: var(--border);
+  background: var(--surface);
+  outline: none;
+}
+
+.row.selected,
+.row:focus-visible {
+  border-color: var(--accent);
+  background: var(--surface2);
+  outline: none;
+}
+
+.tile {
+  width: calc(32 * var(--fill-unit, 1px));
+  height: calc(32 * var(--fill-unit, 1px));
+  flex: none;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  font: 700 12px var(--mono);
+}
+
+.tile.icon {
+  padding: calc(4 * var(--fill-unit, 1px));
+  background: var(--surface3);
+}
+
+.tile img {
+  width: calc(22 * var(--fill-unit, 1px));
+  height: calc(22 * var(--fill-unit, 1px));
+  object-fit: contain;
+}
+
+.tile.mark {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accentInk);
+}
+
+.row.save .tile.mark {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--border);
+  color: var(--accent);
+}
+
+.row.quiet .tile.mark {
+  background: var(--surface2);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.txt {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.txt b,
+.txt span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.txt b { font-size: 13px; font-weight: 600; }
+.txt span { color: var(--muted); font-size: 11px; }
+.row.quiet .txt b { color: var(--muted); font-weight: 500; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+}

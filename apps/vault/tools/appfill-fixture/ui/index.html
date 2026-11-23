@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Discord sign-in fixture</title>
+  <style>
+    :root { color-scheme: dark; font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #171717; color: #f5f5f5; }
+    main { width: min(440px, calc(100vw - 40px)); padding: 28px; border: 1px solid #343434; background: #1c1c1c; }
+    .tag { margin: 0 0 12px; color: #969696; font: 11px/1.3 ui-monospace, monospace; letter-spacing: 1px; text-transform: uppercase; }
+    h1 { margin: 0 0 8px; font-size: 22px; font-weight: 600; }
+    p { margin: 0 0 22px; color: #969696; }
+    form { display: grid; gap: 9px; }
+    label { margin-top: 4px; color: #b7b7b7; font-size: 12px; }
+    input { height: 40px; padding: 0 11px; border: 1px solid #3a3a3a; background: #121212; color: #f5f5f5; font: 14px "Segoe UI", sans-serif; }
+    #password { -webkit-text-security: disc; }
+    input:focus { outline: 1px solid #b14242; border-color: #b14242; }
+    button { height: 38px; margin-top: 12px; border: 1px solid #b14242; background: #b14242; color: white; font: 600 13px ui-monospace, monospace; }
+    #status { min-height: 18px; margin-top: 16px; color: #969696; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="tag">Desktop app form · local test</p>
+    <h1>Sign in to Discord</h1>
+    <p>Vault suggestions are shown beside the focused field.</p>
+    <form id="login">
+      <label for="email">Email or username</label>
+      <input id="email" name="email" type="text" value="test" aria-label="Email or username" autocomplete="username">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="text" value="fixture-preview-password" aria-label="Password" autocomplete="current-password">
+      <button type="submit">Log In</button>
+    </form>
+    <div id="status" role="status" aria-live="polite"></div>
+  </main>
+  <script>
+    document.getElementById("login").addEventListener("submit", (event) => {
+      event.preventDefault();
+      document.getElementById("status").textContent = "Local preview only; no account was contacted.";
+    });
+    const email = document.getElementById("email");
+    const focusUserField = () => {
+      if (document.activeElement === document.body || !document.activeElement) email.focus();
+    };
+    email.focus();
+    window.addEventListener("focus", focusUserField);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) focusUserField(); });
+  </script>
+</body>
+</html>
