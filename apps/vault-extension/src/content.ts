@@ -158,7 +158,7 @@ function kindOf(el: EventTarget | null): Kind | null {
 function userFieldFor(scope: ParentNode, pw?: HTMLInputElement): HTMLInputElement | undefined {
   const all = inputs(scope);
   const before = pw ? all.slice(0, all.indexOf(pw)) : all;
-  return [...before].reverse().find((i) => kindOf(i) === "username") ?? before.reverse().find((i) => ["text", "email", "tel"].includes(i.type));
+  return [...before].reverse().find((i) => kindOf(i) === "username") ?? before.reverse().find((i) => ["text", "email", "tel"].includes(i.type) && kindOf(i) !== "otp");
 }
 
 /** Typed, the way a person would: frameworks (React, Vue, Angular) see the change. */
@@ -467,7 +467,7 @@ document.addEventListener("keydown", (e) => {
 // ------------------------------------------------------------------ noticing a sign-in, to save it
 let lastSent = { key: "", at: 0 };
 function captured(scope: ParentNode) {
-  const pws = inputs(scope).filter((i) => i.type === "password" && i.value);
+  const pws = inputs(scope).filter((i) => i.type === "password" && i.value && kindOf(i) !== "otp");
   if (!pws.length) {
     const user = inputs(scope).find((i) => kindOf(i) === "username" && i.value);
     if (user) void send({ t: "lastUser", username: user.value.trim() });

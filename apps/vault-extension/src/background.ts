@@ -408,6 +408,14 @@ async function saveLogin(input: LoginInput) {
 const siteOfUrl = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } };
 const pending = pendingStore(mem);
 const SIGNIN_WINDOW = 2 * 60_000;
+// Captures, prompt reads and answers can arrive together from multiple frames/tabs.
+// Serialize their read/modify/write steps so a double Save cannot add two rows.
+let saving = Promise.resolve();
+function saveInOrder<T>(run: () => Promise<T>): Promise<T> {
+  const next = saving.then(run);
+  saving = next.then(() => {}, () => {});
+  return next;
+}
 
 async function submitted(tabId: number, url: string, username: string, password: string) {
   if (!vault || !password || !fillableUrl(url)) return;
@@ -415,19 +423,21 @@ async function submitted(tabId: number, url: string, username: string, password:
   await mem.set({ [`signin:${tabId}`]: { site: siteKey(url), at: Date.now() } });
   if (!(await settings()).offerSave) return;
   if ((await local.get<string[]>("never", [])).includes(siteOfUrl(url))) return;
+  username = username.trim();
   if (!username) {
-    const lu = await mem.get<{ username: string; at: number }>(`user:${tabId}`);
-    if (lu && Date.now() - lu.at < 10 * 60_000) username = lu.username;
+    const lu = await mem.get<{ username: string; site: string; at: number }>(`user:${tabId}`);
+    if (lu && lu.site === siteKey(url) && Date.now() - lu.at < 10 * 60_000) username = lu.username;
   }
   const c = classify(loginsFor(url, logins()), username, password);
   if (!c) { await pending.clear(tabId); return; }
   const p: PendingSave = { id: crypto.randomUUID(), tabId, url, origin: new URL(url).origin, username, password, state: c.state, name: c.login?.data.name, loginId: c.login?.id, at: Date.now() };
-  await pending.put(p);
+  const kept = await pending.put(p);
+  if (kept.dismissed) return;
   setTimeout(() => void offer(tabId), 1200);   // a sign-in that doesn't reload; otherwise the next page asks
 }
 async function offer(tabId: number) {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-  const p = tab?.url ? await currentPending(tabId, tab.url) : undefined;
+  const p = tab?.url ? await saveInOrder(() => currentPending(tabId, tab.url!)) : undefined;
   if (!p) return;
   try { await chrome.tabs.sendMessage(tabId, { t: "offerSave", ...offerOf(p) }, { frameId: 0 }); } catch { /* the page is loading: it asks itself */ }
 }
@@ -444,10 +454,13 @@ const offerOf = (p: PendingSave) => ({ id: p.id, site: siteOfUrl(p.url), usernam
 async function decide(tabId: number, id: string, decision: "save" | "never" | "dismiss") {
   const p = await pending.byId(tabId, id);
   if (!p) return { error: "expired" };
-  if (decision === "dismiss") { await pending.clear(tabId); return { ok: true }; }
+  if (decision === "dismiss") { await pending.dismiss(tabId, id); return { ok: true }; }
   if (decision === "never") { await pending.clear(tabId); await local.set({ never: [...new Set([...(await local.get<string[]>("never", [])), siteOfUrl(p.url)])] }); return { ok: true }; }
   if (!vault) return { locked: true };   // stays pending: unlock, and the prompt is still there
-  const existing = p.loginId ? vault.get(p.loginId) : undefined;
+  // Another tab or a sync may have saved this login since the prompt appeared.
+  const c = classify(loginsFor(p.url, logins()), p.username, p.password);
+  if (!c) { await pending.clear(tabId); return { saved: "unchanged" }; }
+  const existing = c.login ? vault.get(c.login.id) : undefined;
   if (existing?.data.type === "login") vault.update(existing.id, { ...existing.data, password: p.password });
   else {
     const host = hostOf(p.url);
@@ -545,10 +558,10 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
       const c = vault && fillableUrl(url) ? codesFor(url, codes(), logins()).find((x) => x.id === m.id) : undefined;
       return c ? { code: (await fresh(c.data.otp)).code } : { error: "not for this site" };
     }
-    case "submitted": return void submitted(tabId, url, m.username, m.password);
-    case "lastUser": return void mem.set({ [`user:${tabId}`]: { username: m.username, at: Date.now() } });
-    case "pending": { const p = s.frameId === 0 && url ? await currentPending(tabId, url) : undefined; return p ? offerOf(p) : null; }
-    case "save": return decide(tabId, m.id, m.decision);
+    case "submitted": return saveInOrder(() => submitted(tabId, url, m.username, m.password));
+    case "lastUser": return saveInOrder(() => mem.set({ [`user:${tabId}`]: { username: m.username.trim(), site: siteKey(url), at: Date.now() } }));
+    case "pending": { const p = s.frameId === 0 && url ? await saveInOrder(() => currentPending(tabId, url)) : undefined; return p ? offerOf(p) : null; }
+    case "save": return saveInOrder(() => decide(tabId, m.id, m.decision));
     case "autoLogin": return s.frameId === 0 ? autoLoginFor(tabId, url) : { id: null };
     case "openPopup": try { await chrome.action.openPopup(); return { ok: true }; } catch { return { ok: false }; }
     case "pkCheck": return pkCheck(m.kind, m.options, s);
