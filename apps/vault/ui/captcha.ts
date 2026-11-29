@@ -54,7 +54,7 @@ export function warm(where?: HTMLElement | null): void {
     f.title = "reCAPTCHA";
     f.className = "cap-frame no-badge";   // folded until Google's badge is seen on view (watchBadge)
     f.tabIndex = -1;
-    const t = setTimeout(() => { removeEventListener("message", on); fail(new Error("reCAPTCHA didn't load in 20 seconds. Check your connection, or whether something blocks google.com in this browser.")); }, 20000);
+    const t = setTimeout(() => { removeEventListener("message", on); fail(new Error("reCAPTCHA didn't load in 25 seconds. Check your connection and press Retry.")); }, 25000);
     function on(e: MessageEvent) {
       const d = e.data as { ready?: boolean; error?: string };
       if (e.source !== f.contentWindow || e.origin !== location.origin || typeof d?.ready !== "boolean") return;

@@ -173,7 +173,7 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
         ${forgot ? "" : `<label class="lab" for="pw">Password</label><input id="pw" class="m-field" type="password" autocomplete="${create ? "new-password" : "current-password"}">`}
         ${create ? `<label class="lab" for="pw2">Confirm password</label><input id="pw2" class="m-field" type="password" autocomplete="new-password">` : ""}
         ${!create && !forgot ? `<a href="#" class="forgot" id="toForgot">Forgot password?</a>` : ""}
-        ${forgot ? "" : `<div class="hint">${create ? "At least 8 characters. Your vault is sealed with it on your devices; the server only ever keeps the sealed copy." : "The same account as Hourglass and Jukebox."}</div>`}
+        ${create ? `<div class="hint">At least 8 characters. Your vault is sealed with it on your devices; the server only ever keeps the sealed copy.</div>` : ""}
         ${platform.stay.available && !create && !forgot ? `<div class="stay"><span class="m-switch ${stayOn ? "on" : ""}" id="stayIn" role="switch" aria-checked="${stayOn}" tabindex="0"></span><div><b>Stay logged in</b><span>${STAY_NOTE}</span></div></div>` : ""}
         <div class="notice" id="notice"></div>
         <div class="err" id="err">${esc(message)}</div>

@@ -1,25 +1,46 @@
 // Inside captcha.html (web Vault only): loads Google's reCAPTCHA v3 with the site key in the address's
 // #fragment and answers the parent page's { id, action } with { id, token }. Only Vault's own page, on
 // this same origin, is answered. It tells the parent { ready: true } once Google's script is up, or
-// { ready: false, error } when the script can't load (blocked by an ad blocker, Shields, or the network).
+// { ready: false, error } when it can't load.
+// The script comes from www.google.com, or, when that fails or hangs (some mobile networks block or filter
+// google.com), from www.recaptcha.net: Google's own second address for reCAPTCHA, the same key and tokens.
 type G = { ready(cb: () => void): void; execute(key: string, o: { action: string }): Promise<string> };
 const key = decodeURIComponent(location.hash.slice(1));
 const parentWin = window.parent;
 const g = () => (globalThis as { grecaptcha?: G }).grecaptcha;
+const HOSTS = ["https://www.google.com", "https://www.recaptcha.net"];
+
+function load(i: number) {
+  let settled = false;
+  const next = (why: string) => {
+    if (settled) return;
+    settled = true;
+    if (i + 1 < HOSTS.length) return load(i + 1);
+    parentWin.postMessage({ ready: false, error: why }, location.origin);
+  };
+  const s = document.createElement("script");
+  s.src = `${HOSTS[i]}/recaptcha/api.js?render=${encodeURIComponent(key)}`;
+  s.async = true;
+  const stall = setTimeout(() => next("Google's reCAPTCHA didn't load from google.com or recaptcha.net. Something on this network or browser is blocking it."), 8000);
+  s.onload = () => {
+    if (!g()) { clearTimeout(stall); return next("Google's reCAPTCHA script loaded empty (something in the browser blocked it)."); }
+    g()!.ready(() => {
+      clearTimeout(stall);
+      if (settled) return;
+      settled = true;
+      parentWin.postMessage({ ready: true }, location.origin);
+    });
+  };
+  s.onerror = () => { clearTimeout(stall); next("Google's reCAPTCHA script was blocked on google.com and recaptcha.net. An ad blocker, Brave Shields or the network may be stopping it."); };
+  document.head.append(s);
+}
 
 if (key && parentWin !== window) {
-  const s = document.createElement("script");
-  s.src = `https://www.google.com/recaptcha/api.js?render=${encodeURIComponent(key)}`;
-  s.async = true;
-  s.onload = () => {
-    if (!g()) return parentWin.postMessage({ ready: false, error: "Google's reCAPTCHA script loaded empty (something in the browser blocked it)." }, location.origin);
-    g()!.ready(() => parentWin.postMessage({ ready: true }, location.origin));
-  };
-  s.onerror = () => parentWin.postMessage({ ready: false, error: "Google's reCAPTCHA script was blocked. An ad blocker or Brave Shields may be stopping it on vault.marobotic.dev." }, location.origin);
-  document.head.append(s);
+  load(0);
   addEventListener("message", (e: MessageEvent) => {
     const d = e.data as { id?: number; action?: string };
     if (e.source !== parentWin || e.origin !== location.origin || typeof d?.id !== "number" || !/^[a-z_]{1,32}$/.test(d.action ?? "")) return;
+    if (!g()) return parentWin.postMessage({ id: d.id, error: "reCAPTCHA isn't loaded. Press Retry under the form." }, location.origin);
     g()!.ready(() => {
       g()!.execute(key, { action: d.action! }).then(
         (token) => parentWin.postMessage({ id: d.id, token }, location.origin),
