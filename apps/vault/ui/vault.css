@@ -370,3 +370,13 @@ details.more > .fld + .row3, details.more > .row3 + .hint { margin-top: 12px; }
   html, body { touch-action: pan-x pan-y; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
   button, .nav, .rail, .card .head, .m-menu { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 }
+
+/* Web Vault: reCAPTCHA in view in the sign-in form (Google's badge), with a line saying how it went. */
+.signin .captcha { display: grid; gap: 6px; margin-top: 2px; }
+.signin .captcha[hidden] { display: none; }
+.signin .captcha .cap-frame { width: 256px; height: 60px; border: 0; display: block; background: transparent; color-scheme: normal; }
+.signin .captcha .cap-row { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+.signin .captcha .cap-status { font-size: 12px; line-height: 1.4; color: var(--muted); }
+.signin .captcha[data-state="ready"] .cap-status::before { content: "\f00c  "; color: var(--accent); }
+.signin .captcha[data-state="error"] .cap-status { color: var(--danger, #e05a5a); }
+.signin .captcha .cap-frame.no-badge { height: 0; }

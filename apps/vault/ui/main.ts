@@ -179,6 +179,7 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
         <div class="err" id="err">${esc(message)}</div>
         ${quick ? `<button class="m-btn primary" type="button" id="quick">Login using biometrics</button>` : ""}
         ${stayOn && mode === "signin" ? `<button class="m-btn primary" type="button" id="stayGo">Unlock</button>` : ""}
+        ${platform.isWeb ? `<div class="captcha" id="captcha" hidden><div class="cap-row"><span class="cap-status"></span><button type="button" class="m-btn subtle compact cap-retry" hidden>Retry</button></div></div>` : ""}
         <button class="m-btn ${quick ? "" : "primary"}" type="submit">${forgot ? "Send reset link" : create ? "Create account" : "Sign in"}</button>
         ${platform.isWeb ? `<div class="hint recaptcha">Protected by reCAPTCHA: Google's <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> and <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer">Terms</a> apply. A browser Vault doesn't know yet also needs a code we email you.</div>` : ""}
       </form>
@@ -186,7 +187,7 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
       <div class="ver" data-ver hidden></div>
     </div>`));
   showVersion(app);
-  captcha.warm();   // web Vault: Google's script loads in its own frame while the form is filled in
+  captcha.warm($("#captcha"));   // web Vault: Google's frame loads, in view, while the form is filled in
   const form = $<HTMLFormElement>("form", app);
   const err = (t: string) => { $("#err").textContent = t; $("#notice").textContent = ""; };
   app.querySelectorAll<HTMLElement>("[data-mode]").forEach((b) => (b.onclick = () => signInScreen("", b.dataset.mode as "signin" | "create")));
