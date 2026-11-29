@@ -41,7 +41,7 @@ function item(row: Row): HTMLElement {
   // A real button: screen readers (and UI Automation) can press it like a click.
   const el = document.createElement("button");
   el.type = "button";
-  el.className = `it ${row.kind}`;
+  el.className = `it kind-${row.kind}`;
   el.setAttribute("aria-label", row.sub ? `${row.title}, ${row.sub}` : row.title);
   el.innerHTML = `<div class="txt"><b>${esc(row.title)}</b><span>${esc(row.sub)}</span></div>`;
   if (row.kind === "code" && row.otp) {

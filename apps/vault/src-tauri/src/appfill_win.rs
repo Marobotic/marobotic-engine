@@ -43,7 +43,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    CallNextHookEx, DispatchMessageW, SetTimer, UnhookWindowsHookEx, HHOOK, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
     SetWindowLongPtrW, SetWindowsHookExW, ShowWindow, TranslateMessage, GWL_EXSTYLE, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT,
     SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW,
@@ -95,6 +95,7 @@ static CLICK_X: AtomicI32 = AtomicI32::new(0);
 static CLICK_Y: AtomicI32 = AtomicI32::new(0);
 static ESCAPES: AtomicU32 = AtomicU32::new(0);
 static KEYS: AtomicU32 = AtomicU32::new(0);
+static HOOKS_WANTED: AtomicBool = AtomicBool::new(false);
 
 /// What the popup is showing, so a click can be answered. Kept by the watcher thread only: UI
 /// Automation elements are apartment-bound and never leave the thread that made them.
@@ -177,6 +178,7 @@ impl Fill {
             _ => None,
         });
         let empty = parsed.is_none();
+        HOOKS_WANTED.store(!empty && test_file().is_none(), Ordering::Relaxed);
         *self.index.lock().unwrap() = parsed;
         if empty {
             self.dismiss();
@@ -235,9 +237,8 @@ pub fn start(app: AppHandle, fill: Arc<Fill>) {
     no_activate(&window);
     *fill.window.lock().unwrap() = Some(window);
     // A test run against a window that is not in front never listens to the keyboard or mouse.
-    if test_file().is_none() {
-        start_hooks();
-    }
+    HOOKS_WANTED.store(fill.index.lock().unwrap().is_some() && test_file().is_none(), Ordering::Relaxed);
+    start_hooks();
     std::thread::spawn(move || watch(app, fill));
 }
 
@@ -278,16 +279,27 @@ fn test_target(automation: &IUIAutomation) -> Option<(HWND, Option<IUIAutomation
 // ------------------------------------------------------------------ input hooks
 /// Low-level hooks on their own thread with a real message loop, so they answer at once and never slow
 /// down typing anywhere. They count and pass everything on.
+/// They are on only while Vault is unlocked with filling in apps turned on (`HOOKS_WANTED`); a timer on
+/// the same thread puts them on and takes them off.
 fn start_hooks() {
     std::thread::spawn(|| unsafe {
         let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
-        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0);
-        let keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_proc), module, 0);
-        if mouse.is_err() && keys.is_err() {
-            return;
-        }
+        let mut hooks: Option<(Option<HHOOK>, Option<HHOOK>)> = None;
+        let _ = SetTimer(None, 0, 400, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let want = HOOKS_WANTED.load(Ordering::Relaxed);
+            if want && hooks.is_none() {
+                let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0).ok();
+                let keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_proc), module, 0).ok();
+                hooks = Some((mouse, keys));
+            } else if !want {
+                if let Some((mouse, keys)) = hooks.take() {
+                    for h in [mouse, keys].into_iter().flatten() {
+                        let _ = UnhookWindowsHookEx(h);
+                    }
+                }
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -342,6 +354,8 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
     let mut keys_at_focus = KEYS.load(Ordering::Acquire);
     let mut last_target = 0isize;
     let mut last_line = String::new();
+    // Whether the sign-in form of the window in front was looked at as it first appeared.
+    let mut judged = false;
 
     loop {
         std::thread::sleep(Duration::from_millis(if shown.is_some() { 110 } else { 250 }));
@@ -443,9 +457,12 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
             scan = None;
             continue;
         }
-        if last_target != hwnd.0 as isize {
+        let fresh_window = last_target != hwnd.0 as isize;
+        if fresh_window {
             last_target = hwnd.0 as isize;
             typed.clear();
+            filled = None;
+            judged = false;
         }
         let title = window_title(hwnd);
 
@@ -473,7 +490,7 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
             capture = capture.filter(|c| c.exe == exe && c.at.elapsed() < SAVE_FOR);
         }
         let Some(scan_now) = scan.as_ref() else {
-            offer_save(&fill, &index, hwnd, &exe, &title, &[], capture.as_ref(), &mut shown);
+            offer_save(&fill, &index, hwnd, &exe, &title, &Ui::default(), capture.as_ref(), &mut shown);
             continue;
         };
         let key = scan_now.focused_key();
@@ -512,7 +529,9 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
         }
 
         let Some(form) = autofill::classify(&scan_now.fields) else {
-            // The form is gone (signed in) or this is not one.
+            // The form is gone (signed in) or this is not one; a pick's quiet ends with it.
+            filled = None;
+            judged = false;
             offer_save(&fill, &index, hwnd, &exe, &title, &ui, capture.as_ref(), &mut shown);
             continue;
         };
@@ -533,6 +552,17 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
             !value.is_empty() || (scan_now.fields[i].is_password && typed.contains(&format!("{}|{i}", scan_now.hwnd)))
         });
 
+        // A sign-in the app filled in itself (a saved password, as XIVLauncher keeps it): the name is there
+        // when the window is first seen and the password box shows nothing Vault may read. Quiet, as after
+        // a pick, until the name changes.
+        if !judged {
+            judged = true;
+            let hidden_password = form.password.is_some_and(|i| scan_now.fields[i].is_password && scan_now.value_at(i).unwrap_or_default().is_empty());
+            if hidden_password && !user_text.trim().is_empty() && filled.is_none() {
+                trace!("{key} saved sign-in: name already there, password unreadable");
+                filled = Some(Filled { target: scan_now.hwnd, user: user_text.clone() });
+            }
+        }
         // After a pick: stay away while the name Vault put there is still there.
         if let Some(f) = filled.as_ref().filter(|f| f.target == scan_now.hwnd) {
             let changed = user_value.as_deref().is_some_and(|v| !v.trim().eq_ignore_ascii_case(f.user.trim()));
@@ -592,7 +622,7 @@ fn present(
     field: String,
     anchor: Rect,
     window: Rect,
-    ui: &[Rect],
+    ui: &Ui,
     head: &str,
     rows: Vec<serde_json::Value>,
     kind: ShownKind,
@@ -601,7 +631,9 @@ fn present(
     let scale = monitor_scale(target);
     let px = |v: i32| (v as f64 * scale).round() as i32;
     let (w, h) = (px(WIDTH), px(HEAD + ROW * rows.len() as i32 + EDGE));
-    let Some((x, y)) = autofill::place(anchor, window, work_area(target), w, h, ui, px(GAP)) else {
+    let screen = work_area(target);
+    let placed = autofill::place(anchor, window, screen, w, h, &ui.all, px(GAP)).or_else(|| autofill::place(anchor, window, screen, w, h, &ui.controls, px(GAP)));
+    let Some((x, y)) = placed else {
         trace!("no free place: anchor={anchor:?} window={window:?}");
         fill.close();
         *shown = None;
@@ -692,6 +724,14 @@ fn work_area(hwnd: HWND) -> Rect {
     }
 }
 
+/// What the list must not cover: every control and text, and (when nothing is free of those) the
+/// controls alone - the things that can be clicked or typed in.
+#[derive(Default)]
+struct Ui {
+    all: Vec<Rect>,
+    controls: Vec<Rect>,
+}
+
 /// The boxes of the window in front, with what UI Automation says about them, and where its controls
 /// and text are (so the list can stay off them).
 struct Scan {
@@ -700,8 +740,9 @@ struct Scan {
     elements: Vec<IUIAutomationElement>,
     focused: Option<IUIAutomationElement>,
     focused_index: Option<usize>,
-    /// Controls and text, as offsets from the window's top-left when scanned (the window may move).
-    ui: Vec<Rect>,
+    /// Controls and text, as offsets from the window's top-left when scanned (the window may move), and
+    /// whether each can be clicked or typed in.
+    ui: Vec<(Rect, bool)>,
     window: Rect,
 }
 
@@ -718,9 +759,17 @@ impl Scan {
         unsafe { e.CurrentBoundingRectangle() }.ok().map(rect).filter(|r| r.right > r.left && r.bottom > r.top)
     }
     /// The controls where they are now, after the window moved.
-    fn ui_now(&self, window: Rect) -> Vec<Rect> {
+    fn ui_now(&self, window: Rect) -> Ui {
         let (dx, dy) = (window.left - self.window.left, window.top - self.window.top);
-        self.ui.iter().map(|r| Rect { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy }).collect()
+        let mut ui = Ui::default();
+        for (r, control) in &self.ui {
+            let moved = Rect { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy };
+            if *control {
+                ui.controls.push(moved);
+            }
+            ui.all.push(moved);
+        }
+        ui
     }
 }
 
@@ -765,7 +814,8 @@ unsafe fn scan_window(automation: &IUIAutomation, hwnd: HWND, focused: &IUIAutom
             if let Ok(r) = e.CachedBoundingRectangle() {
                 let r = rect(r);
                 if r.area() > 0 && r.area() < big {
-                    ui.push(Rect { left: r.left - window.left, top: r.top - window.top, right: r.right - window.left, bottom: r.bottom - window.top });
+                    let control = kind != UIA_TextControlTypeId && kind != UIA_ImageControlTypeId;
+                    ui.push((Rect { left: r.left - window.left, top: r.top - window.top, right: r.right - window.left, bottom: r.bottom - window.top }, control));
                 }
             }
         }
@@ -809,7 +859,7 @@ fn remember_capture(capture: &mut Option<Capture>, exe: &str, scan: &Scan, form:
 
 /// After a sign-in (the form went away), a small "Save login?" beside the window instead of a list.
 #[allow(clippy::too_many_arguments)]
-fn offer_save(fill: &Fill, index: &Index, hwnd: HWND, exe: &str, title: &str, ui: &[Rect], capture: Option<&Capture>, shown: &mut Option<Shown>) {
+fn offer_save(fill: &Fill, index: &Index, hwnd: HWND, exe: &str, title: &str, ui: &Ui, capture: Option<&Capture>, shown: &mut Option<Shown>) {
     let fresh = capture.filter(|c| c.at.elapsed() <= SAVE_FOR && c.exe == exe);
     let Some(c) = fresh else {
         fill.close();
