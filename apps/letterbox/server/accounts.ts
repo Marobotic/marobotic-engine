@@ -1,23 +1,26 @@
-// The Zoho mailboxes each marobotic account has added to Letterbox, in one JSON file on the server. Refresh
-// tokens are sealed with AES-256-GCM under a key file of their own, so the list alone opens nothing.
+// The mailboxes each marobotic account has added to Letterbox (Zoho, Outlook, Proton, Tuta), in one JSON file on the
+// server. Each one's secret (a refresh token, or a Proton/Tuta session with its keys)
+// is sealed with AES-256-GCM under a key file of their own, so the list alone opens nothing.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { ProviderId } from "./mail.ts";
 
 export type Account = {
   id: string;          // Letterbox's own id for it, the same in every URL
   owner: string;       // the marobotic account that added it
   email: string;
   name: string;
-  zohoId: string;      // Zoho's accountId
-  accounts: string;    // the data centre's accounts server
-  token: string;       // the sealed refresh token
+  provider?: ProviderId; // absent: zoho (every account from before there were others)
+  zohoId: string;      // the provider's own id for the mailbox (Zoho's accountId; named before there were others)
+  accounts: string;    // Zoho: the data centre's accounts server; others: the provider id again
+  token: string;       // the sealed secret: a refresh token, or a provider's JSON session
   client?: { id: string; secret: string };   // a mailbox carried over from the old Self Client (secret sealed)
   color: number;
   added: number;
 };
 /** What the client sees of an account. */
-export type PublicAccount = { id: string; email: string; name: string; color: number };
+export type PublicAccount = { id: string; email: string; name: string; color: number; provider: ProviderId };
 export const COLORS = 6;
 
 export class AccountStore {
@@ -64,8 +67,9 @@ export class AccountStore {
   get(owner: string, id: string): Account | undefined { return this.list.find((a) => a.owner === owner && a.id === id); }
 
   /** Adds a mailbox, or gives one this owner already has a new token. Returns it and the token it replaced. */
-  put(owner: string, m: { email: string; name: string; zohoId: string; accounts: string; refreshToken: string; client?: { id: string; secret: string } }): { account: Account; replaced: string | null } {
-    const old = this.list.find((a) => a.owner === owner && a.zohoId === m.zohoId && a.accounts === m.accounts);
+  put(owner: string, m: { email: string; name: string; zohoId: string; accounts: string; refreshToken: string; provider?: ProviderId; client?: { id: string; secret: string } }): { account: Account; replaced: string | null } {
+    const provider = m.provider ?? "zoho";
+    const old = this.list.find((a) => a.owner === owner && (a.provider ?? "zoho") === provider && a.zohoId === m.zohoId && a.accounts === m.accounts);
     const token = this.seal(m.refreshToken);
     const client = m.client && { id: m.client.id, secret: this.seal(m.client.secret) };
     if (old) {
@@ -77,7 +81,7 @@ export class AccountStore {
     }
     const used = new Set(this.of(owner).map((a) => a.color));
     const color = Array.from({ length: COLORS }, (_, i) => i).find((i) => !used.has(i)) ?? this.of(owner).length % COLORS;
-    const account: Account = { id: randomBytes(6).toString("hex"), owner, email: m.email, name: m.name, zohoId: m.zohoId, accounts: m.accounts, token, ...(client ? { client } : {}), color, added: Date.now() };
+    const account: Account = { id: randomBytes(6).toString("hex"), owner, email: m.email, name: m.name, ...(provider !== "zoho" ? { provider } : {}), zohoId: m.zohoId, accounts: m.accounts, token, ...(client ? { client } : {}), color, added: Date.now() };
     this.list.push(account);
     this.save();
     return { account, replaced: null };
@@ -85,6 +89,13 @@ export class AccountStore {
 
   /** Whether any mailbox still opens with this refresh token (one Zoho sign-in can hold several). */
   usesToken(refreshToken: string): boolean { return this.list.some((a) => !a.client && this.open(a.token) === refreshToken); }
+  /** A secret changed (a rotated refresh token, a renewed session): every mailbox opened with the old one gets
+   *  the new one, so it survives a restart. */
+  retoken(old: string, next: string) {
+    let changed = false;
+    for (const a of this.list) if (!a.client && this.open(a.token) === old) { a.token = this.seal(next); changed = true; }
+    if (changed) this.save();
+  }
   carried(key: string): boolean { return this.carriedOver.includes(key); }
   markCarried(key: string) { this.carriedOver.push(key); this.save(); }
 
@@ -97,4 +108,5 @@ export class AccountStore {
   }
 }
 
-export const publicAccount = (a: Account): PublicAccount => ({ id: a.id, email: a.email, name: a.name, color: a.color });
+export const providerOf = (a: Account): ProviderId => a.provider ?? "zoho";
+export const publicAccount = (a: Account): PublicAccount => ({ id: a.id, email: a.email, name: a.name, color: a.color, provider: providerOf(a) });

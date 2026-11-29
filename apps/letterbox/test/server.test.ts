@@ -45,7 +45,7 @@ function fakeBox(box: "a" | "b"): Mailbox {
       if (action === "empty") await onProgress?.(["1401", "1402"]);
       return { deleted: action === "empty" ? 2 : 0, more: false };
     },
-    upload: async (name, body) => (calls.push(`${box} upload ${name} ${body.length}`), { storeName: box, attachmentPath: "/p", attachmentName: name }),
+    upload: async (name, body) => (calls.push(`${box} upload ${name} ${body.length}`), { name, storeName: box, attachmentPath: "/p", attachmentName: name }),
     send: async (m) => void sent.push({ box, m }),
   };
 }
@@ -142,7 +142,7 @@ test("any marobotic account signs in, and the session lands in both JSON and an 
 test("the API wants a session (cookie or Bearer token, with Tauri CORS); a new account has no mailboxes", async () => {
   assert.equal((await fetch(base + "/api/folders")).status, 401);
   assert.equal((await fetch(base + "/api/folders", { headers: { cookie: "lb_session=bogus" } })).status, 401);
-  assert.deepEqual(await get("/api/me"), { email: "mi@marobotic.dev", accounts: [], canAdd: true });
+  assert.deepEqual(await get("/api/me"), { email: "mi@marobotic.dev", accounts: [], canAdd: true, providers: ["zoho"] });
   const b = await fetch(base + "/api/me", { headers: { authorization: "Bearer s-mi", origin: "http://tauri.localhost" } });
   assert.equal(b.headers.get("access-control-allow-origin"), "http://tauri.localhost");
   assert.deepEqual(await get("/api/folders"), []);
@@ -205,7 +205,7 @@ test("one inbox over every mailbox: newest first, and the cursor carries on in e
   assert.deepEqual(one.messages.map((m: Summary) => m.subject), ["b0", "b1", "b2"]);
   assert.equal(one.next, null);
   assert.equal((await fetch(`${base}/api/messages?account=all&folder=20`, { headers: me })).status, 400, "a folder id belongs to one mailbox");
-  assert.equal((await fetch(`${base}/api/messages?account=${A}&folder=x`, { headers: me })).status, 400);
+  assert.equal((await fetch(`${base}/api/messages?account=${A}&folder=x%20y`, { headers: me })).status, 400);
   await get(`/api/messages?account=all&folder=unread`);
   assert.ok(calls.includes("a list unread 1") && calls.includes("b list unread 1"));
   await get(`/api/search?q=%20english%20course&account=all`);
@@ -482,7 +482,7 @@ test("readall stream reports confirmed marks on batch or sweep failure, and zero
 
 test("upload and send from the chosen mailbox", async () => {
   const up = await fetch(`${base}/api/upload?account=${B}&name=a.txt`, { method: "POST", headers: { ...me, "x-letterbox": "1" }, body: "hello" });
-  assert.deepEqual(await up.json(), { storeName: "b", attachmentPath: "/p", attachmentName: "a.txt" });
+  assert.deepEqual(await up.json(), { name: "a.txt", storeName: "b", attachmentPath: "/p", attachmentName: "a.txt" });
   // Refused before it is read: the client sees the 413, or the connection closing under its upload.
   const big = await fetch(`${base}/api/upload?account=${B}&name=b.bin`, { method: "POST", headers: { ...me, "x-letterbox": "1" }, body: Buffer.alloc(21 * 1024 * 1024) }).catch(() => null);
   assert.ok(!big || big.status === 413);

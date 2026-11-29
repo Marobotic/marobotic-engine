@@ -73,8 +73,8 @@
         <div class="welcome-box">
           <span class="logo">&#xf0e0;</span>
           <h1>Bring your mail in</h1>
-          <p>Add your Zoho Mail accounts and Letterbox shows them all in one place: one inbox for everything, and each account's own folders.</p>
-          <button class="m-btn primary" id="welcome-add">&#xf067; Add Zoho account</button>
+          <p>Add your mail accounts (Zoho, Outlook, Proton, Tuta) and Letterbox shows them all in one place: one inbox for everything, and each account's own folders.</p>
+          <button class="m-btn primary" id="welcome-add">&#xf067; Add account</button>
         </div>
       </section>
       <section id="listview" class="view">
@@ -161,7 +161,7 @@
         <h2 class="m-section">Mail accounts</h2>
         <div class="settings" id="s-accounts"></div>
         <div class="add">
-          <button class="m-btn primary" id="s-add">&#xf067; Add Zoho account</button>
+          <button class="m-btn primary" id="s-add">&#xf067; Add account</button>
           <span class="faint" id="s-add-note"></span>
         </div>
         <h2 class="m-section next">Notifications</h2>
@@ -191,6 +191,25 @@
         <span class="grow faint drop-hint">or drop files here</span>
         <button class="m-btn primary" id="c-send">&#xf1d8; Send</button>
       </footer>
+    </form>
+  </div>
+
+  <div id="adder" class="overlay ask adder" hidden>
+    <form class="m-modal" id="adder-form" role="dialog" aria-modal="true" aria-labelledby="adder-title" novalidate>
+      <header><span id="adder-title">Add a mail account</span><button type="button" class="m-btn subtle compact" id="adder-close" title="Close">&#xf00d;</button></header>
+      <div class="sub" id="adder-text"></div>
+      <div class="kinds" id="adder-kinds"></div>
+      <div class="fields" id="adder-fields" hidden>
+        <label class="lab" for="adder-email" id="adder-email-lab">Email</label>
+        <input id="adder-email" class="m-field" type="email" autocomplete="off" inputmode="email" autocapitalize="off" spellcheck="false">
+        <label class="lab" for="adder-pw" id="adder-pw-lab">Password</label>
+        <input id="adder-pw" class="m-field" type="password" autocomplete="off">
+        <a id="adder-link" class="m-btn subtle" target="_blank" rel="noopener" hidden>&#xf35d; Open the check</a>
+        <label class="lab" for="adder-answer" id="adder-answer-lab" hidden>Code</label>
+        <input id="adder-answer" class="m-field" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" hidden>
+        <div id="adder-error" class="error-text" hidden></div>
+      </div>
+      <footer id="adder-foot" hidden><button type="button" class="m-btn subtle" id="adder-back">Back</button><button class="m-btn primary" id="adder-go">Sign in</button></footer>
     </form>
   </div>
 

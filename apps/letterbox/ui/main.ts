@@ -1,14 +1,14 @@
-// Letterbox in the browser and Windows app: every Zoho mailbox the person added, in one place. The sidebar
+// Letterbox in the browser and Windows app: every mailbox the person added (Zoho, Outlook, Proton, Tuta), in one place. The sidebar
 // has the combined views (all inboxes, unread, important) and then each mailbox's own folders; the list
 // has multi-select; the reader; compose with attachments and a From picker; Settings adds and removes
 // mailboxes. Talks to server/server.ts (relative URLs on the web, marobotic.dev/letterbox in the app).
-import type { Folder, Summary, Message, Upload } from "../server/zoho.ts";
+import type { Folder, Summary, Message, Upload, ProviderId as Provider } from "../server/mail.ts";
 import * as platform from "./platform.ts";
 import {
   prefs, savePrefs, REFRESH_CHOICES, signatureOf, signatureBlock, notifyRules, saveNotifyRules, inQuietHours,
 } from "./prefs.ts";
 
-type Account = { id: string; email: string; name: string; color: number };
+type Account = { id: string; email: string; name: string; color: number; provider?: Provider };
 type Mail = Summary & { account: string; body?: Message };
 type Page = { messages: Mail[]; next: string | null; errors: { account: string; error: string }[] };
 
@@ -20,7 +20,7 @@ const ICONS: Record<string, string> = {
 };
 // Each mailbox's colour, by its place in the person's list (the server hands out 0-5).
 const COLORS = ["var(--accent)", "var(--teal)", "var(--gold)", "var(--orange)", "#8E6BBF", "var(--grey)"];
-// Not Zoho folders: lists drawn from every folder of the mailboxes shown.
+// Not real folders: lists drawn from every folder of the mailboxes shown.
 const INBOX: Folder = { id: "p:/Inbox", name: "Inbox", type: "Inbox", path: "/Inbox" };   // until the folders load
 const UNREAD: Folder = { id: "unread", name: "Unread", type: "Unread", path: "" };      // every folder but Spam and Trash
 const IMPORTANT: Folder = { id: "important", name: "Important", type: "Important", path: "" };
@@ -139,6 +139,7 @@ $("drawer-scrim").onclick = closeMobileDrawer;
 const state = {
   me: "",
   canAdd: false,
+  providers: [] as Provider[],                   // the kinds of account this server can add
   accounts: [] as Account[],
   folders: new Map<string, Folder[]>(),          // each mailbox's own folders
   folderErrors: new Map<string, string>(),
@@ -388,10 +389,11 @@ $("signout").onclick = signOut;
 // ---------- mailboxes ----------
 /** Who is signed in, their mailboxes and each one's folders. */
 async function loadAccounts() {
-  const me = await api<{ email: string; accounts: Account[]; canAdd: boolean }>("api/me");
+  const me = await api<{ email: string; accounts: Account[]; canAdd: boolean; providers?: Provider[] }>("api/me");
   state.me = me.email;
   state.accounts = me.accounts;
   state.canAdd = me.canAdd;
+  state.providers = me.providers ?? (me.canAdd ? ["zoho"] : []);
   $("email").textContent = me.email;
   const got = await api<{ account: string; folders?: Folder[]; error?: string }[]>("api/folders");
   state.folders.clear();
@@ -404,15 +406,130 @@ async function loadAccounts() {
   renderSettings();
 }
 
-// The Zoho sign-in: on the web this page goes to Zoho and comes back; the app opens the browser for it and
-// watches for the new mailbox to turn up.
-let watching = 0;
-async function addAccount() {
+// ---------- add account: pick the kind, then its own sign-in ----------
+const KINDS: Record<Provider, { name: string; note: string }> = {
+  zoho: { name: "Zoho Mail", note: "Zoho's own sign-in. Any plan, any region." },
+  outlook: { name: "Outlook", note: "Microsoft's own sign-in. Outlook.com, Hotmail, Live and work accounts." },
+  proton: { name: "Proton Mail", note: "Your Proton email and password, here. Letterbox's server keeps the session and keys to read it." },
+  tuta: { name: "Tuta Mail", note: "Your Tuta email and password, here. Letterbox's server keeps the session and keys to read it." },
+};
+const providerName = (p: Provider | undefined) => KINDS[p ?? "zoho"].name;
+let adding: { provider: "proton" | "tuta"; step: string | null; need: string | null } | null = null;
+function openAdder() {
+  closeMobileDrawer();
+  adding = null;
+  $("adder-title").textContent = "Add a mail account";
+  $("adder-text").textContent = state.providers.length ? "Which kind?" : "Adding accounts isn't switched on for this server yet.";
+  $("adder-kinds").replaceChildren(...state.providers.map((p) => {
+    const b = el("button", "m-btn subtle");
+    b.type = "button";
+    const t = el("span");
+    t.append(el("span", "k-name", KINDS[p].name), el("span", "k-note", KINDS[p].note));
+    b.append(t);
+    b.onclick = () => {
+      if (p === "zoho" || p === "outlook") { closeAdder(); void addAccount(p); }
+      else showPasswordStep(p);
+    };
+    return b;
+  }));
+  $("adder-kinds").hidden = false;
+  $("adder-fields").hidden = $("adder-foot").hidden = true;
+  $("adder").hidden = false;
+}
+const closeAdder = () => { $("adder").hidden = true; adding = null; $<HTMLInputElement>("adder-pw").value = ""; $<HTMLInputElement>("adder-answer").value = ""; };
+function adderError(text: string | null) {
+  $("adder-error").textContent = text ?? "";
+  $("adder-error").hidden = !text;
+}
+function showPasswordStep(p: "proton" | "tuta") {
+  adding = { provider: p, step: null, need: null };
+  $("adder-title").textContent = `Add ${KINDS[p].name}`;
+  $("adder-text").textContent = KINDS[p].note + " Your password itself is never stored.";
+  $("adder-kinds").hidden = true;
+  $("adder-fields").hidden = $("adder-foot").hidden = false;
+  for (const id of ["adder-email-lab", "adder-email", "adder-pw-lab", "adder-pw"]) $(id).hidden = false;
+  for (const id of ["adder-answer-lab", "adder-answer", "adder-link"]) $(id).hidden = true;
+  $("adder-go").textContent = "Sign in";
+  adderError(null);
+  $("adder-email").focus();
+}
+const NEEDS: Record<string, { label: string; text: string }> = {
+  totp: { label: "Code", text: "Enter the 6-digit code from your authenticator app." },
+  "mailbox-password": { label: "Mailbox password", text: "This account has a second password for its mailbox. Enter it." },
+  captcha: { label: "Verification token", text: "The provider wants to check you're a person. Open the check, finish it, then paste the token it gives you here." },
+};
+function showAnswerStep(need: string, prompt: string | null, url: string | null) {
+  const n = NEEDS[need] ?? { label: "Answer", text: "" };
+  $("adder-text").textContent = prompt || n.text;
+  for (const id of ["adder-email-lab", "adder-email", "adder-pw-lab", "adder-pw"]) $(id).hidden = true;
+  $("adder-answer-lab").textContent = n.label;
+  $("adder-answer-lab").hidden = $("adder-answer").hidden = false;
+  const answer = $<HTMLInputElement>("adder-answer");
+  answer.value = "";
+  answer.type = need === "mailbox-password" ? "password" : "text";
+  answer.inputMode = need === "totp" ? "numeric" : "text";
+  const link = $<HTMLAnchorElement>("adder-link");
+  link.hidden = !url;
+  if (url) {
+    link.href = url;
+    link.onclick = (e) => { if (platform.inApp) { e.preventDefault(); void platform.openUrl(url); } };
+  }
+  $("adder-go").textContent = "Continue";
+  answer.focus();
+}
+type StepReply = { done: true; added: string[] } | { done: false; step: string; need: string; url: string | null; prompt: string | null };
+$("adder-form").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!adding) return;
+  const go = $<HTMLButtonElement>("adder-go");
+  adderError(null);
+  go.disabled = true;
   try {
-    const { url } = await post<{ url: string }>("api/accounts/connect", { app: platform.inApp });
+    let r: StepReply;
+    if (!adding.step) {
+      const email = $<HTMLInputElement>("adder-email").value.trim(), password = $<HTMLInputElement>("adder-pw").value;
+      if (!email || !password) { adderError("Enter the email and password"); return; }
+      r = await post<StepReply>("api/accounts/login", { provider: adding.provider, email, password });
+      $<HTMLInputElement>("adder-pw").value = "";
+    } else {
+      const answer = $<HTMLInputElement>("adder-answer").value.trim();
+      if (!answer) { adderError("Enter it first"); return; }
+      r = await post<StepReply>("api/accounts/login/next", { step: adding.step, answer });
+    }
+    if (r.done) {
+      closeAdder();
+      toast(`Added ${r.added.join(", ")}`);
+      await refreshAll();
+      return;
+    }
+    adding.step = r.step;
+    adding.need = r.need;
+    showAnswerStep(r.need, r.prompt, r.url);
+  } catch (err) {
+    const msg = (err as Error).message;
+    // A step is good once: after a wrong answer, the sign-in starts over from the password.
+    if (adding?.step) { showPasswordStep(adding.provider); adderError(`${msg}. Sign in again.`); }
+    else adderError(msg);
+  } finally { go.disabled = false; }
+};
+$("adder-close").onclick = closeAdder;
+$("adder-back").onclick = () => (adding?.step ? showPasswordStep(adding.provider) : openAdder());
+$("adder").onclick = (e) => { if (e.target === $("adder")) closeAdder(); };
+document.addEventListener("keydown", (e) => {
+  if ($("adder").hidden) return;
+  e.stopImmediatePropagation();
+  if (e.key === "Escape") { e.preventDefault(); closeAdder(); }
+}, true);
+
+// The Zoho and Microsoft sign-ins: on the web this page goes there and comes back; the app opens the browser for
+// it and watches for the new mailbox to turn up.
+let watching = 0;
+async function addAccount(provider: "zoho" | "outlook") {
+  try {
+    const { url } = await post<{ url: string }>("api/accounts/connect", { app: platform.inApp, provider });
     if (!platform.inApp) { location.href = url; return; }
     await platform.openUrl(url);
-    toast("Sign in to Zoho in your browser, then come back here");
+    toast(`Sign in to ${providerName(provider)} in your browser, then come back here`);
     const had = new Set(state.accounts.map((a) => a.id));
     clearInterval(watching);
     const until = Date.now() + 10 * 60_000;
@@ -426,11 +543,11 @@ async function addAccount() {
       await refreshAll();
     }, 3000);
   } catch (e) {
-    toast(`Couldn't start Zoho's sign-in: ${(e as Error).message}`);
+    toast(`Couldn't start ${providerName(provider)}'s sign-in: ${(e as Error).message}`);
   }
 }
 async function removeAccount(a: Account) {
-  if (!(await ask({ title: `Remove ${a.email}?`, text: "Its mail stays in Zoho; you can add it again any time.", ok: "Remove", danger: true }))) return;
+  if (!(await ask({ title: `Remove ${a.email}?`, text: `Its mail stays in ${providerName(a.provider)}; you can add it again any time.`, ok: "Remove", danger: true }))) return;
   try {
     await post("api/accounts/remove", { id: a.id });
     toast(`Removed ${a.email}`);
@@ -463,7 +580,7 @@ function renderSettings() {
     void showPicture(pic, a.email, colorOf(a.id));
     b.append(pic, document.createTextNode(a.email));
     const err = state.folderErrors.get(a.id);
-    txt.append(b, el("span", err ? "bad" : null, err ?? (a.name ? `${a.name} · Zoho Mail` : "Zoho Mail")));
+    txt.append(b, el("span", err ? "bad" : null, err ?? (a.name ? `${a.name} · ${providerName(a.provider)}` : providerName(a.provider))));
     const rm = el("button", "m-btn subtle compact danger", "Remove");
     rm.type = "button";
     rm.onclick = () => void removeAccount(a);
@@ -473,7 +590,7 @@ function renderSettings() {
   if (!state.accounts.length) list.append(el("div", "set none", "No mailboxes yet."));
   $<HTMLButtonElement>("s-add").disabled = !state.canAdd;
   $("s-add-note").textContent = state.canAdd
-    ? "Zoho asks you to sign in and to let Letterbox read and send your mail. Any Zoho Mail account works, the free plan too, in any of Zoho's regions. Add as many as you like."
+    ? `Add as many as you like: ${state.providers.map((p) => KINDS[p].name).join(", ")}. Each signs in its own way, and Letterbox reads and sends your mail for you.`
     : "Adding accounts isn't switched on for this server yet.";
   renderNotifySettings();
   renderPrefs();
@@ -686,9 +803,9 @@ function renderPrefs() {
 applyPrefs();
 $("open-settings").onclick = openSettings;
 $("s-back").onclick = closeSettings;
-$("s-add").onclick = () => void addAccount();
+$("s-add").onclick = () => openAdder();
 $("s-signout").onclick = signOut;
-$("welcome-add").onclick = () => void addAccount();
+$("welcome-add").onclick = () => openAdder();
 
 // ---------- the sidebar: accounts, then one set of folders ----------
 // One button per mailbox (or all of them); the folders below are the same list for every mailbox, by path,
@@ -794,8 +911,8 @@ function openAccountMenu(anchor: HTMLElement) {
   if (state.accounts.length > 1 && picked !== ALL) menu.append(accountRow(ALL, "All accounts"));
   for (const a of state.accounts) if (a.id !== picked) menu.append(accountRow(a.id, a.email));
   const add = el("div", "m-nav acct add");
-  add.append(el("span", "pic", "\uf067"), el("span", "name", "Add Zoho account"));
-  add.onclick = () => { closeAccountMenu(); closeMobileDrawer(); void addAccount(); };
+  add.append(el("span", "pic", "\uf067"), el("span", "name", "Add account"));
+  add.onclick = () => { closeAccountMenu(); openAdder(); };
   menu.append(el("div", "nav-sep"), add);
   const r = anchor.getBoundingClientRect();
   menu.style.left = `${r.left}px`;
@@ -1034,7 +1151,7 @@ ${new Date(m.time).toLocaleString()}${state.accounts.length > 1 ? `\nTo ${accoun
   env.setAttribute("aria-label", env.title);
   env.onclick = async (e) => {
     e.stopPropagation();
-    if (flipping.has(key)) return;            // a second click before Zoho answers would undo the first
+    if (flipping.has(key)) return;            // a second click before the provider answers would undo the first
     flipping.add(key);
     try { await act(m.unread ? "read" : "unread", [m], true); } finally { flipping.delete(key); }
   };
@@ -1886,7 +2003,7 @@ async function savePicture(src: string, name: string) {
 }
 
 // Pictures in the letter open in the lightbox, except one that is a link (the link wins) and the small ones
-// (spacers, tracking pixels, icons). Inline pictures arrive as data: URLs (server/zoho.ts) and can be saved;
+// (spacers, tracking pixels, icons). Inline pictures arrive as data: URLs (each provider in server/) and can be saved;
 // a picture from the web can be opened in the browser instead.
 const MIN_SHOT = 48;
 const shotWorthy = (img: HTMLImageElement) => !img.closest("a[href]") && img.naturalWidth >= MIN_SHOT && img.naturalHeight >= MIN_SHOT;
@@ -2103,7 +2220,7 @@ let draft: { replyTo?: string; forwarded?: boolean; files: Pending[]; sig?: stri
 const fromAccount = () => $<HTMLSelectElement>("c-from").value;
 
 function openCompose(p: { to?: string; subject?: string; text?: string; replyTo?: string; modeTitle?: string; account?: string } = {}) {
-  if (!state.accounts.length) { toast("Add a Zoho account in Settings first"); return; }
+  if (!state.accounts.length) { toast("Add a mail account in Settings first"); return; }
   draft = { files: [], ...(p.replyTo ? { replyTo: p.replyTo } : {}), ...(p.modeTitle === "Forward" ? { forwarded: true } : {}) };
   $("c-title").textContent = p.modeTitle ?? (p.replyTo ? "Reply" : "New message");
   const from = $<HTMLSelectElement>("c-from");
@@ -2313,7 +2430,7 @@ async function start() {
     platform.requestNotifications();
     showMain();
     takeAndroidMail();   // the app may have been opened from a notification
-    // Back from Zoho's sign-in on the web: say what came in, and drop it from the address.
+    // Back from Zoho or Microsoft sign-in on the web: say what came in, and drop it from the address.
     const added = new URLSearchParams(location.search).get("added");
     if (added) {
       toast(`Added ${added}`);
