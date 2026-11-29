@@ -5,47 +5,38 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Vault</title>
   <style>
-    /* The list under a sign-in box in another app. Marochy: square, dark, the production red accent.
-       Never a browser window: this is drawn by the Vault process for the app in front. */
-    :root { --bg: #1c1c1c; --line: #2a2a2a; --text: #f5f5f5; --faint: #969696; --accent: #b14242; }
+    /* The list beside a sign-in box in another app: the browser extension's list, drawn by Vault for
+       the app in front. Sizes are fixed (header 28px, rows 46px, 1px border): appfill_win.rs sizes the
+       window from them, so keep the two in step. */
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { height: 100%; background: transparent; overflow: hidden; }
+    html, body { height: 100%; background: #1c1c1c; overflow: hidden; }
     body {
-      font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-      color: var(--text);
-      -webkit-user-select: none; user-select: none; cursor: default;
+      font: 13px/1.35 ui-monospace, "JetBrainsMono Nerd Font", "Cascadia Mono", Consolas, monospace;
+      color: #f5f5f5; -webkit-user-select: none; user-select: none; cursor: default;
     }
-    #card {
-      height: 100%; display: flex; flex-direction: column;
-      background: var(--bg);
-      border: 1px solid #333;
-      /* Square, like every Marochy surface: a rounded corner would show the (white) web view behind it. */
-      border-radius: 0;
-      overflow: hidden;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
-    }
-    #rows { display: flex; flex-direction: column; padding: 4px 0; }
-    .row {
-      display: flex; align-items: center; gap: 10px;
-      width: 100%; height: 56px; padding: 0 12px;
-      text-align: left; background: none; border: 0; color: inherit; font: inherit;
-      border-top: 1px solid var(--line);
-    }
-    .row:first-child { border-top: 0; }
-    .row:hover, .row:focus-visible { background: #262626; outline: none; }
-    .row .mark {
-      flex: none; width: 22px; height: 22px; border-radius: 0;
-      display: grid; place-items: center; background: var(--accent); color: #fff;
-    }
-    .row .txt { min-width: 0; display: flex; flex-direction: column; }
-    .row b { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .row span { font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .row.save .mark { background: #2a2a2a; color: var(--text); }
-    .row.quiet b { font-weight: 500; color: var(--faint); }
+    #box { height: 100%; border: 1px solid #3a3a3a; background: #1c1c1c; overflow: hidden; }
+    .head { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; color: #969696; font-size: 11px;
+      letter-spacing: 1px; text-transform: uppercase; border-bottom: 1px solid #2d2d2d; white-space: nowrap; }
+    .head b { color: #B14242; font-size: 13px; letter-spacing: 0; }
+    .head .x { margin-left: auto; color: #6a6a6a; font-size: 13px; letter-spacing: 0; padding: 0 2px; cursor: pointer; }
+    .head .x:hover { color: #f5f5f5; }
+    button { font: inherit; color: inherit; background: none; border: 0; text-align: left; }
+    .it { width: 100%; display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 10px; cursor: pointer; border-left: 3px solid transparent; }
+    .it:hover { background: #252525; border-left-color: #B14242; }
+    .txt { min-width: 0; flex: 1; }
+    .txt b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .txt span { display: block; color: #969696; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .code { font: 700 17px ui-monospace, Consolas, monospace; letter-spacing: 2px; }
+    .code.low { color: #e07a7a; }
+    .ring { width: 3px; align-self: stretch; margin: 8px 0; background: #323232; position: relative; }
+    .ring i { position: absolute; left: 0; right: 0; bottom: 0; background: #4A8B8B; }
+    .it.save .txt b { color: #f5f5f5; }
+    .it.save { border-left-color: #B14242; }
+    .it.quiet .txt b { font-weight: 500; color: #969696; }
   </style>
 </head>
 <body>
-  <div id="card"><div id="rows"></div></div>
+  <div id="box"></div>
   <script src="fill.js"></script>
 </body>
 </html>

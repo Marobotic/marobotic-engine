@@ -560,8 +560,11 @@ function homeScreen() {
   renderList();
   if (autoXlId) startAutoXl();
   if (session) void sync();
-  void unlocked();
+  // homeScreen() runs again for every 2FA codes / Passwords switch; the once-per-unlock work does not.
+  if (openedFor !== vault) { openedFor = vault; void unlocked(); }
 }
+/** The vault unlocked() last ran for. */
+let openedFor: Vault | null = null;
 
 /** Each time the vault opens: Android autofill gets its list, and a link Vault was opened with is offered. */
 async function unlocked() {
@@ -614,8 +617,14 @@ function setupSteps(): SetupStep[] {
 
 /** After unlocking on a phone: the setup guide, while something is missing (until "Don't ask again"). */
 function offerSetup() {
-  if (platform.isDesktopApp && localStorage.getItem("vault.extensionDismissed") !== "1" && !document.querySelector(".extensionSetup")) {
-    void platform.extensionBrowsers().then((bs) => { if (bs.length && !bs.some((b) => b.installed) && localStorage.getItem("vault.extensionDone") !== "1" && localStorage.getItem("vault.extensionDismissed") !== "1") extensionSetup(); });
+  // The browser extension guide opens by itself once, ever (Settings, Browser extension, Set up opens it again).
+  const offered = () => ["vault.extensionDismissed", "vault.extensionDone", "vault.extensionOffered"].some((k) => localStorage.getItem(k) === "1");
+  if (platform.isDesktopApp && !offered() && !document.querySelector(".extensionSetup")) {
+    void platform.extensionBrowsers().then((bs) => {
+      if (!bs.length || bs.some((b) => b.installed) || offered() || document.querySelector(".extensionSetup")) return;
+      localStorage.setItem("vault.extensionOffered", "1");
+      void extensionSetup();
+    });
   }
   if (localStorage.getItem("vault.setupDismissed") === "1" || document.querySelector(".setup")) return;
   if (setupSteps().some((s) => !s.done && !s.id.startsWith("browser:"))) setupModal();
@@ -625,16 +634,18 @@ async function extensionSetup() {
   const browsers = await platform.extensionBrowsers();
   if (!platform.isDesktopApp || !browsers.length) return;
   let pick = browsers.find((b) => b.installed)?.id || browsers[0]!.id;
-  const back = h(`<div class="backdrop extensionSetup"><div class="m-modal modal settings setup"><header>Set up the browser extension <button class="m-btn subtle compact" data-close>&#xf00d;</button></header><div class="content"><div class="set"><div><b>Browser</b></div><select class="m-field" id="extBrowser">${browsers.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}</select></div><div id="extSteps"></div><div class="set"><div><span>You can come back to this in Settings.</span></div><button class="m-btn subtle compact" id="extNever">Don't ask again</button><button class="m-btn compact" data-close>Done</button></div></div></div></div>`).firstElementChild as HTMLElement;
+  const back = h(`<div class="backdrop extensionSetup"><div class="m-modal modal settings setup"><header>Add Vault to your browser <button class="m-btn subtle compact" data-close>&#xf00d;</button></header><div class="content"><div class="set"><div><b>Browser</b></div><select class="m-field" id="extBrowser">${browsers.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}</select></div><div id="extSteps"></div><div class="set"><div><span>You can come back to this in Settings.</span></div><button class="m-btn subtle compact" id="extNever">Don't ask again</button><button class="m-btn compact" data-close>Done</button></div></div></div></div>`).firstElementChild as HTMLElement;
   document.body.append(back);
   const paint = () => {
     pick = $<HTMLSelectElement>("#extBrowser", back).value || pick;
     const b = browsers.find((x) => x.id === pick)!;
     const done = b.installed || localStorage.getItem(`vault.extension.${pick}`) === "done";
     $("#extSteps", back).innerHTML = done ? `<div class="set"><div><b>&#xf00c; Added to ${esc(b.name)}</b><span>Vault is ready in this browser.</span></div></div>` : `
-      <div class="set"><div><b>1. Open ${esc(b.name)} extensions</b><span>Then turn on Developer mode.</span></div><button class="m-btn compact" id="extOpen">Open</button></div>
-      <div class="set"><div><b>2. Load unpacked</b><span>Choose this folder:</span><span class="selectable" id="extPath">${esc(b.folder)}</span></div><span><button class="m-btn compact" id="extCopy">Copy path</button> <button class="m-btn compact" id="extFolder">Open folder</button></span></div>
-      <div class="set"><div><b>3. Confirm</b><span>Load the folder in the browser.</span></div><button class="m-btn compact" id="extDone">I've added it</button></div>`;
+      <div class="set"><div><span>The extension fills your logins and 2FA codes on websites. It came with Vault, so there is nothing to download: ${esc(b.name)} only needs to be shown where it is, once.</span></div></div>
+      <div class="set"><div><b>1. Open the extensions page</b><span>Vault opens ${esc(b.name)}'s extensions page for you.</span></div><button class="m-btn compact" id="extOpen">Open</button></div>
+      <div class="set"><div><b>2. Turn on Developer mode</b><span>It's a switch on that page: ${b.id === "edge" ? "on the left, under the list of sections" : "in the top-right corner"}.</span></div></div>
+      <div class="set"><div><b>3. Click "Load unpacked" and choose Vault's extension folder</b><span>Copy the path below and paste it into the folder box ${esc(b.name)} opens, then click Select Folder.</span><span class="selectable" id="extPath">${esc(b.folder)}</span></div><span><button class="m-btn compact" id="extCopy">Copy path</button> <button class="m-btn compact" id="extFolder">Show folder</button></span></div>
+      <div class="set"><div><b>4. That's it</b><span>Vault appears in the toolbar's puzzle-piece menu; pin it to keep it in sight. It signs in by itself while this app is unlocked.</span></div><button class="m-btn compact" id="extDone">I've added it</button></div>`;
     $("#extOpen", back)?.addEventListener("click", () => { void platform.openExtensions(pick); });
     $("#extCopy", back)?.addEventListener("click", () => { void navigator.clipboard.writeText(b.folder).then(() => toast("Folder path copied")); });
     $("#extFolder", back)?.addEventListener("click", () => { void platform.openExtensionFolder(); });

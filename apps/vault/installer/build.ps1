@@ -30,7 +30,11 @@ try {
         $payload = Join-Path (($metadata | ConvertFrom-Json).target_directory) 'release'
         Invoke-BuildCommand 'cargo.exe' @('build', '--release', '-j', '2', '--features', 'tauri/custom-protocol')
     } finally { Pop-Location }
-    Invoke-BuildCommand $iscc @('/Q', "/DAppVersion=$version", "/DPayload=$payload", "/DOutDir=$exportDir", (Join-Path $PSScriptRoot 'Vault.iss'))
+    # The browser extension ships inside the app folder ({app}\extension); Vault's setup guide points there.
+    $extensionDir = Join-Path (Split-Path -Parent $appDir) 'vault-extension'
+    Invoke-BuildCommand 'node.exe' @((Join-Path $extensionDir 'build.mjs'))
+    $extension = Join-Path $extensionDir 'dist'
+    Invoke-BuildCommand $iscc @('/Q', "/DAppVersion=$version", "/DPayload=$payload", "/DExtension=$extension", "/DOutDir=$exportDir", (Join-Path $PSScriptRoot 'Vault.iss'))
     Invoke-BuildCommand $iscc @('/Q', "/DAppVersion=$version", "/DOutDir=$exportDir", (Join-Path $PSScriptRoot 'Vault-Uninstaller.iss'))
     Write-Host "Setup: $exportDir\Vault-$version-setup.exe"
     Write-Host "Standalone uninstaller: $exportDir\Vault-Uninstaller.exe"

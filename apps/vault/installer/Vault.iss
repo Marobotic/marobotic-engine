@@ -6,6 +6,9 @@
 #ifndef Payload
   #define Payload "..\src-tauri\target\release"
 #endif
+#ifndef Extension
+  #define Extension "..\..\vault-extension\dist"
+#endif
 #ifndef OutDir
   #define OutDir GetEnv("USERPROFILE") + "\Documents\Project Exports\Vault\Windows"
 #endif
@@ -41,6 +44,12 @@ MinVersion=10.0
 Source: "{#Payload}\vault.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; The browser extension's native messaging host: signs the extension in while the app is unlocked.
 Source: "{#Payload}\vault-host.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The browser extension itself, for Chrome, Edge and Brave to load from (Vault: Settings, Browser extension).
+Source: "{#Extension}\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; The last version's extension files go first, so a file the new version dropped never lingers where the browser loads from.
+Type: filesandordirs; Name: "{app}\extension"
 
 [Registry]
 ; Chrome, Edge and Brave find the host through these per-user keys; vault-host.json (written at install) names the one extension allowed to start it.
@@ -54,7 +63,7 @@ Name: "{userprograms}\Vault"; Filename: "{app}\vault.exe"; WorkingDir: "{app}"; 
 [Run]
 Filename: "{app}\vault.exe"; WorkingDir: "{app}"; Flags: nowait; Check: ShouldLaunch
 
-; No InstallDelete or UninstallDelete: Inno owns only the files above.
+; InstallDelete clears only {app}\extension (Vault's own files). No UninstallDelete: Inno owns only the files above.
 ; Account data and WebView data in APPDATA/LOCALAPPDATA\dev.marobotic.vault stay intact.
 ; Only the separately run Vault-Uninstaller.exe deliberately purges user data.
 [Code]
