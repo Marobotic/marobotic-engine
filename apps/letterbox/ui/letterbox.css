@@ -366,8 +366,9 @@ a.file:hover { border-color: var(--fg); }
 /* Add account: the kinds of mailbox, then (Proton, Tuta) an email and password and whatever else they ask. */
 .adder header { display: flex; align-items: center; justify-content: space-between; }
 .adder .kinds { display: grid; gap: 8px; padding-bottom: 6px; }
-.adder .kinds button { display: flex; align-items: center; gap: 12px; text-align: left; padding: 12px 14px; }
-.adder .kinds button .k-name { font-weight: 700; }
+.adder .kinds button { display: flex; align-items: center; gap: 12px; text-align: left; padding: 12px 14px; height: auto; min-height: 0; white-space: normal; line-height: 1.35; justify-content: flex-start; }
+.adder .kinds button > span { display: block; }
+.adder .kinds button .k-name { display: block; font-weight: 700; }
 .adder .kinds button .k-note { display: block; font-weight: 400; font-size: 12.5px; color: var(--faint); margin-top: 2px; }
 .adder .fields { display: grid; gap: 6px; padding-bottom: 14px; }
 .adder .fields .lab { margin-top: 6px; }
