@@ -48,7 +48,8 @@ const wait = (j: AuthAnswer) => (j.retryIn ? ` Try again in ${j.retryIn < 90 ? `
 
 /** The reCAPTCHA token (web Vault) or nothing; when it can't be had, the reason is the person's to see. */
 async function captchaOf(action: "login" | "register" | "forgot"): Promise<{ recaptcha?: string }> {
-  const t = await captcha(action).catch((e: Error) => { throw new SignInError(e.message); });
+  // The reason itself is on the reCAPTCHA line by the button (with Retry); the form just points there.
+  const t = await captcha(action).catch(() => { throw new SignInError("reCAPTCHA didn't work: see the line above the button."); });
   return t ? { recaptcha: t } : {};
 }
 

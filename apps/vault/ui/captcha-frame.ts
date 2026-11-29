@@ -35,6 +35,14 @@ function load(i: number) {
   document.head.append(s);
 }
 
+// Google's badge carries its reCAPTCHA frame. Brave Shields (and blockers using the same lists) hide
+// `.grecaptcha-badge`, and on iPhone a hidden cross-site frame is throttled, so the token never comes
+// ("didn't answer"). The badge gets a class of its own as soon as it appears, which no list hides, and
+// stays in view in the sign-in form.
+new MutationObserver(() => {
+  for (const b of document.querySelectorAll(".grecaptcha-badge")) { b.classList.remove("grecaptcha-badge"); b.classList.add("vb-mark"); }
+}).observe(document.documentElement, { childList: true, subtree: true });
+
 if (key && parentWin !== window) {
   load(0);
   addEventListener("message", (e: MessageEvent) => {

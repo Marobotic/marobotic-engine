@@ -52,7 +52,7 @@ export function warm(where?: HTMLElement | null): void {
     const f = document.createElement("iframe");
     f.src = `captcha.html#${encodeURIComponent(k)}`;
     f.title = "reCAPTCHA";
-    f.className = "cap-frame no-badge";   // folded until Google's badge is seen on view (watchBadge)
+    f.className = "cap-frame";   // in view while it works (a hidden frame stalls on iPhone); folded only if the badge is hidden
     f.tabIndex = -1;
     const t = setTimeout(() => { removeEventListener("message", on); fail(new Error("reCAPTCHA didn't load in 25 seconds. Check your connection and press Retry.")); }, 25000);
     function on(e: MessageEvent) {
@@ -81,7 +81,7 @@ function watchBadge(f: HTMLIFrameElement) {
   const look = () => {
     let shown = false;
     try {
-      const d = f.contentDocument, b = d?.querySelector(".grecaptcha-badge");
+      const d = f.contentDocument, b = d?.querySelector(".vb-mark, .grecaptcha-badge");
       shown = Boolean(b && d!.defaultView!.getComputedStyle(b).display !== "none");
     } catch { /* gone */ }
     f.classList.toggle("no-badge", !shown);
