@@ -35,7 +35,8 @@ export function monogram(name: string): HTMLElement {
   return tile;
 }
 
-const ICONS = "https://marobotic.dev/vault/icon/";
+// Web Vault asks its own site (same origin); the apps ask marobotic.dev/vault.
+const ICONS = !(globalThis as { __TAURI__?: unknown }).__TAURI__ && globalThis.location?.protocol === "https:" ? `${location.origin}/icon/` : "https://marobotic.dev/vault/icon/";
 
 /** The site's favicon on a light-neutral tile, with the initials tile until (unless) it loads. */
 // Sites found to have no icon this session, so their rows don't ask again every time they're built.

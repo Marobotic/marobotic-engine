@@ -1,5 +1,6 @@
-// What Vault needs from the device. Inside the app (Tauri) it goes through the native side; in a plain
-// browser (for development) it falls back to localStorage, and XIVLauncher can't be reached.
+// What Vault needs from the device. Inside the app (Tauri) it goes through the native side; in a browser
+// (web Vault at vault.marobotic.dev, or a local preview) it uses the browser's storage, and XIVLauncher
+// can't be reached.
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 type Listen = (event: string, cb: (e: { payload: unknown }) => void) => Promise<() => void>;
 const T = (globalThis as { __TAURI__?: { core?: { invoke?: Invoke }; event?: { listen?: Listen }; app?: { getVersion?: () => Promise<string> } } }).__TAURI__;
@@ -11,6 +12,20 @@ export const isIos = /iPhone|iPad/i.test(navigator.userAgent);
 export const isMobile = isAndroid || isIos;
 /** The Windows app: the screen can be scanned, the browser extension can connect. */
 export const isDesktopApp = inApp && !isMobile;
+/** Web Vault: the real site (https), not the app and not a local preview. */
+export const isWeb = !inApp && location.protocol === "https:";
+
+// Web Vault keeps its sealed copy in localStorage when this browser is remembered (the mailed code's
+// "Remember this browser"), else only in this tab (sessionStorage), so a borrowed browser keeps nothing.
+const WEB_FILE = "vault.file";
+export const webRemembered = () => { try { return localStorage.getItem("vault.remember") === "1"; } catch { return false; } };
+export function setWebRemembered(on: boolean) {
+  try {
+    if (on) localStorage.setItem("vault.remember", "1");
+    else { localStorage.removeItem("vault.remember"); localStorage.removeItem(WEB_FILE); }
+  } catch { /* storage off */ }
+}
+const webStore = () => (webRemembered() ? localStorage : sessionStorage);
 
 /** The app's packaged version, supplied by Tauri at runtime. */
 export async function appVersion(): Promise<string> {
@@ -22,12 +37,14 @@ export async function appVersion(): Promise<string> {
 /** The sealed vault file (JSON text), or null before the first setup. */
 export async function loadVault(): Promise<string | null> {
   if (tauri) return (await tauri<string | null>("load_vault")) ?? null;
+  if (isWeb) return webStore().getItem(WEB_FILE) ?? sessionStorage.getItem(WEB_FILE);
   return localStorage.getItem("vault.dev.file");
 }
 
 /** Written whole after every change. It is already sealed: nothing readable reaches the disk. */
 export async function saveVault(json: string): Promise<void> {
   if (tauri) return tauri<void>("save_vault", { json });
+  if (isWeb) { webStore().setItem(WEB_FILE, json); return; }
   localStorage.setItem("vault.dev.file", json);
 }
 
@@ -40,7 +57,8 @@ export async function xlSend(code: string, host: string): Promise<boolean> {
 /** Where the vault file lives, to show in settings. */
 export async function vaultPath(): Promise<string> {
   if (tauri) return tauri<string>("vault_path");
-  return "this browser's storage (development only)";
+  if (isWeb) return webRemembered() ? "this browser (remembered; sealed, it opens only with your password)" : "this tab only (gone when it closes)";
+  return "this browser's storage (local preview)";
 }
 
 /** Windows: Vault steps aside and you drag a box around the QR code on screen; the text of the code(s)
