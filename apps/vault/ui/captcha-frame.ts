@@ -9,6 +9,13 @@ const key = decodeURIComponent(location.hash.slice(1));
 const parentWin = window.parent;
 const g = () => (globalThis as { grecaptcha?: G }).grecaptcha;
 const HOSTS = ["https://www.google.com", "https://www.recaptcha.net"];
+// What happened in here, for the parent's failure report (it reads this; same origin): each step with its
+// time, and anything the frame's Content-Security-Policy blocked.
+const t0 = Date.now();
+const diag = { steps: [] as string[], blocked: [] as string[] };
+(globalThis as { vbDiag?: typeof diag }).vbDiag = diag;
+const step = (s: string) => { if (diag.steps.length < 30) diag.steps.push(`${Date.now() - t0}ms ${s}`); };
+addEventListener("securitypolicyviolation", (e) => { if (diag.blocked.length < 20) diag.blocked.push(`${e.effectiveDirective} ${String(e.blockedURI).slice(0, 80)}`); });
 
 function load(i: number) {
   let settled = false;
@@ -20,6 +27,7 @@ function load(i: number) {
   };
   const s = document.createElement("script");
   s.src = `${HOSTS[i]}/recaptcha/api.js?render=${encodeURIComponent(key)}`;
+  step(`load ${HOSTS[i]}`);
   s.async = true;
   const stall = setTimeout(() => next("Google's reCAPTCHA didn't load from google.com or recaptcha.net. Something on this network or browser is blocking it."), 8000);
   s.onload = () => {
@@ -28,10 +36,11 @@ function load(i: number) {
       clearTimeout(stall);
       if (settled) return;
       settled = true;
+      step("ready");
       parentWin.postMessage({ ready: true }, location.origin);
     });
   };
-  s.onerror = () => { clearTimeout(stall); next("Google's reCAPTCHA script was blocked on google.com and recaptcha.net. An ad blocker, Brave Shields or the network may be stopping it."); };
+  s.onerror = () => { step(`script error ${HOSTS[i]}`); clearTimeout(stall); next("Google's reCAPTCHA script was blocked on google.com and recaptcha.net. An ad blocker, Brave Shields or the network may be stopping it."); };
   document.head.append(s);
 }
 
@@ -49,10 +58,11 @@ if (key && parentWin !== window) {
     const d = e.data as { id?: number; action?: string };
     if (e.source !== parentWin || e.origin !== location.origin || typeof d?.id !== "number" || !/^[a-z_]{1,32}$/.test(d.action ?? "")) return;
     if (!g()) return parentWin.postMessage({ id: d.id, error: "reCAPTCHA isn't loaded. Press Retry under the form." }, location.origin);
+    step(`execute ${d.action}`);
     g()!.ready(() => {
       g()!.execute(key, { action: d.action! }).then(
-        (token) => parentWin.postMessage({ id: d.id, token }, location.origin),
-        (err) => parentWin.postMessage({ id: d.id, error: String(err?.message || err || "reCAPTCHA failed") }, location.origin),
+        (token) => { step("token"); parentWin.postMessage({ id: d.id, token }, location.origin); },
+        (err) => { step(`execute error ${String(err?.message || err).slice(0, 80)}`); parentWin.postMessage({ id: d.id, error: String(err?.message || err || "reCAPTCHA failed") }, location.origin); },
       );
     });
   });

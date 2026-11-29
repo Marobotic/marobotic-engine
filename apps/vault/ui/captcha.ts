@@ -70,6 +70,7 @@ export function warm(where?: HTMLElement | null): void {
     () => show({ state: "ready", text: "reCAPTCHA is ready." }),
     (e: Error) => {
       if (e.message === "off") { if (slot) slot.hidden = true; return; }
+      report("load", e.message);
       show({ state: "error", text: e.message });
     },
   );
@@ -124,8 +125,31 @@ export async function token(action: CaptchaAction): Promise<string | undefined> 
       f.contentWindow!.postMessage({ id, action }, location.origin);
     });
   } catch (e) {
+    report("token", (e as Error).message);
     drop();
     show({ state: "error", text: (e as Error).message });
     throw e;
   }
+}
+
+/** A failure, sent where it can be read: a GET of /captcha-report that nginx logs (and answers 404). It holds
+ *  only how the reCAPTCHA frame looked (steps, what its policy blocked, the badge), never anything typed. */
+function report(stage: string, why: string) {
+  try {
+    const out: Record<string, unknown> = { stage, why: why.slice(0, 120), vis: document.visibilityState, w: innerWidth, h: innerHeight };
+    const f = frame;
+    if (f) {
+      const r = f.getBoundingClientRect();
+      out.frame = `${Math.round(r.width)}x${Math.round(r.height)}@${Math.round(r.top)} ${f.className}`;
+      const win = f.contentWindow as (Window & { vbDiag?: unknown; grecaptcha?: unknown }) | null;
+      const d = f.contentDocument;
+      out.diag = win?.vbDiag;
+      out.g = Boolean(win?.grecaptcha);
+      const b = d?.querySelector<HTMLElement>(".vb-mark, .grecaptcha-badge");
+      if (b) out.badge = `${b.className} ${d!.defaultView!.getComputedStyle(b).display} ${b.offsetWidth}x${b.offsetHeight}`;
+      const a = d?.querySelector<HTMLIFrameElement>("iframe");
+      if (a) out.anchor = `${a.offsetWidth}x${a.offsetHeight} ${a.src.slice(0, 48)}`;
+    }
+    new Image().src = `/captcha-report?d=${encodeURIComponent(JSON.stringify(out)).slice(0, 3000)}`;
+  } catch { /* a report must never break sign-in */ }
 }
