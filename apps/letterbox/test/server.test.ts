@@ -142,7 +142,7 @@ test("any marobotic account signs in, and the session lands in both JSON and an 
 test("the API wants a session (cookie or Bearer token, with Tauri CORS); a new account has no mailboxes", async () => {
   assert.equal((await fetch(base + "/api/folders")).status, 401);
   assert.equal((await fetch(base + "/api/folders", { headers: { cookie: "lb_session=bogus" } })).status, 401);
-  assert.deepEqual(await get("/api/me"), { email: "mi@marobotic.dev", accounts: [], canAdd: true, providers: ["zoho"] });
+  assert.deepEqual(await get("/api/me"), { email: "mi@marobotic.dev", accounts: [], canAdd: true, providers: ["zoho", "outlook"] });
   const b = await fetch(base + "/api/me", { headers: { authorization: "Bearer s-mi", origin: "http://tauri.localhost" } });
   assert.equal(b.headers.get("access-control-allow-origin"), "http://tauri.localhost");
   assert.deepEqual(await get("/api/folders"), []);

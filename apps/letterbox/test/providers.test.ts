@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { createLetterboxServer, type OutlookApi } from "../server/server.ts";
 import { AccountStore } from "../server/accounts.ts";
 import type { Mailbox, MailboxInfo, PasswordProvider, LoginStep, Outgoing } from "../server/mail.ts";
-import { authorizeUrl as msAuthorizeUrl } from "../server/outlook.ts";
+import { authorizeUrl as msAuthorizeUrl, pkce, pasteBack, PUBLIC_APP } from "../server/outlook.ts";
 
 const calls: string[] = [];
 const sent: Outgoing[] = [];
@@ -168,9 +168,30 @@ test("upload and send go through the provider's own upload fields", async () => 
   assert.deepEqual(sent.at(-1)!.attachments, [{ name: "f.txt", ref: "r1" }]);
 });
 
-test("Microsoft's authorize URL", () => {
-  const u = new URL(msAuthorizeUrl({ client_id: "c", client_secret: "s", redirect_uri: "https://x/cb" }, "st"));
+test("Outlook by paste: the address the browser ended on finishes it, for the person who started it", async () => {
+  const { url, paste } = await (await post("/api/accounts/connect", { provider: "outlook" })).json();
+  assert.equal(paste, false, "this server's app redirects back here");
+  const state = new URL(url).searchParams.get("state")!;
+  assert.equal((await post("/api/accounts/connect/finish", { url: "https://localhost/?nothing=1" })).status, 400);
+  // Someone else's paste doesn't spend it.
+  assert.equal((await post("/api/accounts/connect/finish", { url: `https://localhost/?code=ms-code&state=${state}` }, { ...W, ...friend })).status, 400);
+  const r = await post("/api/accounts/connect/finish", { url: `https://localhost/?code=ms-code&state=${state}` });
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { done: true, added: ["me@outlook.com"] });
+  assert.equal((await post("/api/accounts/connect/finish", { url: `https://localhost/?code=ms-code&state=${state}` })).status, 400, "used once");
+  assert.equal((await get("/api/me")).accounts.filter((a: any) => a.provider === "outlook").length, 1, "the same mailbox again is still one account");
+});
+
+test("Microsoft's authorize URL: PKCE, and the public client pastes back", () => {
+  const { verifier, challenge } = pkce();
+  assert.notEqual(verifier, challenge);
+  const u = new URL(msAuthorizeUrl(PUBLIC_APP, "st", challenge));
   assert.equal(u.searchParams.get("response_type"), "code");
   assert.equal(u.searchParams.get("state"), "st");
-  assert.equal(u.searchParams.get("client_id"), "c");
+  assert.equal(u.searchParams.get("client_id"), PUBLIC_APP.client_id);
+  assert.equal(u.searchParams.get("code_challenge"), challenge);
+  assert.equal(u.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(u.searchParams.get("redirect_uri"), "https://localhost");
+  assert.ok(pasteBack(PUBLIC_APP));
+  assert.ok(!pasteBack({ client_id: "c", redirect_uri: "https://marobotic.dev/letterbox/oauth/microsoft" }));
 });

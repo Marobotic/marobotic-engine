@@ -409,12 +409,12 @@ async function loadAccounts() {
 // ---------- add account: pick the kind, then its own sign-in ----------
 const KINDS: Record<Provider, { name: string; note: string }> = {
   zoho: { name: "Zoho Mail", note: "Zoho's own sign-in. Any plan, any region." },
-  outlook: { name: "Outlook", note: "Microsoft's own sign-in. Outlook.com, Hotmail, Live and work accounts." },
+  outlook: { name: "Outlook", note: "Microsoft's own sign-in page, then you paste back the address it ends on. Outlook.com, Hotmail, Live." },
   proton: { name: "Proton Mail", note: "Your Proton email and password, here. Letterbox's server keeps the session and keys to read it." },
   tuta: { name: "Tuta Mail", note: "Your Tuta email and password, here. Letterbox's server keeps the session and keys to read it." },
 };
 const providerName = (p: Provider | undefined) => KINDS[p ?? "zoho"].name;
-let adding: { provider: "proton" | "tuta"; step: string | null; need: string | null } | null = null;
+let adding: { provider: "proton" | "tuta" | "outlook"; step: string | null; need: string | null } | null = null;
 function openAdder() {
   closeMobileDrawer();
   adding = null;
@@ -427,7 +427,8 @@ function openAdder() {
     t.append(el("span", "k-name", KINDS[p].name), el("span", "k-note", KINDS[p].note));
     b.append(t);
     b.onclick = () => {
-      if (p === "zoho" || p === "outlook") { closeAdder(); void addAccount(p); }
+      if (p === "zoho") { closeAdder(); void addAccount(p); }
+      else if (p === "outlook") void addAccount(p);
       else showPasswordStep(p);
     };
     return b;
@@ -456,26 +457,41 @@ function showPasswordStep(p: "proton" | "tuta") {
 const NEEDS: Record<string, { label: string; text: string }> = {
   totp: { label: "Code", text: "Enter the 6-digit code from your authenticator app." },
   "mailbox-password": { label: "Mailbox password", text: "This account has a second password for its mailbox. Enter it." },
-  captcha: { label: "Verification token", text: "The provider wants to check you're a person. Open the check, finish it, then paste the token it gives you here." },
+  captcha: { label: "", text: "Proton wants to check you're a person. Open the check, finish it there, then press Continue here." },
+  paste: { label: "The address it ended on", text: "Sign in on Microsoft's page and allow Letterbox. It ends on a page that won't load (https://localhost/?code=...): copy that whole address from the address bar and paste it here." },
 };
 function showAnswerStep(need: string, prompt: string | null, url: string | null) {
   const n = NEEDS[need] ?? { label: "Answer", text: "" };
   $("adder-text").textContent = prompt || n.text;
   for (const id of ["adder-email-lab", "adder-email", "adder-pw-lab", "adder-pw"]) $(id).hidden = true;
   $("adder-answer-lab").textContent = n.label;
-  $("adder-answer-lab").hidden = $("adder-answer").hidden = false;
+  // A CAPTCHA is solved on Proton's own page, which tells Proton itself; Letterbox only needs to hear it's done.
+  const typed = need !== "captcha";
+  $("adder-answer-lab").hidden = $("adder-answer").hidden = !typed;
   const answer = $<HTMLInputElement>("adder-answer");
   answer.value = "";
   answer.type = need === "mailbox-password" ? "password" : "text";
   answer.inputMode = need === "totp" ? "numeric" : "text";
+  answer.autocomplete = need === "totp" ? "one-time-code" : "off";
   const link = $<HTMLAnchorElement>("adder-link");
   link.hidden = !url;
+  link.textContent = need === "paste" ? " Open Microsoft's sign-in" : " Open the check";
   if (url) {
     link.href = url;
     link.onclick = (e) => { if (platform.inApp) { e.preventDefault(); void platform.openUrl(url); } };
   }
-  $("adder-go").textContent = "Continue";
-  answer.focus();
+  $("adder-go").textContent = need === "paste" ? "Add account" : "Continue";
+  (typed && need !== "paste" ? answer : link).focus();
+}
+/** Outlook: Microsoft's page opens from the link, and the address it ends on is pasted back here. */
+function showPasteStep(url: string) {
+  adding = { provider: "outlook", step: "paste", need: "paste" };
+  $("adder-title").textContent = "Add Outlook";
+  $("adder-kinds").hidden = true;
+  $("adder-fields").hidden = $("adder-foot").hidden = false;
+  adderError(null);
+  showAnswerStep("paste", null, url);
+  $("adder").hidden = false;
 }
 type StepReply = { done: true; added: string[] } | { done: false; step: string; need: string; url: string | null; prompt: string | null };
 $("adder-form").onsubmit = async (e) => {
@@ -486,13 +502,17 @@ $("adder-form").onsubmit = async (e) => {
   go.disabled = true;
   try {
     let r: StepReply;
-    if (!adding.step) {
+    if (adding.provider === "outlook") {
+      const pasted = $<HTMLInputElement>("adder-answer").value.trim();
+      if (!pasted) { adderError("Paste the address the sign-in ended on"); return; }
+      r = await post<StepReply>("api/accounts/connect/finish", { url: pasted });
+    } else if (!adding.step) {
       const email = $<HTMLInputElement>("adder-email").value.trim(), password = $<HTMLInputElement>("adder-pw").value;
       if (!email || !password) { adderError("Enter the email and password"); return; }
       r = await post<StepReply>("api/accounts/login", { provider: adding.provider, email, password });
       $<HTMLInputElement>("adder-pw").value = "";
     } else {
-      const answer = $<HTMLInputElement>("adder-answer").value.trim();
+      const answer = adding.need === "captcha" ? "done" : $<HTMLInputElement>("adder-answer").value.trim();
       if (!answer) { adderError("Enter it first"); return; }
       r = await post<StepReply>("api/accounts/login/next", { step: adding.step, answer });
     }
@@ -507,13 +527,15 @@ $("adder-form").onsubmit = async (e) => {
     showAnswerStep(r.need, r.prompt, r.url);
   } catch (err) {
     const msg = (err as Error).message;
-    // A step is good once: after a wrong answer, the sign-in starts over from the password.
-    if (adding?.step) { showPasswordStep(adding.provider); adderError(`${msg}. Sign in again.`); }
+    // A step is good once: after a wrong answer, the sign-in starts over from the password. An Outlook paste
+    // with no code in it can be tried again; one Microsoft refused needs Back and a new sign-in.
+    if (adding?.provider === "outlook") adderError(msg);
+    else if (adding?.step) { showPasswordStep(adding.provider); adderError(`${msg}. Sign in again.`); }
     else adderError(msg);
   } finally { go.disabled = false; }
 };
 $("adder-close").onclick = closeAdder;
-$("adder-back").onclick = () => (adding?.step ? showPasswordStep(adding.provider) : openAdder());
+$("adder-back").onclick = () => (adding?.step && adding.provider !== "outlook" ? showPasswordStep(adding.provider) : openAdder());
 $("adder").onclick = (e) => { if (e.target === $("adder")) closeAdder(); };
 document.addEventListener("keydown", (e) => {
   if ($("adder").hidden) return;
@@ -526,7 +548,8 @@ document.addEventListener("keydown", (e) => {
 let watching = 0;
 async function addAccount(provider: "zoho" | "outlook") {
   try {
-    const { url } = await post<{ url: string }>("api/accounts/connect", { app: platform.inApp, provider });
+    const { url, paste } = await post<{ url: string; paste?: boolean }>("api/accounts/connect", { app: platform.inApp, provider });
+    if (paste) return showPasteStep(url);
     if (!platform.inApp) { location.href = url; return; }
     await platform.openUrl(url);
     toast(`Sign in to ${providerName(provider)} in your browser, then come back here`);

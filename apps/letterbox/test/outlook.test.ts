@@ -42,7 +42,9 @@ const graph = (c: Call) => {
 
 test("the code becomes a refresh token; a refresh rotates it and saves the new one, once for calls at the same time", async () => {
   route = graph;
-  assert.equal(await exchange(app, "code"), "rt-1");
+  assert.equal(await exchange(app, "code", "verifier"), "rt-1");
+  assert.equal(calls.at(-1)!.body.code_verifier, "verifier");
+  assert.equal(calls.at(-1)!.body.client_secret, "sec");
   const saved: string[] = [];
   const o = new Outlook(app, "rt-0", (s) => saved.push(s));
   await Promise.all([o.accountInfo(), o.api("GET", "/me"), o.api("GET", "/me")]);
@@ -92,7 +94,7 @@ test("lists: a folder pages with $skip; unread over all folders drops Spam and T
   assert.equal(q.get("$orderby"), "receivedDateTime desc");
   const unread = await o.messages({ unread: true });
   assert.deepEqual(unread.map((x) => x.id), ["m2", "m5"]);
-  const uq = new URL(calls.findLast((c) => c.url.includes("/me/messages?"))!.url).searchParams;
+  const uq = new URL([...calls].reverse().find((c) => c.url.includes("/me/messages?"))!.url).searchParams;
   assert.equal(uq.get("$filter"), "receivedDateTime ge 1900-01-01T00:00:00Z and isRead eq false");
   await o.messages({ flagged: true });
   assert.match(new URL(calls.at(-1)!.url).searchParams.get("$filter")!, /^receivedDateTime ge .* and flag\/flagStatus eq 'flagged'$/);

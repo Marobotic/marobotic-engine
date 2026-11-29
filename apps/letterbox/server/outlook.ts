@@ -1,5 +1,13 @@
-// Outlook / Hotmail / Live / Microsoft 365 mail through Microsoft Graph (v1.0), signed in with Letterbox's own
-// Microsoft Entra app (web platform, "personal Microsoft accounts and any organisation", client secret).
+// Outlook / Hotmail / Live / Microsoft 365 mail through Microsoft Graph (v1.0).
+//
+// Sign-in: Microsoft no longer lets a personal account register an app outside a directory (an Azure tenant), so
+// by default Letterbox signs in as a PUBLIC client that already exists: Thunderbird's (no secret, PKCE). Microsoft's
+// own login page runs in the person's browser; at the end it sends them to https://localhost/?code=..., which can't
+// load, and the person pastes that address back into Letterbox, which trades the code for tokens. Checked on
+// 2026-11-29 with a personal account: Graph Mail.ReadWrite/Mail.Send are granted, and the refresh works with no
+// secret. If Microsoft ever stops that, put another app's JSON in LETTERBOX_MICROSOFT_APP (client_id,
+// optional client_secret, redirect_uri); a redirect to marobotic.dev/letterbox/oauth/microsoft then comes back on
+// its own instead of being pasted.
 //
 // What this file leans on, so it can be fixed when Microsoft changes something:
 //   sign-in   login.microsoftonline.com/common/oauth2/v2.0/{authorize,token}; refresh tokens ROTATE: every refresh
@@ -12,15 +20,20 @@
 //   writes    PATCH isRead / flag, POST /move, POST /permanentDelete, all through /$batch (20 a call).
 //   send      plain mail: POST /me/sendMail. With attachments or as a reply: a draft (POST /me/messages or
 //             /createReply), its attachments (small: POST /attachments; over 3 MB: createUploadSession), then /send.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { failure, type Folder, type Summary, type Message, type Upload, type Outgoing, type Action, type FolderAction, type Mailbox, type MailboxInfo } from "./mail.ts";
 import { inlineCid, imageType } from "./zoho.ts";
 
-export const SCOPES = "offline_access openid email profile User.Read Mail.ReadWrite Mail.Send";
+// Full resource URLs: a public client asking for bare names gets Graph too, but this says so outright.
+export const SCOPES = "offline_access openid email profile https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send";
 const LOGIN = "https://login.microsoftonline.com/common/oauth2/v2.0";
 const GRAPH = "https://graph.microsoft.com/v1.0";
-/** Letterbox's Entra app, plus where Microsoft sends people back to. */
-export type MicrosoftApp = { client_id: string; client_secret: string; redirect_uri: string };
+/** The app Letterbox signs in as, and where Microsoft sends people back to. No secret: a public client. */
+export type MicrosoftApp = { client_id: string; client_secret?: string; redirect_uri: string };
+/** Thunderbird's public client (its source: comm-central mailnews/base/src/OAuth2Providers.sys.mjs). */
+export const PUBLIC_APP: MicrosoftApp = { client_id: "9e5f94bc-e8a4-4e73-b8be-63364c29d753", redirect_uri: "https://localhost" };
+/** Whether the person has to paste the address they end up on (a localhost redirect nothing answers). */
+export const pasteBack = (app: MicrosoftApp) => /^https?:\/\/localhost/.test(app.redirect_uri);
 
 // Graph ids are base64 (immutable ones URL-safe); well-known folder names are plain words.
 const GID = /^[A-Za-z0-9_\-=+/]{1,512}$/;
@@ -29,28 +42,37 @@ const gid = (s: string) => {
   return encodeURIComponent(s);
 };
 
-/** Microsoft's sign-in page for Letterbox. It sends the person back to redirect_uri with a code and `state`. */
-export function authorizeUrl(app: MicrosoftApp, state: string): string {
-  const q = new URLSearchParams({ client_id: app.client_id, response_type: "code", redirect_uri: app.redirect_uri, response_mode: "query", scope: SCOPES, state, prompt: "select_account" });
+/** A PKCE pair: the verifier stays on the server, the challenge goes in the sign-in URL. */
+export function pkce(): { verifier: string; challenge: string } {
+  const verifier = randomBytes(32).toString("base64url");
+  return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") };
+}
+
+/** Microsoft's sign-in page. It sends the person back to redirect_uri with a code and `state`. */
+export function authorizeUrl(app: MicrosoftApp, state: string, challenge: string): string {
+  const q = new URLSearchParams({
+    client_id: app.client_id, response_type: "code", redirect_uri: app.redirect_uri, response_mode: "query", scope: SCOPES,
+    state, prompt: "select_account", code_challenge: challenge, code_challenge_method: "S256",
+  });
   return `${LOGIN}/authorize?${q}`;
 }
 
 async function token(app: MicrosoftApp, grant: Record<string, string>): Promise<{ access: string; refresh: string; expires: number }> {
-  const body = new URLSearchParams({ client_id: app.client_id, client_secret: app.client_secret, scope: SCOPES, ...grant });
+  const body = new URLSearchParams({ client_id: app.client_id, ...(app.client_secret ? { client_secret: app.client_secret } : {}), scope: SCOPES, ...grant });
   const r = await fetch(`${LOGIN}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, signal: AbortSignal.timeout(15000) });
   const j = (await r.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string; error_description?: string };
   if (!j.access_token || !j.refresh_token) {
     // invalid_grant: the token was revoked, the password changed, or the app was removed from the account.
-    const msg = j.error === "invalid_grant" ? "Microsoft signed this account out. Remove it and add it again."
+    const msg = j.error === "invalid_grant" && grant.grant_type === "refresh_token" ? "Microsoft signed this account out. Remove it and add it again."
       : `Microsoft sign-in failed: ${j.error_description?.split("\r\n")[0] ?? j.error ?? r.status}`;
     throw failure(502, msg);
   }
   return { access: j.access_token, refresh: j.refresh_token, expires: Date.now() + (j.expires_in ?? 3600) * 1000 - 60000 };
 }
 
-/** Trades the callback's code for a refresh token. */
-export async function exchange(app: MicrosoftApp, code: string): Promise<string> {
-  return (await token(app, { grant_type: "authorization_code", code, redirect_uri: app.redirect_uri })).refresh;
+/** Trades the sign-in's code (and the PKCE verifier) for a refresh token. */
+export async function exchange(app: MicrosoftApp, code: string, verifier: string): Promise<string> {
+  return (await token(app, { grant_type: "authorization_code", code, redirect_uri: app.redirect_uri, code_verifier: verifier })).refresh;
 }
 
 // Graph's well-known folder names and what Letterbox calls each.

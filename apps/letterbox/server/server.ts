@@ -38,7 +38,7 @@ import { readFile } from "node:fs/promises";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Zoho, accountsServer, exchange, revoke, authorizeUrl, type ZohoApp, type ZohoLogin } from "./zoho.ts";
-import { Outlook, exchange as msExchange, authorizeUrl as msAuthorizeUrl, type MicrosoftApp } from "./outlook.ts";
+import { Outlook, PUBLIC_APP, pkce, pasteBack, exchange as msExchange, authorizeUrl as msAuthorizeUrl, type MicrosoftApp } from "./outlook.ts";
 import { SAFE_ID, PROVIDER_NAMES, type Mailbox, type Action, type FolderAction, type Folder, type Upload, type Summary, type LoginStep, type PasswordProvider, type ProviderId } from "./mail.ts";
 import { AccountStore, publicAccount, providerOf, type Account } from "./accounts.ts";
 import { Fcm, PushStore, watchMail } from "./push.ts";
@@ -49,7 +49,8 @@ const COOKIE = "lb_session";
 const TYPES: Record<string, string> = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", woff2: "font/woff2", svg: "image/svg+xml", png: "image/png" };
 // The message iframe (srcdoc) inherits this policy, so mail may load images, styles and fonts from the web;
 // scripts only ever come from here, and the mail itself runs in a script-less sandbox.
-const CSP = "default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline' https:; font-src 'self' https: data:; media-src https: data:; frame-ancestors 'none'; form-action 'self'";
+// Google's reCAPTCHA v3 runs on the sign-in screen (marobotic.dev/recaptcha.js, 2026-11-28).
+const CSP = "default-src 'self'; script-src 'self' https://www.google.com https://www.gstatic.com; frame-src https://www.google.com; connect-src 'self' https://www.google.com; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline' https:; font-src 'self' https: data:; media-src https: data:; frame-ancestors 'none'; form-action 'self'";
 const ACTIONS = new Set(["read", "unread", "spam", "notspam", "important", "unimportant", "delete"]);
 const FOLDER_ACTIONS = new Set(["readall", "empty"]);
 const EMPTIABLE = new Set(["Spam", "Trash"]);   // only these can be emptied in one go
@@ -134,7 +135,7 @@ const donePage = (title: string, text: string) => `<!doctype html><html lang="en
 
 /** Microsoft's side of adding an Outlook account; the tests stand in a fake. */
 export type OutlookApi = {
-  exchange(code: string): Promise<string>;
+  exchange(code: string, verifier: string): Promise<string>;
   open(refresh: string, save: (refresh: string) => void): Mailbox;
 };
 
@@ -152,22 +153,23 @@ export function createLetterboxServer(opts: {
     revoke,
     open: (login) => new Zoho(login),
   };
-  const microsoft = opts.microsoft ?? null;
+  // Outlook works out of the box: a public client and a pasted-back address, unless another app is configured.
+  const microsoft: MicrosoftApp = opts.microsoft ?? PUBLIC_APP;
   const outlookApi: OutlookApi = opts.outlookApi ?? {
-    exchange: (code) => msExchange(microsoft!, code),
-    open: (refresh, save) => new Outlook(microsoft!, refresh, save),
+    exchange: (code, verifier) => msExchange(microsoft, code, verifier),
+    open: (refresh, save) => new Outlook(microsoft, refresh, save),
   };
   const passwordProviders = opts.passwordProviders ?? {};
   /** Which kinds of account can be added here, in the order Settings offers them. */
   const addable = (): ProviderId[] => [
-    ...(zoho ? ["zoho" as const] : []), ...(microsoft ? ["outlook" as const] : []),
+    ...(zoho ? ["zoho" as const] : []), "outlook" as const,
     ...(passwordProviders.proton ? ["proton" as const] : []), ...(passwordProviders.tuta ? ["tuta" as const] : []),
   ];
   const users = new Set((opts.users ?? []).map((u) => u.trim().toLowerCase()).filter(Boolean));
   const allowed = (email: string) => !users.size || users.has(email);
   const sessions = new Map<string, { email: string | null; until: number }>();
   // Zoho sign-ins under way: the state Zoho hands back, and whose it is. Each is good once, for 15 minutes.
-  const pending = new Map<string, { owner: string; app: boolean; until: number; provider: "zoho" | "outlook" }>();
+  const pending = new Map<string, { owner: string; app: boolean; until: number; provider: "zoho" | "outlook"; verifier?: string }>();
   // Proton/Tuta sign-ins waiting on a 2FA code, a second password or a CAPTCHA: good for 10 minutes, once.
   const steps = new Map<string, { owner: string; provider: "proton" | "tuta"; step: LoginStep; until: number }>();
   // An open mailbox keeps its access token (or session and keys) for as long as its provider allows.
@@ -185,7 +187,7 @@ export function createLetterboxServer(opts: {
         : { client_id: zoho?.client_id ?? "", client_secret: zoho?.client_secret ?? "" };
       b = zohoApi.open({ ...client, refresh_token: secret, accounts: a.accounts, accountId: a.zohoId });
     } else if (provider === "outlook") {
-      if (!microsoft && !opts.outlookApi) throw fail(503, "Outlook isn't set up on this server");
+
       b = outlookApi.open(secret, save);
     } else {
       const p = passwordProviders[provider];
@@ -272,6 +274,13 @@ export function createLetterboxServer(opts: {
     }
     return Buffer.concat(chunks);
   }
+  /** Headers for the account server: the browser's origin and address, so it can check reCAPTCHA and limit by them. */
+  function passOn(req: IncomingMessage): Record<string, string> {
+    const h: Record<string, string> = { "content-type": "application/json", "x-real-ip": String(req.headers["x-real-ip"] || req.socket.remoteAddress || "") };
+    if (req.headers.origin) h.origin = String(req.headers.origin);
+    return h;
+  }
+
   async function json<T>(req: IncomingMessage): Promise<T> {
     try { return JSON.parse((await read(req, MAX_JSON)).toString("utf8")) as T; } catch (e) { throw (e as { status?: number }).status ? e : fail(400, "not JSON"); }
   }
@@ -333,35 +342,40 @@ export function createLetterboxServer(opts: {
     return html(200, "Account added", `${added.join(", ")} is in Letterbox now. Go back to the app; this tab can close.`);
   }
 
-  /** Microsoft's sign-in comes back here: the code becomes a refresh token, and the mailbox is added. */
+  /** The end of a Microsoft sign-in, however it came back (a redirect here, or the address pasted into Letterbox):
+   *  the state must be one this person started, the code becomes a refresh token, and the mailbox is added. */
+  async function finishMicrosoft(params: URLSearchParams, owner: string | null): Promise<{ added: string; app: boolean }> {
+    const state = params.get("state") ?? "";
+    const p = pending.get(state);
+    if (p && (owner === null || p.owner === owner)) pending.delete(state);
+    if (!p || p.until < Date.now() || p.provider !== "outlook" || (owner !== null && p.owner !== owner) || !p.verifier) throw fail(400, "That sign-in ran out. Start again: Settings, Add account.");
+    if (params.get("error")) throw fail(400, params.get("error_description")?.split("\r\n")[0] || "Microsoft's sign-in was cancelled.");
+    const code = params.get("code") ?? "";
+    if (!code) throw fail(400, "That address has no sign-in code in it. Paste the whole address the browser ended up on.");
+    let refresh = await outlookApi.exchange(code, p.verifier);
+    const m = await outlookApi.open(refresh, (next) => { refresh = next; }).accountInfo();
+    const { account } = store.put(p.owner, { provider: "outlook", email: m.email, name: m.name, zohoId: m.id, accounts: "outlook", refreshToken: refresh });
+    forget(account.id);
+    return { added: m.email, app: p.app };
+  }
+
+  /** Microsoft's sign-in comes back here when the app's redirect is this server (an app of our own). */
   async function microsoftCallback(url: URL, res: ServerResponse) {
     const html = (status: number, title: string, text: string) => {
       res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" });
       res.end(donePage(title, text));
     };
-    const state = url.searchParams.get("state") ?? "";
-    const p = pending.get(state);
-    pending.delete(state);
-    if (!p || p.until < Date.now() || p.provider !== "outlook") return html(400, "That sign-in ran out", "Start again in Letterbox: Settings, Add account.");
-    if (url.searchParams.get("error")) return html(400, "No account added", url.searchParams.get("error_description")?.split("\r\n")[0] || "Microsoft's sign-in was cancelled.");
-    const code = url.searchParams.get("code") ?? "";
-    if (!code || (!microsoft && !opts.outlookApi)) return html(400, "No account added", "Microsoft sent back something Letterbox can't use. Try again.");
-    let added = "";
-    try {
-      let refresh = await outlookApi.exchange(code);
-      const m = await outlookApi.open(refresh, (next) => { refresh = next; }).accountInfo();
-      const { account } = store.put(p.owner, { provider: "outlook", email: m.email, name: m.name, zohoId: m.id, accounts: "outlook", refreshToken: refresh });
-      forget(account.id);
-      added = m.email;
-    } catch (e) {
-      console.error("microsoft sign-in:", (e as Error).message);
-      return html(502, "No account added", (e as Error).message);
+    let done: { added: string; app: boolean };
+    try { done = await finishMicrosoft(url.searchParams, null); } catch (e) {
+      const err = e as Error & { status?: number };
+      if (!err.status || err.status >= 500) console.error("microsoft sign-in:", err.message);
+      return html(err.status ?? 502, "No account added", err.message);
     }
-    if (!p.app) {
-      res.writeHead(302, { location: `../?added=${encodeURIComponent(added)}`, "cache-control": "no-store" });
+    if (!done.app) {
+      res.writeHead(302, { location: `../?added=${encodeURIComponent(done.added)}`, "cache-control": "no-store" });
       return res.end();
     }
-    return html(200, "Account added", `${added} is in Letterbox now. Go back to the app; this tab can close.`);
+    return html(200, "Account added", `${done.added} is in Letterbox now. Go back to the app; this tab can close.`);
   }
 
   /** Where a Proton/Tuta sign-in is up to, for the client: added, or what it needs next. */
@@ -410,10 +424,10 @@ export function createLetterboxServer(opts: {
       if (writing && req.headers["x-letterbox"] !== "1") return send(403, { error: "missing x-letterbox header" });
 
       if ((path === "/auth/login" || path === "/auth/register") && req.method === "POST") {
-        const body = await json<{ email?: string; password?: string }>(req);
+        const body = await json<{ email?: string; password?: string; recaptcha?: string }>(req);
         const email = String(body.email ?? "").trim().toLowerCase(), password = body.password;
         if (!allowed(email)) return send(403, { error: "This marobotic account can't use Letterbox yet" });
-        const r = await fetch(`${accountUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }), signal: AbortSignal.timeout(15000) });
+        const r = await fetch(`${accountUrl}${path}`, { method: "POST", headers: passOn(req), body: JSON.stringify({ email, password, recaptcha: body.recaptcha }), signal: AbortSignal.timeout(15000) });
         const out = (await r.json().catch(() => ({}))) as { session?: string; account?: { email?: string }; error?: string; retryIn?: number };
         if (!r.ok || !out.session) return send(r.status >= 500 ? 503 : 401, { error: out.error || "That email and password don't match a marobotic account.", retryIn: out.retryIn });
         const got = String(out.account?.email ?? email).toLowerCase();
@@ -422,9 +436,9 @@ export function createLetterboxServer(opts: {
         return send(200, { ok: true, session: out.session, email: got }, { "set-cookie": setCookie(out.session, 30 * 86400) });
       }
       if (path === "/auth/forgot" && req.method === "POST") {
-        const body = await json<{ email?: string; app?: string }>(req);
+        const body = await json<{ email?: string; app?: string; recaptcha?: string }>(req);
         const email = String(body.email ?? "").trim().toLowerCase();
-        const r = await fetch(`${accountUrl}/auth/forgot`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, app: body.app || "music" }), signal: AbortSignal.timeout(15000) });
+        const r = await fetch(`${accountUrl}/auth/forgot`, { method: "POST", headers: passOn(req), body: JSON.stringify({ email, app: body.app || "music", recaptcha: body.recaptcha }), signal: AbortSignal.timeout(15000) });
         const out = (await r.json().catch(() => ({}))) as { error?: string };
         if (!r.ok) return send(r.status >= 500 ? 503 : r.status, { error: out.error || "That didn't work. Try again in a minute." });
         return send(200, { ok: true });
@@ -468,12 +482,27 @@ export function createLetterboxServer(opts: {
         const body = await json<{ app?: boolean; provider?: string }>(req);
         const provider = body.provider === "outlook" ? "outlook" : "zoho";
         if (provider === "zoho" && !zoho) return send(503, { error: "Adding Zoho accounts isn't set up on this server yet" });
-        if (provider === "outlook" && !microsoft) return send(503, { error: "Adding Outlook accounts isn't set up on this server yet" });
+
         const now = Date.now();
         for (const [k, v] of pending) if (v.until < now) pending.delete(k);
         const state = randomBytes(24).toString("hex");
-        pending.set(state, { owner: email, app: Boolean(body.app), until: now + 15 * 60_000, provider });
-        return send(200, { url: provider === "zoho" ? authorizeUrl(zoho!, state) : msAuthorizeUrl(microsoft!, state) });
+        if (provider === "zoho") {
+          pending.set(state, { owner: email, app: Boolean(body.app), until: now + 15 * 60_000, provider });
+          return send(200, { url: authorizeUrl(zoho!, state) });
+        }
+        const { verifier, challenge } = pkce();
+        pending.set(state, { owner: email, app: Boolean(body.app), until: now + 15 * 60_000, provider, verifier });
+        // paste: the sign-in ends on a localhost page nothing answers; the person pastes that address to
+        // /api/accounts/connect/finish.
+        return send(200, { url: msAuthorizeUrl(microsoft, state, challenge), paste: pasteBack(microsoft) });
+      }
+      if (path === "/api/accounts/connect/finish" && req.method === "POST") {
+        const body = await json<{ url?: string }>(req);
+        const pasted = String(body.url ?? "").trim();
+        let params: URLSearchParams;
+        try { params = new URL(pasted).searchParams; } catch { params = new URLSearchParams(pasted.replace(/^[^?]*?/, "")); }
+        if (pasted.length > 8192 || (!params.get("code") && !params.get("error"))) return send(400, { error: "Paste the whole address the browser ended up on (it starts with https://localhost/?code=)" });
+        return send(200, { done: true, added: [(await finishMicrosoft(params, email)).added] });
       }
       // Proton and Tuta: the email and password come here once and are never kept; what is kept is the session the
       // provider makes from them (sealed). A 2FA code, second password or CAPTCHA goes to /login/next.
@@ -745,7 +774,7 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "
   if (!zoho) console.warn("No LETTERBOX_ZOHO_APP: nobody can add a Zoho account yet");
   const msFile = env.LETTERBOX_MICROSOFT_APP;
   const microsoft: MicrosoftApp | null = msFile && existsSync(msFile) ? JSON.parse(readFileSync(msFile, "utf8")) : null;
-  if (!microsoft) console.warn("No LETTERBOX_MICROSOFT_APP: nobody can add an Outlook account yet");
+  if (!microsoft) console.log("Outlook signs in as the public client (no LETTERBOX_MICROSOFT_APP)");
   // Proton and Tuta load on their own, so one that won't load (a missing package) leaves the rest running.
   const passwordProviders: Partial<Record<"proton" | "tuta", PasswordProvider>> = {};
   for (const name of ["proton", "tuta"] as const) {
