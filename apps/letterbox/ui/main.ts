@@ -4,13 +4,15 @@
 // mailboxes. Talks to server/server.ts (relative URLs on the web, marobotic.dev/letterbox in the app).
 import type { Folder, Summary, Message, Upload } from "../server/zoho.ts";
 import * as platform from "./platform.ts";
+import {
+  prefs, savePrefs, REFRESH_CHOICES, signatureOf, signatureBlock, notifyRules, saveNotifyRules, inQuietHours,
+} from "./prefs.ts";
 
 type Account = { id: string; email: string; name: string; color: number };
 type Mail = Summary & { account: string; body?: Message };
 type Page = { messages: Mail[]; next: string | null; errors: { account: string; error: string }[] };
 
 const PAGE = 50;
-const AUTO_REFRESH_MS = 30_000;
 const MAX_FILE = 20 * 1024 * 1024;
 const ICONS: Record<string, string> = {
   Inbox: "\uf01c", Drafts: "\uf044", Templates: "\uf15c", Snoozed: "\uf017", Sent: "\uf1d8",
@@ -35,6 +37,105 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string | null, 
   return e;
 }
 
+const phoneLayout = window.matchMedia("(max-width: 720px)");
+function placeMeButton() {
+  const me = $("me");
+  (phoneLayout.matches ? $("mobile-me-slot") : document.querySelector(".brand")!).append(me);
+  // Compose floats over the list on a phone: inside the sliding drawer it would slide away with it.
+  const compose = $("compose");
+  if (phoneLayout.matches) $("app").append(compose);
+  else document.querySelector(".brand")!.after(compose);
+}
+function closeMobileDrawer() {
+  document.querySelector(".m-sidebar")!.classList.remove("drawer-open");
+  $("drawer-scrim").hidden = true;
+  $("mobile-menu").setAttribute("aria-expanded", "false");
+  $("mobile-menu").setAttribute("aria-label", "Open folders");
+  closeAccountMenu();
+}
+function openMobileDrawer() {
+  document.querySelector(".m-sidebar")!.classList.add("drawer-open");
+  $("drawer-scrim").hidden = false;
+  $("mobile-menu").setAttribute("aria-expanded", "true");
+  $("mobile-menu").setAttribute("aria-label", "Close folders");
+}
+placeMeButton();
+phoneLayout.addEventListener("change", () => {
+  placeMeButton();
+  if (!phoneLayout.matches) closeMobileDrawer();
+});
+$("mobile-menu").onclick = () => {
+  document.querySelector(".m-sidebar")!.classList.contains("drawer-open") ? closeMobileDrawer() : openMobileDrawer();
+};
+$("drawer-scrim").onclick = closeMobileDrawer;
+
+// On a phone the drawer follows the finger: drag right over the mail list to pull it open, drag left over
+// it (or its shade) to push it shut. Past 40% of its width, or on a flick, it goes the rest of the way;
+// otherwise it springs back. Vertical drags stay scrolls. Every listener is passive, so scrolling never waits
+// for this page: touch-action: pan-y (letterbox.css) is what keeps a sideways drag from moving anything else.
+(() => {
+  const side = document.querySelector<HTMLElement>(".m-sidebar")!;
+  const scrim = $("drawer-scrim");
+  let x0 = 0, y0 = 0, t0 = 0, lastX = 0, lastT = 0, speed = 0;
+  let mode: "" | "wait" | "drag" = "";
+  let wasOpen = false, width = 1;
+  const isOpen = () => side.classList.contains("drawer-open");
+  const shown = (x: number) => Math.min(width, Math.max(0, wasOpen ? width + Math.min(0, x - x0) : x - x0));
+  const paint = (px: number) => {
+    side.style.transform = `translateX(${px - width}px)`;
+    scrim.style.opacity = String(px / width);
+  };
+  const reset = () => { side.style.transition = side.style.transform = scrim.style.transition = scrim.style.opacity = ""; };
+  document.addEventListener("touchstart", (e) => {
+    mode = "";
+    if (!phoneLayout.matches || e.touches.length !== 1 || $("app").hidden) return;
+    const target = e.target as Element;
+    wasOpen = isOpen();
+    // Closed: only from the mail list (not a letter, Settings or Compose on top). Open: the drawer or its shade.
+    if (wasOpen ? !(side.contains(target) || target === scrim) : (!$("listview").contains(target) || !$("reader").hidden || !$("settings").hidden)) return;
+    if (!wasOpen && !$("composer").hidden) return;
+    const t = e.touches[0]!;
+    x0 = lastX = t.clientX; y0 = t.clientY; t0 = lastT = e.timeStamp; speed = 0;
+    width = side.getBoundingClientRect().width || 1;
+    mode = "wait";
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    if (!mode) return;
+    const t = e.touches[0]!;
+    const dx = t.clientX - x0, dy = t.clientY - y0;
+    if (mode === "wait") {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      // Only a sideways drag the right way (right to open, left to close) takes the drawer.
+      if (Math.abs(dx) < Math.abs(dy) * 1.2 || (wasOpen ? dx > 0 : dx < 0)) { mode = ""; return; }
+      mode = "drag";
+      x0 = t.clientX;
+      side.style.transition = scrim.style.transition = "none";
+      if (!wasOpen) { scrim.hidden = false; paint(0); }
+    }
+    if (e.timeStamp > lastT) speed = (t.clientX - lastX) / (e.timeStamp - lastT);
+    lastX = t.clientX; lastT = e.timeStamp;
+    paint(shown(t.clientX));
+  }, { passive: true });
+  const end = () => {
+    if (mode !== "drag") { mode = ""; return; }
+    mode = "";
+    const px = shown(lastX);
+    const flick = Math.abs(speed) > 0.45 ? (speed > 0 ? "open" : "shut") : "";
+    const open = flick ? flick === "open" : px > width * (wasOpen ? 0.6 : 0.4);
+    side.style.transition = "";
+    scrim.style.transition = "opacity 200ms";
+    requestAnimationFrame(() => {
+      side.style.transform = "";
+      scrim.style.opacity = open ? "1" : "0";
+      if (open) openMobileDrawer();
+      else side.classList.remove("drawer-open");
+      window.setTimeout(() => { if (!open) closeMobileDrawer(); reset(); }, 200);
+    });
+  };
+  document.addEventListener("touchend", end, { passive: true });
+  document.addEventListener("touchcancel", end, { passive: true });
+})();
+
 const state = {
   me: "",
   canAdd: false,
@@ -54,9 +155,12 @@ const state = {
   query: "",
   before: { account: ALL, folder: INBOX },       // where a search was started from, for clearing it
 };
-const keyOf = (m: Mail) => `${m.account}:${m.id}`;
+const keyOf = (m: Pick<Mail, "account" | "id">) => `${m.account}:${m.id}`;
 const accountOf = (id: string) => state.accounts.find((a) => a.id === id);
 const colorOf = (id: string) => COLORS[(accountOf(id)?.color ?? 0) % COLORS.length]!;
+type FolderOperation = { action: "readall" | "empty"; handled: Set<string> };
+let folderOperation: FolderOperation | null = null;
+const folderLoads = new Set<FolderOperation[]>();
 
 // ---------- server ----------
 class HttpError extends Error { constructor(message: string, readonly status: number) { super(message); } }
@@ -66,7 +170,7 @@ function reqHeaders(extra?: HeadersInit): Headers {
   if (sess) headers.set("authorization", `Bearer ${sess}`);
   return headers;
 }
-async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+async function apiResponse(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = reqHeaders(init.headers);
   if (init.method && init.method !== "GET") headers.set("x-letterbox", "1");
   if (typeof init.body === "string") headers.set("content-type", "application/json");
@@ -76,16 +180,78 @@ async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
   } catch {
     throw new HttpError("Can't reach the server", 0);
   }
-  const j = await r.json().catch(() => ({}));
   if (r.status === 401) { void platform.setSession(""); showGate(); throw new HttpError("Sign in", 401); }
-  if (!r.ok) throw new HttpError(j.error || `HTTP ${r.status}`, r.status);
-  return j as T;
+  if (!r.ok) {
+    const j = await r.json().catch(() => ({}));
+    throw new HttpError(j.error || `HTTP ${r.status}`, r.status);
+  }
+  return r;
+}
+async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+  return (await apiResponse(path, init)).json().catch(() => ({})) as Promise<T>;
 }
 const post = <T = any>(path: string, body: unknown) => api<T>(path, { method: "POST", body: JSON.stringify(body) });
+async function postStream<T>(path: string, body: unknown, onEvent: (event: T) => void) {
+  const response = await apiResponse(path, { method: "POST", body: JSON.stringify(body) });
+  if (!response.body) throw new Error("The server didn't send a progress stream");
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  let pending = "";
+  const lines = () => {
+    let end: number;
+    while ((end = pending.indexOf("\n")) !== -1) {
+      const line = pending.slice(0, end).trim();
+      pending = pending.slice(end + 1);
+      if (line) onEvent(JSON.parse(line) as T);
+    }
+  };
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      pending += decoder.decode(value, { stream: !done });
+      lines();
+      if (done) break;
+    }
+    if (pending.trim()) onEvent(JSON.parse(pending) as T);
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
 const qs = (o: Record<string, string>) => new URLSearchParams(o).toString();
 
 // ---------- small things ----------
 let toastTimer = 0;
+// ---------- ask: Letterbox's own yes/no dialog (Marochy), instead of the system's confirm() ----------
+let askDone: ((ok: boolean) => void) | null = null;
+function ask(o: { title: string; text?: string; ok: string; danger?: boolean }): Promise<boolean> {
+  closeAsk(false);
+  $("ask-title").textContent = o.title;
+  $("ask-text").textContent = o.text ?? "";
+  $("ask-text").hidden = !o.text;
+  const yes = $<HTMLButtonElement>("ask-yes");
+  yes.textContent = o.ok;
+  yes.className = `m-btn ${o.danger ? "danger" : "primary"}`;
+  $("ask").hidden = false;
+  (o.danger ? $("ask-no") : yes).focus();   // Enter on a destructive one cancels unless Delete is picked
+  return new Promise((done) => { askDone = done; });
+}
+function closeAsk(ok: boolean) {
+  if ($("ask").hidden) return;
+  $("ask").hidden = true;
+  const done = askDone;
+  askDone = null;
+  done?.(ok);
+}
+$("ask-yes").onclick = () => closeAsk(true);
+$("ask-no").onclick = () => closeAsk(false);
+$("ask").onclick = (e) => { if (e.target === $("ask")) closeAsk(false); };
+// While it is open it owns the keyboard: Escape says no, and no shortcut reaches the page behind it.
+document.addEventListener("keydown", (e) => {
+  if ($("ask").hidden) return;
+  e.stopImmediatePropagation();
+  if (e.key === "Escape") { e.preventDefault(); closeAsk(false); }
+}, true);
+
 function toast(text: string) {
   const t = $("toast");
   t.textContent = text;
@@ -234,6 +400,7 @@ async function loadAccounts() {
     if (f.folders) state.folders.set(f.account, f.folders);
     else state.folderErrors.set(f.account, f.error ?? "Couldn't open it");
   }
+  platform.setAccounts(state.accounts.map((a) => ({ id: a.id, email: a.email })));   // Android: its service names them
   renderSettings();
 }
 
@@ -263,7 +430,7 @@ async function addAccount() {
   }
 }
 async function removeAccount(a: Account) {
-  if (!confirm(`Remove ${a.email} from Letterbox? Its mail stays in Zoho; you can add it again any time.`)) return;
+  if (!(await ask({ title: `Remove ${a.email}?`, text: "Its mail stays in Zoho; you can add it again any time.", ok: "Remove", danger: true }))) return;
   try {
     await post("api/accounts/remove", { id: a.id });
     toast(`Removed ${a.email}`);
@@ -280,6 +447,7 @@ async function refreshAll() {
   openFolder(state.current);
   countUnread();
   countImportant();
+  void countSpam();
 }
 
 // ---------- settings: a page of its own (back or Esc leave it) ----------
@@ -307,12 +475,215 @@ function renderSettings() {
   $("s-add-note").textContent = state.canAdd
     ? "Zoho asks you to sign in and to let Letterbox read and send your mail. Any Zoho Mail account works, the free plan too, in any of Zoho's regions. Add as many as you like."
     : "Adding accounts isn't switched on for this server yet.";
+  renderNotifySettings();
+  renderPrefs();
 }
 function openSettings() {
+  closeMobileDrawer();
   renderSettings();
   $("settings").hidden = false;
+  watchStatus();
 }
-const closeSettings = () => { $("settings").hidden = true; };
+const closeSettings = () => { $("settings").hidden = true; clearInterval(statusTimer); };
+
+// ---------- settings: the rows ----------
+// A row is a title and a note on the left and its control on the right; a "stack" row puts the control below.
+function settingRow(title: string, note: string | null, control?: HTMLElement | null, cls = ""): HTMLElement {
+  const row = el("div", "set" + (cls ? ` ${cls}` : ""));
+  const txt = el("div");
+  txt.append(el("b", null, title));
+  if (note) txt.append(el("span", null, note));
+  row.append(txt);
+  if (control) row.append(control);
+  return row;
+}
+function switchControl(on: boolean, label: string, change: (on: boolean) => void): HTMLButtonElement {
+  const b = el("button", "m-switch" + (on ? " on" : ""));
+  b.type = "button";
+  b.setAttribute("role", "switch");
+  b.setAttribute("aria-checked", String(on));
+  b.setAttribute("aria-label", label);
+  b.onclick = () => {
+    const next = !b.classList.contains("on");
+    b.classList.toggle("on", next);
+    b.setAttribute("aria-checked", String(next));
+    change(next);
+  };
+  return b;
+}
+function selectControl<T extends string | number>(value: T, options: [T, string][], label: string, change: (v: T) => void): HTMLSelectElement {
+  const sel = el("select", "m-field");
+  sel.setAttribute("aria-label", label);
+  for (const [v, text] of options) {
+    const o = el("option", null, text);
+    o.value = String(v);
+    sel.append(o);
+  }
+  sel.value = String(value);
+  sel.onchange = () => change(options.find(([v]) => String(v) === sel.value)![0]);
+  return sel;
+}
+function timeRange(from: string, to: string, change: (from: string, to: string) => void): HTMLElement {
+  const make = (value: string, label: string) => {
+    const i = el("input", "m-field");
+    i.type = "time";
+    i.value = value;
+    i.setAttribute("aria-label", label);
+    return i;
+  };
+  const a = make(from, "Quiet hours start"), b = make(to, "Quiet hours end");
+  const both = () => { if (a.value && b.value) change(a.value, b.value); };
+  a.onchange = b.onchange = both;
+  const box = el("span", "times");
+  box.append(a, el("i", null, "to"), b);
+  return box;
+}
+const ago = (ms: number) => {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 10) return "just now";
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+};
+
+// ---------- settings: notifications ----------
+// On Android the app owns them: the server pushes when mail lands and the app shows it (this page only edits its settings); in the browser and the Windows
+// app notifyNewMail() below shows them, by the rules kept here.
+let statusTimer = 0;
+let statusBox: HTMLElement | null = null;
+function paintStatus() {
+  if (!statusBox) return;
+  const s = platform.getNotifyStatus();
+  const rows: HTMLElement[] = [];
+  if (s) {
+    const row = settingRow("Push", `${s.push ? "Connected" : "Not connected"} · ${s.lastCheck ? `last mail check ${ago(s.lastCheck)}` : "no mail check yet"}`);
+    if (s.lastError) row.firstElementChild!.append(el("span", "bad", s.lastError));
+    rows.push(row);
+    if (!s.notificationsAllowed) {
+      const b = el("button", "m-btn compact", "Allow notifications");
+      b.type = "button";
+      b.onclick = () => platform.requestNotifications();
+      rows.push(settingRow("Notifications are blocked", "Android won't show Letterbox's alerts until you allow them.", b, "warn"));
+    }
+  }
+  statusBox.replaceChildren(...rows);
+}
+function watchStatus() {
+  clearInterval(statusTimer);
+  if (!platform.onAndroid()) return;
+  paintStatus();
+  statusTimer = window.setInterval(() => ($("settings").hidden ? clearInterval(statusTimer) : paintStatus()), 5000);
+}
+const CONTENT_CHOICES: ["full" | "sender" | "hidden", string][] = [["full", "Sender and subject"], ["sender", "Sender only"], ["hidden", "Nothing"]];
+
+function renderNotifySettings() {
+  const box = $("s-notify");
+  statusBox = null;
+  if (platform.onAndroid()) {
+    const cfg = platform.getNotifySettings();
+    if (!cfg) { box.replaceChildren(settingRow("Notifications", "This version of the app can't change them here.")); return; }
+    const save = () => platform.setNotifySettings(cfg);
+    const again = () => { save(); renderNotifySettings(); };
+    const rows: HTMLElement[] = [
+      settingRow("New mail notifications", "An alert for each new message.", switchControl(cfg.notify, "New mail notifications", (v) => { cfg.notify = v; again(); })),
+    ];
+    if (cfg.notify) {
+      rows.push(
+        settingRow("Sound", null, switchControl(cfg.sound, "Sound", (v) => { cfg.sound = v; save(); })),
+        settingRow("Vibrate", null, switchControl(cfg.vibrate, "Vibrate", (v) => { cfg.vibrate = v; save(); })),
+        settingRow("Show in notification", null, selectControl(cfg.content, CONTENT_CHOICES, "Show in notification", (v) => { cfg.content = v; save(); })),
+        settingRow("Quiet hours", "No sound or vibration between these times.", switchControl(cfg.quietOn, "Quiet hours", (v) => { cfg.quietOn = v; again(); })),
+      );
+      if (cfg.quietOn) rows.push(settingRow("Between", null, timeRange(cfg.quietFrom, cfg.quietTo, (a, b) => { cfg.quietFrom = a; cfg.quietTo = b; save(); })));
+      for (const a of state.accounts) {
+        rows.push(settingRow(`Notify for ${a.email}`, null, switchControl(!cfg.muted.includes(a.id), `Notify for ${a.email}`, (v) => {
+          cfg.muted = v ? cfg.muted.filter((id) => id !== a.id) : [...cfg.muted, a.id];
+          save();
+        })));
+      }
+    }
+    const test = el("button", "m-btn compact", "Send test notification");
+    test.type = "button";
+    test.onclick = () => { platform.testNotification(); toast("Test notification sent"); };
+    const system = el("button", "m-btn compact", "System notification settings");
+    system.type = "button";
+    system.onclick = platform.openNotificationSettings;
+    const actions = el("div", "set actions");
+    actions.append(test, system);
+    statusBox = el("div", "status");
+    box.replaceChildren(statusBox, ...rows, actions);
+    paintStatus();
+    return;
+  }
+
+  const save = saveNotifyRules;
+  const blocked = typeof Notification !== "undefined" && !platform.inApp && Notification.permission === "denied";
+  const rows: HTMLElement[] = [
+    settingRow("Desktop notifications", blocked
+      ? "Blocked for this site in your browser's settings."
+      : "An alert when new mail arrives while Letterbox is open.",
+    switchControl(notifyRules.on, "Desktop notifications", (v) => {
+      notifyRules.on = v;
+      save();
+      if (v) platform.requestNotifications();
+      renderNotifySettings();
+    })),
+  ];
+  if (notifyRules.on) {
+    rows.push(settingRow("Quiet hours", "No alerts between these times.", switchControl(notifyRules.quietOn, "Quiet hours", (v) => { notifyRules.quietOn = v; save(); renderNotifySettings(); })));
+    if (notifyRules.quietOn) rows.push(settingRow("Between", null, timeRange(notifyRules.quietFrom, notifyRules.quietTo, (a, b) => { notifyRules.quietFrom = a; notifyRules.quietTo = b; save(); })));
+    for (const a of state.accounts) {
+      rows.push(settingRow(`Notify for ${a.email}`, null, switchControl(!notifyRules.muted.includes(a.id), `Notify for ${a.email}`, (v) => {
+        notifyRules.muted = v ? notifyRules.muted.filter((id) => id !== a.id) : [...notifyRules.muted, a.id];
+        save();
+      })));
+    }
+  }
+  box.replaceChildren(...rows);
+}
+
+// ---------- settings: mail and app ----------
+/** The preferences that are styles on the page: a class on <body> each. */
+function applyPrefs() {
+  document.body.classList.toggle("no-previews", !prefs.previews);
+  document.body.classList.toggle("compact-list", prefs.compact);
+}
+let refreshTimer = 0;
+function restartRefresh() {
+  clearInterval(refreshTimer);
+  refreshTimer = window.setInterval(autoRefresh, prefs.refreshSec * 1000);
+}
+function renderPrefs() {
+  const rows: HTMLElement[] = [
+    settingRow("Refresh every", "How often an open Letterbox looks for new mail.",
+      selectControl(prefs.refreshSec, REFRESH_CHOICES, "Refresh every", (v) => { prefs.refreshSec = v; savePrefs(); restartRefresh(); })),
+    settingRow("Message previews in the list", "The first words of each message, after its subject.",
+      switchControl(prefs.previews, "Message previews", (v) => { prefs.previews = v; savePrefs(); applyPrefs(); })),
+    settingRow("Compact list", "Tighter rows, so more mail fits on the screen.",
+      switchControl(prefs.compact, "Compact list", (v) => { prefs.compact = v; savePrefs(); applyPrefs(); })),
+    settingRow("Ask before deleting", "Confirm every delete. Deleting for good always asks.",
+      switchControl(prefs.confirmDelete, "Ask before deleting", (v) => { prefs.confirmDelete = v; savePrefs(); })),
+    settingRow("Load remote images", "Off hides pictures from the web in a letter until you show them for that message.",
+      switchControl(prefs.remoteImages, "Load remote images", (v) => { prefs.remoteImages = v; savePrefs(); })),
+  ];
+  for (const a of state.accounts) {
+    const sig = el("textarea", "m-field sig");
+    sig.value = prefs.signatures[a.id] ?? "";
+    sig.rows = 3;
+    sig.placeholder = "Added to the end of new messages, replies and forwards";
+    sig.setAttribute("aria-label", `Signature for ${a.email}`);
+    sig.setAttribute("dir", "auto");
+    sig.oninput = () => {
+      if (sig.value.trim()) prefs.signatures[a.id] = sig.value;
+      else delete prefs.signatures[a.id];
+      savePrefs();
+    };
+    rows.push(settingRow(state.accounts.length > 1 ? `Signature for ${a.email}` : "Signature", null, sig, "stack"));
+  }
+  $("s-prefs").replaceChildren(...rows);
+}
+applyPrefs();
 $("open-settings").onclick = openSettings;
 $("s-back").onclick = closeSettings;
 $("s-add").onclick = () => void addAccount();
@@ -337,43 +708,71 @@ function visibleFolders(): Folder[] {
 }
 const inboxFolder = () => visibleFolders().find((f) => f.type === "Inbox" && (f.path || "").toLowerCase() === "/inbox") ?? INBOX;
 
-// Unread and important, counted per mailbox from one page of up to 200 over all of them (past that, 200+).
+// Unread, important and spam, counted per mailbox from one page of up to 200 over all of them (past that, 200+).
+type Tally = "unread" | "important" | "spam";
 const counts = {
   unread: new Map<string, number>(), unreadCapped: false,
   important: new Map<string, number>(), importantCapped: false,
+  spam: new Map<string, number>(), spamCapped: false,
 };
-function badge(kind: "unread" | "important", account = state.account): string | null {
+let spamUnread = new Set<string>();
+let spamCountSeq = 0;
+let unreadCountSeq = 0;
+function badge(kind: Tally, account = state.account): string | null {
   const by = counts[kind];
   const n = account === ALL ? [...by.values()].reduce((a, b) => a + b, 0) : by.get(account) ?? 0;
   return n ? `${n}${counts[`${kind}Capped`] ? "+" : ""}` : null;
 }
-function tally(kind: "unread" | "important", page: Mail[]) {
+function tally(kind: Tally, page: Mail[], capped = page.length === 200) {
   const by = new Map<string, number>();
   for (const m of page) by.set(m.account, (by.get(m.account) ?? 0) + 1);
   counts[kind] = by;
-  counts[`${kind}Capped`] = page.length === 200;
+  counts[`${kind}Capped`] = capped;
 }
-function bump(kind: "unread" | "important", list: Mail[], delta: 1 | -1) {
+function bump(kind: Tally, list: Pick<Mail, "account" | "id">[], delta: 1 | -1) {
   for (const m of list) counts[kind].set(m.account, Math.max(0, (counts[kind].get(m.account) ?? 0) + delta));
+  if (kind === "spam") for (const m of list) delta === 1 ? spamUnread.add(keyOf(m)) : spamUnread.delete(keyOf(m));
   renderFolders();
 }
 
 function navRow(f: Folder, icon: string, sub = false, iconCls = "") {
   const row = el("div", "m-nav" + (sub ? " sub" : "") + (f.id.toLowerCase() === state.current.id.toLowerCase() ? " current" : ""));
   row.append(el("span", "ico" + (iconCls ? ` ${iconCls}` : ""), icon), el("span", "name", f.name));
-  row.onclick = () => openFolder(f);
+  row.onclick = () => { closeMobileDrawer(); openFolder(f); };
+  if (f !== IMPORTANT) row.oncontextmenu = (e) => openFolderMenu(e, f, row);
+  if (f === UNREAD) dropZone(row, "unread");
+  else if (f === IMPORTANT) dropZone(row, "important");
+  else if (f.type === "Trash" && !sub) dropZone(row, "delete");
   return row;
+}
+// All accounts: two envelopes, one behind the other, drawn rather than a font glyph so it always shows.
+function allAccountsAvatar(pic: HTMLElement) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 22 22");
+  svg.setAttribute("aria-hidden", "true");
+  const path = (d: string, attrs: Record<string, string>) => {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    for (const [k, v] of Object.entries(attrs)) p.setAttribute(k, v);
+    svg.append(p);
+  };
+  const line = { fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linejoin": "round", "stroke-linecap": "round" };
+  path("M7.5 6.5h8a1 1 0 0 1 1 1v5.5", { ...line, opacity: "0.55" });            // the one behind
+  path("M5.5 9h9a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z", line);
+  path("M4.8 9.6l5.2 4 5.2-4", line);
+  pic.replaceChildren(svg);
 }
 function accountRow(id: string, label: string) {
   const row = el("div", "m-nav acct" + (state.account === id ? " current" : ""));
   const pic = el("span", "pic");
-  if (id === ALL) pic.textContent = "\uf0c0";
+  if (id === ALL) allAccountsAvatar(pic);
   else void showPicture(pic, accountOf(id)!.email, colorOf(id));
   row.append(pic, el("span", "name", label));
   const n = badge("unread", id);
   if (n) row.append(el("span", "badge", n));
   row.title = id === ALL ? "Mail from every account" : label;
-  row.onclick = () => { closeAccountMenu(); pickAccount(id); };
+  row.onclick = () => { closeAccountMenu(); closeMobileDrawer(); pickAccount(id); };
   return row;
 }
 // The accounts sit behind one button: it shows the one picked (or All accounts) and opens the list.
@@ -396,7 +795,7 @@ function openAccountMenu(anchor: HTMLElement) {
   for (const a of state.accounts) if (a.id !== picked) menu.append(accountRow(a.id, a.email));
   const add = el("div", "m-nav acct add");
   add.append(el("span", "pic", "\uf067"), el("span", "name", "Add Zoho account"));
-  add.onclick = () => { closeAccountMenu(); void addAccount(); };
+  add.onclick = () => { closeAccountMenu(); closeMobileDrawer(); void addAccount(); };
   menu.append(el("div", "nav-sep"), add);
   const r = anchor.getBoundingClientRect();
   menu.style.left = `${r.left}px`;
@@ -427,7 +826,10 @@ function renderFolders() {
   }
   for (const f of visibleFolders()) {
     const sub = (f.path || "").split("/").filter(Boolean).length > 1;   // /Inbox/Receipts is a sub folder
-    nav.append(navRow(f, sub ? "\uf07b" : ICONS[f.type] ?? "\uf07b", sub));
+    const row = navRow(f, sub ? "\uf07b" : ICONS[f.type] ?? "\uf07b", sub);
+    const n = f.type === "Spam" && !sub ? badge("spam") : null;
+    if (n) row.append(el("span", "badge", n));
+    nav.append(row);
   }
 }
 /** Shows one mailbox (or all): the same folder when it has one, else its Inbox. */
@@ -436,7 +838,10 @@ function pickAccount(id: string) {
   const keep = MIXED.has(state.current) || visibleFolders().some((f) => f.id.toLowerCase() === state.current.id.toLowerCase());
   openFolder(keep ? state.current : inboxFolder());
 }
-function notifyNewMail(fresh: Mail[]) {
+function notifyNewMail(all: Mail[]) {
+  if ((globalThis as any).LetterboxAndroid) return;   // a native service owns them there
+  if (!notifyRules.on || (notifyRules.quietOn && inQuietHours(notifyRules.quietFrom, notifyRules.quietTo))) return;
+  const fresh = all.filter((m) => !notifyRules.muted.includes(m.account));
   if (!fresh.length) return;
   if (fresh.length === 1) {
     const m = fresh[0]!;
@@ -452,10 +857,12 @@ function notifyNewMail(fresh: Mail[]) {
   void platform.notify(`${fresh.length} new messages`, body);
 }
 
-async function countUnread() {
-  if (!state.accounts.length) return;
+async function countUnread(refreshList = true) {
+  if (!state.accounts.length || folderOperation) return;
+  const seq = ++unreadCountSeq;
   try {
     const page = (await api<Page>(`api/messages?${qs({ account: ALL, folder: "unread", limit: "200" })}`)).messages;
+    if (folderOperation || seq !== unreadCountSeq) return;
     tally("unread", page);
     renderFolders();
     if (seenUnread === null) {
@@ -466,7 +873,7 @@ async function countUnread() {
     for (const m of page) seenUnread.add(keyOf(m));
     if (fresh.length) {
       notifyNewMail(fresh);
-      if ($("reader").hidden && !state.selected.size && !state.loading && state.current !== SEARCH && state.messages.length <= PAGE && $("list").scrollTop <= 40) {
+      if (refreshList && $("reader").hidden && !state.selected.size && !state.loading && state.current !== SEARCH && state.messages.length <= PAGE && $("list").scrollTop <= 40) {
         load(true, true);
       }
     }
@@ -480,6 +887,20 @@ async function countImportant() {
   } catch { /* the badges stay as they were */ }
 }
 
+/** Unread mail in Spam (Zoho's folder list carries no counts, so it is counted from a page like Unread). */
+async function countSpam() {
+  const path = [...state.folders.values()].flat().find((f) => f.type === "Spam")?.path;
+  if (!state.accounts.length || !path || folderOperation) return;
+  const seq = ++spamCountSeq;
+  try {
+    const unread = (await api<Page>(`api/messages?${qs({ account: ALL, folder: `p:${path}`, limit: "200" })}`)).messages.filter((m) => m.unread);
+    if (folderOperation || seq !== spamCountSeq) return;
+    spamUnread = new Set(unread.map(keyOf));
+    tally("spam", unread, unread.length === 200);
+    renderFolders();
+  } catch { /* the badges stay as they were */ }
+}
+
 function openFolder(f: Folder) {
   // A mailbox that is gone (removed in Settings) takes its folders with it.
   if (state.account !== ALL && !accountOf(state.account)) state.account = ALL;
@@ -489,6 +910,7 @@ function openFolder(f: Folder) {
   $("q-clear").hidden = f !== SEARCH;
   const where = state.account !== ALL && state.accounts.length > 1 ? ` · ${accountOf(state.account)?.email ?? ""}` : "";
   $("title").textContent = (f === SEARCH ? "SEARCH" : f.name.toUpperCase()) + where;
+  $("mobile-title").textContent = $("title").textContent || "Letterbox";
   closeContextMenu();
   closeReader();
   renderFolders();
@@ -549,6 +971,7 @@ $<HTMLInputElement>("s-pic-file").onchange = (e) => {
 $("s-pic-del").onclick = () => void setPicture(null);
 
 // ---------- the list ----------
+const moreBox = $("more").parentElement!;
 function renderList() {
   closeContextMenu();
   const list = $("list");
@@ -561,18 +984,29 @@ function renderList() {
     list.append(el("div", "empty", state.loading ? "Loading..." : none));
   }
   let group: string | null = null;
-  state.messages.forEach((m, i) => {
+  state.messages.forEach((m) => {
     const g = dayGroup(m.time);
     if (g !== group) list.append(el("div", "m-section group", (group = g)));
-    list.append(row(m, i));
+    list.append(row(m));
   });
+  list.append(moreBox);   // "Loading more" ends the list while there is more to come
   renderBulk();
 }
+// The next page comes in before the bottom does: once the end is within a screen and a half.
+function nearBottom() {
+  const list = $("list");
+  return list.scrollHeight - list.scrollTop - list.clientHeight < Math.max(900, list.clientHeight * 1.5);
+}
+function loadMoreIfNear() {
+  if (!state.done && !state.loading && state.messages.length && nearBottom()) load(false);
+}
+$("list").addEventListener("scroll", loadMoreIfNear, { passive: true });
 
 const flipping = new Set<string>();
-function row(m: Mail, index: number) {
+function row(m: Mail) {
   const key = keyOf(m);
   const r = el("div", "mail" + (m.unread ? " unread" : "") + (state.selected.has(key) ? " selected" : ""));
+  r.dataset.key = key;
   r.title = `${m.fromAddress}
 ${new Date(m.time).toLocaleString()}${state.accounts.length > 1 ? `\nTo ${accountOf(m.account)?.email ?? ""}` : ""}`;
   // The checkbox sits in a cell as tall as the row: a click anywhere in it selects, never opens.
@@ -584,6 +1018,7 @@ ${new Date(m.time).toLocaleString()}${state.accounts.length > 1 ? `\nTo ${accoun
   box.append(cb, el("span"));
   box.onclick = (e) => e.stopPropagation();
   cb.onclick = (e) => {
+    const index = state.messages.indexOf(m);
     // Shift-click selects (or clears) everything between the last clicked row and this one.
     if (e.shiftKey && state.anchor >= 0) {
       const [a, b] = [Math.min(state.anchor, index), Math.max(state.anchor, index)];
@@ -638,8 +1073,67 @@ ${new Date(m.time).toLocaleString()}${state.accounts.length > 1 ? `\nTo ${accoun
   r.append(box, env, from, text, info);
   r.onclick = () => openMessage(m);
   r.oncontextmenu = (e) => openContextMenu(e, m, r);
+  r.draggable = true;
+  r.ondragstart = (e) => startDrag(e, m, r);
+  r.ondragend = endDrag;
   return r;
 }
+
+// ---------- drag and drop ----------
+// A mail (or the selection it belongs to) dragged onto Unread, Important or Trash in the sidebar, or onto the
+// bin that shows over the list while dragging.
+let dragged: Mail[] = [];
+const DRAG_TYPE = "application/x-letterbox-mail";
+function startDrag(e: DragEvent, m: Mail, rowEl: HTMLElement) {
+  closeContextMenu();
+  dragged = state.selected.has(keyOf(m)) && state.selected.size > 1
+    ? state.messages.filter((x) => state.selected.has(keyOf(x)))
+    : [m];
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData(DRAG_TYPE, String(dragged.length));
+    e.dataTransfer.setData("text/plain", dragged.map((x) => x.subject || "(no subject)").join("\n"));
+    if (dragged.length > 1) {
+      const ghost = el("div", "drag-ghost", `${dragged.length} messages`);
+      document.body.append(ghost);
+      e.dataTransfer.setDragImage(ghost, 16, 16);
+      setTimeout(() => ghost.remove(), 0);
+    }
+  }
+  rowEl.classList.add("dragging");
+  const bin = $("drop-trash"), list = $("list").getBoundingClientRect();
+  bin.style.left = `${list.left + list.width / 2}px`;
+  bin.querySelector(".lbl")!.textContent = dragged.some((x) => ["Trash", "Spam"].includes(typeOf(x))) ? "Delete forever" : "Move to Trash";
+  bin.hidden = false;
+  document.body.classList.add("dragging-mail");
+}
+function endDrag() {
+  dragged = [];
+  $("drop-trash").hidden = true;
+  document.body.classList.remove("dragging-mail");
+  for (const n of document.querySelectorAll(".dragging, .drop-over")) n.classList.remove("dragging", "drop-over");
+}
+/** Makes `target` take dropped mail and run `action` on it. */
+function dropZone(target: HTMLElement, action: Act) {
+  const ours = (e: DragEvent) => dragged.length > 0 && Boolean(e.dataTransfer?.types.includes(DRAG_TYPE));
+  target.addEventListener("dragover", (e) => {
+    if (!ours(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    target.classList.add("drop-over");
+  });
+  target.addEventListener("dragleave", (e) => {
+    if (!target.contains(e.relatedTarget as Node | null)) target.classList.remove("drop-over");
+  });
+  target.addEventListener("drop", (e) => {
+    if (!ours(e)) return;
+    e.preventDefault();
+    const list = dragged;
+    endDrag();
+    void act(action, list);
+  });
+}
+dropZone($("drop-trash"), "delete");
 
 // ---------- context menu ----------
 let ctxRow: HTMLElement | null = null;
@@ -697,6 +1191,10 @@ function openContextMenu(e: MouseEvent, m: Mail, rowEl: HTMLElement) {
     el("div", "sep"),
     ctxItem("\uf1f8", t === "Trash" || inSpam ? "Delete forever" : "Delete", () => void act("delete", targets), "danger"),
   );
+  placeMenu(menu, e);
+}
+/** Shows the menu at the pointer, kept inside the window. */
+function placeMenu(menu: HTMLElement, e: MouseEvent) {
   menu.style.left = "0px";
   menu.style.top = "0px";
   menu.hidden = false;
@@ -705,6 +1203,156 @@ function openContextMenu(e: MouseEvent, m: Mail, rowEl: HTMLElement) {
   const y = Math.max(8, Math.min(e.clientY, window.innerHeight - rect.height - 8));
   menu.style.left = `${x}px`;
   menu.style.top = `${y}px`;
+}
+
+// A folder's own menu: mark everything in it read, and empty Spam or Trash.
+function openFolderMenu(e: MouseEvent, f: Folder, rowEl: HTMLElement) {
+  e.preventDefault();
+  e.stopPropagation();
+  closeContextMenu();
+  ctxRow = rowEl;
+  rowEl.classList.add("ctx-open");
+  const menu = $("ctx");
+  menu.replaceChildren(el("div", "t", f.name));
+  menu.append(ctxItem("\uf2b6", "Mark all as read", () => void folderAction("readall", f)));
+  if (f.type === "Spam") menu.append(el("div", "sep"), ctxItem("\uf1f8", "Delete all spam", () => void folderAction("empty", f), "danger"));
+  if (f.type === "Trash") menu.append(el("div", "sep"), ctxItem("\uf1f8", "Empty trash", () => void folderAction("empty", f), "danger"));
+  placeMenu(menu, e);
+}
+type FolderItem = { account: string; id: string };
+type FolderCount = { marked: number } | { deleted: number };
+type FolderEvent = { type: "counting" } | { type: "start"; total: number }
+  | ({ type: "progress"; total: number; items: FolderItem[] } & FolderCount)
+  | ({ type: "done"; failed: string[] } & FolderCount)
+  | ({ type: "error"; error: string } & FolderCount);
+
+function setReadState(items: FolderItem[], unread: boolean) {
+  const keys = new Set(items.map(keyOf));
+  for (const m of state.messages) if (keys.has(keyOf(m))) m.unread = unread;
+  if (state.open && keys.has(keyOf(state.open))) state.open.unread = unread;
+  for (const item of items) seenUnread?.add(keyOf(item));
+  for (const row of $("list").querySelectorAll<HTMLElement>(".mail")) {
+    if (!keys.has(row.dataset.key ?? "")) continue;
+    row.classList.toggle("unread", unread);
+    const env = row.querySelector<HTMLButtonElement>(".env")!;
+    env.textContent = unread ? "\uf0e0" : "\uf2b6";
+    env.title = unread ? "Mark as read" : "Mark as unread";
+    env.setAttribute("aria-label", env.title);
+  }
+}
+
+function removeEmptyRows(items: { account: string; id: string }[]) {
+  const gone = new Set(items.map(keyOf));
+  state.messages = state.messages.filter((m) => !gone.has(keyOf(m)));
+  for (const key of gone) state.selected.delete(key);
+  state.anchor = -1;
+  if (state.open && gone.has(keyOf(state.open))) closeReader();
+  const animations: Promise<unknown>[] = [];
+  for (const row of $("list").querySelectorAll<HTMLElement>(".mail")) {
+    if (!gone.has(row.dataset.key ?? "")) continue;
+    row.classList.add("removing");
+    const animation = row.animate([
+      { height: `${row.getBoundingClientRect().height}px`, opacity: 1 },
+      { height: "0px", minHeight: "0px", opacity: 0, borderBottomWidth: "0px" },
+    ], { duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180, easing: "ease-out", fill: "forwards" });
+    animations.push(animation.finished.catch(() => {}).then(() => row.remove()));
+  }
+  renderBulk();
+  return animations;
+}
+
+function folderProgress(counting: string, verb: string) {
+  const progress = el("div", "m-toast folder-progress");
+  const label = el("div"), bar = el("progress");
+  label.setAttribute("role", "status");
+  bar.setAttribute("aria-label", verb);
+  progress.append(label, bar);
+  document.body.append(progress);
+  const paint = (completed?: number, total = 0) => {
+    label.textContent = completed === undefined ? `Counting ${counting}...` : `${verb}: ${completed} of ${total}`;
+    if (completed === undefined) bar.removeAttribute("value");
+    else { bar.max = Math.max(1, total, completed); bar.value = completed; }
+  };
+  paint();
+  return { paint, remove: () => progress.remove() };
+}
+
+async function streamFolder(action: "readall" | "empty", f: Folder, account: string) {
+  if (folderOperation) { toast("A folder action is already in progress"); return; }
+  const operation = { action, handled: new Set<string>() };
+  folderOperation = operation;
+  for (const operations of folderLoads) operations.push(operation);
+  spamCountSeq++;
+  unreadCountSeq++;
+  const reading = action === "readall", name = f.type === "Spam" ? "spam" : "trash";
+  const progress = folderProgress(reading ? "unread" : name, reading ? "Marking read" : `Deleting ${name}`);
+  const { paint } = progress;
+  let completed = 0, finished = false;
+  const animations: Promise<unknown>[] = [];
+  try {
+    await postStream<FolderEvent>("api/folder", { action, account, folder: f.id, stream: true }, (event) => {
+      if (event.type === "counting") paint();
+      else if (event.type === "start") paint(0, event.total);
+      else if (event.type === "progress") {
+        completed = "marked" in event ? event.marked : event.deleted;
+        paint(completed, event.total);
+        const items = event.items.filter((m) => !operation.handled.has(keyOf(m)));
+        const visible = state.messages.filter((m) => items.some((i) => keyOf(i) === keyOf(m)));
+        if (reading) {
+          // Every streamed id was unread, including mail outside the currently loaded page.
+          const spam = items.filter((m) => f.type === "Spam" || spamUnread.has(keyOf(m))
+            || visible.some((v) => keyOf(v) === keyOf(m) && typeOf(v) === "Spam"));
+          const spamKeys = new Set(spam.map(keyOf));
+          bump("spam", spam, -1);
+          bump("unread", items.filter((m) => !spamKeys.has(keyOf(m)) && f.type !== "Trash"
+            && !visible.some((v) => keyOf(v) === keyOf(m) && typeOf(v) === "Trash")), -1);
+          setReadState(items, false);
+        } else {
+          if (f.type === "Spam") {
+            bump("spam", items.filter((m) => spamUnread.has(keyOf(m)) || visible.some((v) => keyOf(v) === keyOf(m) && v.unread)), -1);
+          }
+          bump("important", visible.filter((m) => m.flagged), -1);
+          animations.push(...removeEmptyRows(items));
+        }
+        for (const m of items) operation.handled.add(keyOf(m));
+      } else if (event.type === "error") {
+        completed = "marked" in event ? event.marked : event.deleted;
+        throw new Error(event.error);
+      } else {
+        completed = "marked" in event ? event.marked : event.deleted;
+        if (event.failed.length) throw new Error(`${event.failed.length} folders could not be ${reading ? "marked read" : "emptied"}`);
+        finished = true;
+      }
+    });
+    if (!finished) throw new Error("The progress stream ended before the folder action finished. Check the folder before trying again.");
+    synced();
+    toast(reading ? (completed ? `${f.name}: ${completed} marked read` : `Nothing unread in ${f.name}`)
+      : f.type === "Spam" ? `${completed} spam mails deleted` : "Trash emptied");
+  } catch (err) {
+    sync(reading ? "Marking read stopped" : "Deletion stopped", "var(--orange)");
+    toast(`${reading ? `${f.name}: ${completed} marked read` : `${completed} ${name} mails deleted`}; stopped: ${(err as Error).message}`);
+  } finally {
+    await Promise.allSettled(animations);
+    progress.remove();
+    folderOperation = null;
+    if (!reading) renderList();
+  }
+}
+
+async function folderAction(action: "readall" | "empty", f: Folder) {
+  if (folderOperation) { toast("A folder action is already in progress"); return; }
+  const account = state.account;
+  const every = state.account === ALL && state.accounts.length > 1 ? " in every account" : "";
+  if (action === "empty" && !(await ask({
+    title: f.type === "Spam" ? "Delete all spam?" : "Empty trash?",
+    text: `Everything in ${f.name}${every} is deleted for good. This can't be undone.`,
+    ok: f.type === "Spam" ? "Delete all spam" : "Empty trash",
+    danger: true,
+  }))) return;
+  await streamFolder(action, f, account);
+  // Reconcile badges after the sweep without replacing the rows already updated in place.
+  void countUnread(false);
+  void countSpam();
 }
 document.addEventListener("click", (e) => {
   if (!$("ctx").hidden && !$("ctx").contains(e.target as Node)) closeContextMenu();
@@ -753,6 +1401,9 @@ async function load(reset: boolean, quiet = false) {
   if (!state.accounts.length) return;
   if (!reset && (state.loading || state.done)) return;
   const seq = ++state.seq;                       // a newer load (folder switch, refresh) makes this one stale
+  // Loads already in flight when a stream starts must also retain its confirmed updates.
+  const operations = folderOperation ? [folderOperation] : [];
+  folderLoads.add(operations);
   state.loading = true;
   if (reset && !quiet) { state.messages = []; state.done = false; $("more").hidden = true; renderList(); }
   sync("Syncing", "var(--faint)");
@@ -763,7 +1414,12 @@ async function load(reset: boolean, quiet = false) {
       ? `api/search?${qs({ ...params, q: state.query })}`
       : `api/messages?${qs({ ...params, folder: state.current.id })}`);
     if (seq !== state.seq) return;
-    state.messages = reset ? page.messages : state.messages.concat(page.messages);
+    let messages = page.messages;
+    for (const operation of operations) {
+      if (operation.action === "empty") messages = messages.filter((m) => !operation.handled.has(keyOf(m)));
+      else for (const m of messages) if (operation.handled.has(keyOf(m))) m.unread = false;
+    }
+    state.messages = reset ? messages : state.messages.concat(messages);
     state.next = page.next;
     state.done = !page.next;
     // Rows that left the folder can't stay selected.
@@ -779,10 +1435,12 @@ async function load(reset: boolean, quiet = false) {
     if (!state.messages.length) $("list").replaceChildren(el("div", "error", `Couldn't load mail: ${(e as Error).message}`));
     return;
   } finally {
+    folderLoads.delete(operations);
     if (seq === state.seq) state.loading = false;
   }
   renderList();
   $("more").hidden = state.done;
+  requestAnimationFrame(loadMoreIfNear);   // a page that doesn't fill the list asks for the next
 }
 // Refresh is also the way back when the first load never finished (see start() below).
 $("refresh").onclick = () => {
@@ -790,8 +1448,66 @@ $("refresh").onclick = () => {
   load(true);
   countUnread();
   countImportant();
+  void countSpam();
 };
-$("more").onclick = () => load(false);
+
+// Pull down at the very top of the list to refresh: the arrow follows the finger, turns as it comes, and
+// spins until the mail is in. Short of the line it slides back without refreshing. Passive like the drawer:
+// at the top a downward drag has nothing to scroll (overscroll-behavior: none), so nothing needs stopping.
+(() => {
+  const list = $("list");
+  // The circle only slides; the arrow inside it turns (one element doing both swung it round in a loop).
+  const pull = el("div", "pull");
+  const arrow = el("span", "pull-ico", "");
+  pull.append(arrow);
+  pull.setAttribute("aria-hidden", "true");
+  list.before(pull);
+  const LINE = 70, MAX = 110;
+  let y0 = 0, x0 = 0, dist = 0;
+  let mode: "" | "wait" | "pull" | "busy" = "";
+  const paint = (d: number) => {
+    pull.style.transform = `translateY(${d - 44}px)`;
+    arrow.style.transform = `rotate(${d * 3}deg)`;
+    pull.style.opacity = String(Math.min(1, d / LINE));
+    pull.classList.toggle("ready", d >= LINE);
+  };
+  list.addEventListener("touchstart", (e) => {
+    if (mode === "busy" || e.touches.length !== 1 || list.scrollTop > 0) return;
+    y0 = e.touches[0]!.clientY; x0 = e.touches[0]!.clientX; dist = 0;
+    mode = "wait";
+  }, { passive: true });
+  list.addEventListener("touchmove", (e) => {
+    if (mode !== "wait" && mode !== "pull") return;
+    const dy = e.touches[0]!.clientY - y0, dx = e.touches[0]!.clientX - x0;
+    if (mode === "wait") {
+      if (Math.abs(dy) < 8 && Math.abs(dx) < 8) return;
+      if (dy <= 0 || Math.abs(dx) > dy || list.scrollTop > 0) { mode = ""; return; }
+      mode = "pull";
+      pull.style.transition = "none";
+    }
+    dist = Math.min(MAX, Math.max(0, dy * 0.5));
+    paint(dist);
+  }, { passive: true });
+  const end = async () => {
+    if (mode !== "pull") { if (mode === "wait") mode = ""; return; }
+    pull.style.transition = "";
+    if (dist < LINE) { mode = ""; paint(0); return; }
+    mode = "busy";
+    pull.classList.add("spin");
+    pull.style.transform = `translateY(${LINE - 44}px)`;
+    arrow.style.transform = "";
+    try {
+      if (!state.accounts.length) { retryWait = RETRY_FIRST_MS; await start(); }
+      else await Promise.all([load(true, true), countUnread(), countImportant(), countSpam()]);
+    } finally {
+      pull.classList.remove("spin", "ready");
+      paint(0);
+      mode = "";
+    }
+  };
+  list.addEventListener("touchend", () => void end(), { passive: true });
+  list.addEventListener("touchcancel", () => void end(), { passive: true });
+})();
 
 // ---------- search: every mailbox at once ----------
 $("search").onsubmit = (e) => {
@@ -817,14 +1533,15 @@ $("q").onkeydown = (e) => {
 $("q").oninput = () => { if (!$<HTMLInputElement>("q").value && state.current === SEARCH) clearSearch(); };
 
 // Check for new mail in the background too; refresh the visible list when on page 1 with nothing selected.
-setInterval(() => {
-  if ($("app").hidden) return;
+function autoRefresh() {
+  if ($("app").hidden || folderOperation) return;
   if (!state.accounts.length) return void start();   // still offline from the first load
   countUnread();
   if (document.hidden || !$("reader").hidden || state.selected.size || state.loading || state.current === SEARCH) return;
   if (state.messages.length > PAGE || $("list").scrollTop > 40) return;
   load(true, true);
-}, AUTO_REFRESH_MS);
+}
+restartRefresh();   // every prefs.refreshSec; Settings restarts it when that changes
 
 // ---------- actions ----------
 type Act = "read" | "unread" | "spam" | "notspam" | "important" | "unimportant" | "delete";
@@ -838,7 +1555,9 @@ const DONE: Record<Act, string> = {
 async function act(action: Act, list: Mail[], quiet = false) {
   if (!list.length) return;
   const forever = action === "delete" && list.some((m) => ["Trash", "Spam"].includes(typeOf(m)));
-  if (forever && !confirm(`Delete ${list.length === 1 ? "this message" : `${list.length} messages`} for good? This can't be undone.`)) return;
+  const these = list.length === 1 ? "this message" : `${list.length} messages`;
+  if (forever && !(await ask({ title: `Delete ${these} for good?`, text: "This can't be undone.", ok: "Delete forever", danger: true }))) return;
+  if (!forever && action === "delete" && prefs.confirmDelete && !(await ask({ title: `Delete ${these}?`, text: "It goes to Trash.", ok: "Delete", danger: true }))) return;
   sync("Working", "var(--faint)");
   try {
     const r = await post<{ done: number; failed?: string[] }>("api/actions", { action, items: list.map((m) => ({ account: m.account, id: m.id, folder: m.folderId })) });
@@ -847,7 +1566,8 @@ async function act(action: Act, list: Mail[], quiet = false) {
     if (action === "read" || action === "unread") {
       const unread = action === "unread";
       bump("unread", ok.filter((m) => m.unread !== unread), unread ? 1 : -1);
-      for (const m of ok) { m.unread = unread; seenUnread?.add(keyOf(m)); }
+      bump("spam", ok.filter((m) => m.unread !== unread && typeOf(m) === "Spam"), unread ? 1 : -1);
+      setReadState(ok, unread);
     } else if (action === "important" || action === "unimportant") {
       const flagged = action === "important";
       bump("important", ok.filter((m) => m.flagged !== flagged), flagged ? 1 : -1);
@@ -864,6 +1584,8 @@ async function act(action: Act, list: Mail[], quiet = false) {
       // Spam, not spam and delete take the mail out of this folder.
       bump("unread", ok.filter((m) => m.unread), -1);
       bump("important", ok.filter((m) => m.flagged), -1);
+      if (action === "spam") bump("spam", ok.filter((m) => m.unread && typeOf(m) !== "Spam"), 1);
+      else bump("spam", ok.filter((m) => m.unread && typeOf(m) === "Spam"), -1);
       const gone = new Set(ok.map(keyOf));
       state.messages = state.messages.filter((m) => !gone.has(keyOf(m)));
     }
@@ -881,11 +1603,58 @@ async function act(action: Act, list: Mail[], quiet = false) {
 }
 
 // ---------- the reader ----------
-function letter(html: string) {
-  // The message runs in a sandbox with no scripts and its own origin; links open in a new tab.
+// The details under the subject (who, to, when, pictures) fold away. Until the person picks, a phone starts
+// folded (the letter needs the room) and a desktop open; after that their choice sticks.
+const DETAILS_KEY = "letterbox.readerDetails";
+function detailsOpen(): boolean {
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(DETAILS_KEY); } catch { /* private mode */ }
+  return saved ? saved === "open" : !phoneLayout.matches;
+}
+function paintDetails() {
+  const open = detailsOpen();
+  $("rhead").classList.toggle("open", open);
+  const btn = $("r-toggle");
+  btn.textContent = open ? "" : "";
+  btn.title = open ? "Hide details" : "Show details";
+  btn.setAttribute("aria-expanded", String(open));
+}
+function toggleDetails() {
+  try { localStorage.setItem(DETAILS_KEY, detailsOpen() ? "closed" : "open"); } catch { /* lasts until the page closes */ }
+  paintDetails();
+}
+$("r-toggle").onclick = toggleDetails;
+$("r-line").onclick = toggleDetails;
+phoneLayout.addEventListener("change", paintDetails);
+paintDetails();
+
+const REMOTE = /^\s*(https?:)?\/\//i;
+/** The letter without its web pictures (their src is dropped); `hidden` says whether it had any. */
+function withoutRemoteImages(html: string): { html: string; hidden: boolean } {
+  const t = document.createElement("template");   // inert: nothing in it loads
+  t.innerHTML = html;
+  let hidden = false;
+  for (const img of Array.from(t.content.querySelectorAll("img, input[type=image]"))) {
+    if (!REMOTE.test(img.getAttribute("src") ?? "")) continue;
+    img.removeAttribute("src");
+    img.removeAttribute("srcset");
+    hidden = true;
+  }
+  for (const s of Array.from(t.content.querySelectorAll("source[srcset], img[srcset]"))) { s.removeAttribute("srcset"); hidden = true; }
+  for (const e of Array.from(t.content.querySelectorAll("[background]"))) {
+    if (!REMOTE.test(e.getAttribute("background") ?? "")) continue;
+    e.removeAttribute("background");
+    hidden = true;
+  }
+  // Pictures set in CSS are held back by the frame's own policy; this only says there were some.
+  if (/url\(\s*["']?\s*(https?:)?\/\//i.test(html)) hidden = true;
+  return { html: t.innerHTML, hidden };
+}
+function letter(html: string, images = true) {
+  // The message runs in a sandbox with no scripts; links open in a new tab.
   return `<!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline' https:; font-src https: data:; media-src https: data:">
-<base target="_blank"><style>body{margin:18px;font:15px/1.5 system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${images ? "https: http: data:" : "data:"}; style-src 'unsafe-inline' https:; font-src https: data:; media-src https: data:">
+<base target="_blank"><style>html{touch-action:pan-x pan-y}body{margin:18px;font:15px/1.5 system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
 </head><body>${html}</body></html>`;
 }
 
@@ -920,37 +1689,102 @@ function wireFrameLinks(frame: HTMLIFrameElement) {
   window.setTimeout(attach, 60);
 }
 
+// The letter's zoom: fitted to the frame (fitFrame) times what a pinch asks for (pinchFrame). The app itself
+// never zooms (index.html, letterbox.css); only the letter does, and zoomed in it scrolls both ways.
+const letterZoom = new WeakMap<HTMLIFrameElement, { fit: number; user: number }>();
+const zoomOf = (frame: HTMLIFrameElement) => {
+  let z = letterZoom.get(frame);
+  if (!z) letterZoom.set(frame, (z = { fit: 1, user: 1 }));
+  return z;
+};
+function applyZoom(frame: HTMLIFrameElement) {
+  const root = frame.contentDocument?.documentElement;
+  if (!root) return;
+  const z = zoomOf(frame);
+  root.style.zoom = z.fit * z.user === 1 ? "" : String(z.fit * z.user);
+  // Pinched in, the letter keeps its fitted layout and grows past the frame instead of rewrapping.
+  root.style.width = z.user > 1 ? `${frame.clientWidth / z.fit}px` : "";
+}
+
 // A letter laid out wider than the frame (a fixed-width table, a big logo) is cut off at the right on a
 // phone: shrink the whole letter to the frame's width instead of leaving it to scroll sideways.
 function fitFrame(frame: HTMLIFrameElement) {
   const fit = () => {
-    const doc = frame.contentDocument;
-    const root = doc?.documentElement;
-    if (!root) return;
+    const root = frame.contentDocument?.documentElement;
+    const z = zoomOf(frame);
+    if (!root || z.user !== 1) return;   // not while someone is zoomed in
     root.style.zoom = "";
+    root.style.width = "";
     const room = frame.clientWidth;
     const wide = root.scrollWidth;
-    if (room > 0 && wide > room + 2) root.style.zoom = String(Math.max(0.35, (room / wide) * 0.995));
+    z.fit = room > 0 && wide > room + 2 ? Math.max(0.35, (room / wide) * 0.995) : 1;
+    applyZoom(frame);
   };
   frame.addEventListener("load", fit);
   for (const ms of [60, 400, 1200]) window.setTimeout(fit, ms);
 }
 
+// Two fingers zoom the letter (1x to 5x) around the point between them; back near 1x it snaps home.
+const pinchDocs = new WeakSet<Document>();
+function pinchFrame(frame: HTMLIFrameElement) {
+  let start = 0, from = 1;
+  const gap = (t: TouchList) => Math.hypot(t[0]!.clientX - t[1]!.clientX, t[0]!.clientY - t[1]!.clientY);
+  const attach = () => {
+    const doc = frame.contentDocument;
+    if (!doc || pinchDocs.has(doc) || !doc.body) return;
+    pinchDocs.add(doc);
+    doc.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 2) { start = gap(e.touches); from = zoomOf(frame).user; }
+    }, { passive: true });
+    doc.addEventListener("touchmove", (e) => {
+      if (e.touches.length !== 2 || !start) return;
+      const z = zoomOf(frame);
+      const next = Math.min(5, Math.max(1, (from * gap(e.touches)) / start));
+      if (Math.abs(next - z.user) < 0.01) return;
+      const se = doc.scrollingElement ?? doc.documentElement;
+      const mx = (e.touches[0]!.clientX + e.touches[1]!.clientX) / 2;
+      const my = (e.touches[0]!.clientY + e.touches[1]!.clientY) / 2;
+      const r = next / z.user;
+      const x = (se.scrollLeft + mx) * r - mx, y = (se.scrollTop + my) * r - my;
+      z.user = next;
+      applyZoom(frame);
+      se.scrollLeft = x;
+      se.scrollTop = y;
+    }, { passive: true });   // the letter's html is pan-only, so there is no browser pinch to stop
+    doc.addEventListener("touchend", (e) => {
+      if (e.touches.length >= 2) return;
+      start = 0;
+      const z = zoomOf(frame);
+      if (z.user !== 1 && z.user < 1.08) { z.user = 1; applyZoom(frame); }
+    }, { passive: true });
+  };
+  frame.addEventListener("load", attach);
+  requestAnimationFrame(attach);
+  window.setTimeout(attach, 60);
+}
+
 // Each letter gets a new frame, built before it goes into the page. Loading a second document into
 // the same sandboxed frame left it blank in Chrome and Brave: the mail arrived but never painted.
-function showLetter(html: string | null) {
+function showLetter(html: string | null, images = true) {
+  $("r-images").hidden = true;
+  if (html !== null && !images) {
+    const clean = withoutRemoteImages(html);
+    html = clean.html;
+    $("r-images").hidden = !clean.hidden;   // the bar offers them back (see below)
+  }
   const frame = document.createElement("iframe");
   frame.id = "r-body";
   frame.title = "Message";
-  frame.setAttribute("sandbox", platform.inApp
-    ? "allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-    : "allow-popups allow-popups-to-escape-sandbox");
+  // Same origin (still no scripts in it) so this page can fit and pinch-zoom the letter.
+  frame.setAttribute("sandbox", "allow-same-origin allow-popups allow-popups-to-escape-sandbox");
   frame.referrerPolicy = "no-referrer";
-  if (html !== null) frame.srcdoc = letter(html);
+  if (html !== null) frame.srcdoc = letter(html, images);
   $("r-body").replaceWith(frame);
-  if (platform.inApp && html !== null) {
-    wireFrameLinks(frame);
+  if (html !== null) {
+    if (platform.inApp) wireFrameLinks(frame);
+    zoomFrameImages(frame);
     fitFrame(frame);
+    pinchFrame(frame);
   }
 }
 
@@ -965,12 +1799,137 @@ function syncReaderStar() {
   $("r-important-label").textContent = on ? " Important" : " Set as Important";
 }
 
+// ---------- lightbox ----------
+// A picture in the letter, or an attached one, opens over the page fitted to the screen. Clicking a picture
+// bigger than that shows it at its real size (scroll to see it all). The arrows, the arrow keys or a swipe
+// step through the other pictures from the same place; Escape, the close button or the dark around it close it.
+type Shot = { src: string; name: string; save?: () => void; open?: string };
+let shots: Shot[] = [];
+let shotAt = 0;
+const lbImg = $("lb-img") as HTMLImageElement;
+function showShot(i: number) {
+  shotAt = (i + shots.length) % shots.length;
+  const s = shots[shotAt]!;
+  $("lightbox").classList.remove("actual", "big");
+  lbImg.src = s.src;
+  lbImg.alt = s.name;
+  $("lb-name").textContent = s.name;
+  $("lb-count").textContent = shots.length > 1 ? `${shotAt + 1} / ${shots.length}` : "";
+  $("lb-prev").hidden = $("lb-next").hidden = shots.length < 2;
+  $("lb-save").hidden = !s.save;
+  $("lb-open").hidden = !s.open;
+}
+function openLightbox(list: Shot[], at: number) {
+  if (!list.length) return;
+  shots = list;
+  showShot(Math.max(0, at));
+  $("lightbox").hidden = false;
+  $("lb-close").focus();   // also takes the keyboard back from the letter's frame
+}
+function closeLightbox() {
+  if ($("lightbox").hidden) return;
+  $("lightbox").hidden = true;
+  lbImg.removeAttribute("src");
+  shots = [];
+}
+// Only a picture the screen shrank can grow to its real size.
+lbImg.onload = () => {
+  const stage = $("lb-stage");
+  $("lightbox").classList.toggle("big", lbImg.naturalWidth > stage.clientWidth || lbImg.naturalHeight > stage.clientHeight);
+};
+lbImg.onclick = () => {
+  const box = $("lightbox");
+  if (box.classList.contains("big")) box.classList.toggle("actual");
+};
+$("lb-stage").onclick = (e) => { if (e.target === $("lb-stage")) closeLightbox(); };
+$("lb-close").onclick = closeLightbox;
+$("lb-prev").onclick = () => showShot(shotAt - 1);
+$("lb-next").onclick = () => showShot(shotAt + 1);
+$("lb-save").onclick = () => shots[shotAt]?.save?.();
+$("lb-open").onclick = () => { const url = shots[shotAt]?.open; if (url) void platform.openUrl(url); };
+{
+  let x0 = 0, y0 = 0;
+  $("lb-stage").addEventListener("touchstart", (e) => {
+    if (e.touches.length === 1) { x0 = e.touches[0]!.clientX; y0 = e.touches[0]!.clientY; }
+  }, { passive: true });
+  $("lb-stage").addEventListener("touchend", (e) => {
+    const t = e.changedTouches[0];
+    if (!t || shots.length < 2 || $("lightbox").classList.contains("actual")) return;
+    const dx = t.clientX - x0, dy = t.clientY - y0;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) showShot(shotAt + (dx < 0 ? 1 : -1));
+  }, { passive: true });
+}
+// While it is open it owns the keyboard, so Escape closes it and not the message behind it.
+document.addEventListener("keydown", (e) => {
+  if ($("lightbox").hidden) return;
+  e.stopImmediatePropagation();
+  const step = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+  if (e.key === "Escape") { e.preventDefault(); closeLightbox(); }
+  else if (step && shots.length > 1) { e.preventDefault(); showShot(shotAt + step); }
+}, true);
+
+/** Saves a picture from the letter (a data: URL) to Downloads in the app, or as a download in the browser. */
+async function savePicture(src: string, name: string) {
+  if (!platform.inApp) {
+    const a = document.createElement("a");
+    a.href = src;
+    a.download = name;
+    a.click();
+    return;
+  }
+  toast(`Saving ${name}…`);
+  try {
+    toast(`Saved ${await platform.saveAttachment(src, name)} to Downloads`);
+  } catch (err) {
+    toast(`Couldn't save ${name}: ${(err as Error).message}`);
+  }
+}
+
+// Pictures in the letter open in the lightbox, except one that is a link (the link wins) and the small ones
+// (spacers, tracking pixels, icons). Inline pictures arrive as data: URLs (server/zoho.ts) and can be saved;
+// a picture from the web can be opened in the browser instead.
+const MIN_SHOT = 48;
+const shotWorthy = (img: HTMLImageElement) => !img.closest("a[href]") && img.naturalWidth >= MIN_SHOT && img.naturalHeight >= MIN_SHOT;
+function letterShot(img: HTMLImageElement, i: number): Shot {
+  const src = img.currentSrc || img.src;
+  const data = /^data:image\/([a-z0-9.+-]+)/i.exec(src);
+  const file = data ? "" : decodeURIComponent(src.split(/[?#]/)[0]!.split("/").pop() || "");
+  const name = img.alt.trim() || file || `Picture ${i + 1}`;
+  if (!data) return { src, name, ...(/^https?:/i.test(src) ? { open: src } : {}) };
+  const ext = data[1]!.toLowerCase().replace("jpeg", "jpg").replace(/\+xml$/, "");
+  const fileName = new RegExp(`\\.${ext}$`, "i").test(name) ? name : `${name}.${ext}`;
+  return { src, name, save: () => void savePicture(src, fileName) };
+}
+const shotDocs = new WeakSet<Document>();
+function zoomFrameImages(frame: HTMLIFrameElement) {
+  const attach = () => {
+    const doc = frame.contentDocument;
+    if (!doc || shotDocs.has(doc) || !doc.body) return;
+    shotDocs.add(doc);
+    const mark = (img: HTMLImageElement) => { if (shotWorthy(img)) img.style.cursor = "zoom-in"; };
+    for (const img of Array.from(doc.images)) if (img.complete) mark(img);
+    doc.addEventListener("load", (e) => { if ((e.target as Element).tagName === "IMG") mark(e.target as HTMLImageElement); }, true);
+    doc.addEventListener("click", (e) => {
+      const img = (e.target as Element | null)?.closest?.("img") as HTMLImageElement | null;
+      if (!img || !shotWorthy(img)) return;
+      e.preventDefault();
+      const list = Array.from(doc.images).filter(shotWorthy);
+      openLightbox(list.map(letterShot), list.indexOf(img));
+    });
+  };
+  frame.addEventListener("load", attach);
+  requestAnimationFrame(attach);
+  window.setTimeout(attach, 60);
+}
+
 // Attached pictures (a form's signature.png, a photo) show under the chips. The server sends files as
 // octet-stream behind the session, so the picture is fetched here and shown as a data: URL (the page CSP
-// allows data:, not blob:). Clicking it saves the file, same as its chip.
+// allows data:, not blob:). Clicking one opens it in the lightbox, which can save it the way its chip does.
+// They stay in the order of the chips, however the downloads finish.
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 const IMAGE_TYPE: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" };
-async function preview(m: Mail, url: string, name: string, chip: HTMLAnchorElement) {
+const previewShots = new WeakMap<Element, Shot>();
+async function preview(m: Mail, url: string, name: string, chip: HTMLAnchorElement, order: number) {
   try {
     const r = await fetch(url, { headers: reqHeaders(), credentials: platform.inApp ? "omit" : "same-origin" });
     if (!r.ok) return;
@@ -986,11 +1945,18 @@ async function preview(m: Mail, url: string, name: string, chip: HTMLAnchorEleme
     const img = document.createElement("img");
     img.src = src;
     img.alt = name;
-    const box = el("a", null);
-    box.title = `${name} · click to save`;
+    const box = el("button", null);
+    box.type = "button";
+    box.title = name;
+    box.dataset.order = String(order);
     box.append(img);
-    box.onclick = (ev) => { ev.preventDefault(); chip.click(); };
-    $("r-previews").append(box);
+    previewShots.set(box, { src, name, save: () => chip.click() });
+    box.onclick = () => {
+      const boxes = Array.from($("r-previews").children);
+      openLightbox(boxes.map((b) => previewShots.get(b)!), boxes.indexOf(box));
+    };
+    const after = Array.from($("r-previews").children).find((b) => Number((b as HTMLElement).dataset.order) > order);
+    $("r-previews").insertBefore(box, after ?? null);
   } catch {
     // No preview; the chip still downloads it.
   }
@@ -999,10 +1965,13 @@ async function preview(m: Mail, url: string, name: string, chip: HTMLAnchorEleme
 const messageUrl = (m: Mail) => `api/message?${qs({ account: m.account, folder: m.folderId, id: m.id })}`;
 async function openMessage(m: Mail) {
   closeContextMenu();
+  closeLightbox();
   state.open = m;
   $("listview").hidden = true;
   $("reader").hidden = false;
   $("r-subject").textContent = m.subject || "(no subject)";
+  $("r-line").textContent = `${m.from || m.fromAddress} · ${when(m.time)}`;
+  paintDetails();
   $("r-from").textContent = m.from;
   $("r-addr").textContent = m.fromAddress && m.fromAddress !== m.from ? `<${m.fromAddress}>` : "";
   $("r-to").textContent = m.to ? `To ${m.to}` : "";
@@ -1021,8 +1990,8 @@ async function openMessage(m: Mail) {
     if (state.open !== m) return;
     m.body = body;
     if (body.cc) $("r-to").textContent = `To ${body.to}  ·  Cc ${body.cc}`;
-    showLetter(body.html || '<p style="color:#888">(This message has no text.)</p>');
-    $("r-files").replaceChildren(...body.attachments.map((a) => {
+    showLetter(body.html || '<p style="color:#888">(This message has no text.)</p>', prefs.remoteImages);
+    $("r-files").replaceChildren(...body.attachments.map((a, i) => {
       const link = el("a", "m-chip file", `\uf0c6 ${a.name} · ${size(a.size)}`);
       const url = platform.apiUrl(`api/attachment?${qs({ account: m.account, folder: m.folderId, id: m.id, att: a.id, name: a.name })}`);
       link.href = url;
@@ -1039,7 +2008,7 @@ async function openMessage(m: Mail) {
           }
         };
       }
-      if (IMAGE.test(a.name) && a.size <= 10 * 1024 * 1024) void preview(m, url, a.name, link);
+      if (IMAGE.test(a.name) && a.size <= 10 * 1024 * 1024) void preview(m, url, a.name, link, i);
       return link;
     }));
     // Opening a message marks it read.
@@ -1052,7 +2021,13 @@ async function openMessage(m: Mail) {
     if (state.open === m) showLetter(`<p style="color:#b14242">Couldn't open this message: ${String((e as Error).message).replace(/[<&]/g, "")}</p>`);
   }
 }
+// "Images hidden · Show": this one message again, with its pictures.
+$("r-images-show").onclick = () => {
+  const html = state.open?.body?.html;
+  if (html) showLetter(html);
+};
 function closeReader() {
+  closeLightbox();
   state.open = null;
   $("reader").hidden = true;
   $("listview").hidden = false;
@@ -1124,7 +2099,7 @@ $("r-forward").onclick = () => { if (state.open) void forwardMessage(state.open)
 // ---------- compose ----------
 // An attachment goes up to the mailbox it is sent from; picking another From sends it up again there.
 type Pending = { file: File; name: string; size: number; account: string; ref?: Upload; error?: string; uploading: Promise<void> };
-let draft: { replyTo?: string; forwarded?: boolean; files: Pending[] } = { files: [] };
+let draft: { replyTo?: string; forwarded?: boolean; files: Pending[]; sig?: string } = { files: [] };   // sig: the signature now at the end of the text
 const fromAccount = () => $<HTMLSelectElement>("c-from").value;
 
 function openCompose(p: { to?: string; subject?: string; text?: string; replyTo?: string; modeTitle?: string; account?: string } = {}) {
@@ -1142,7 +2117,8 @@ function openCompose(p: { to?: string; subject?: string; text?: string; replyTo?
   $("c-ccline").hidden = $("c-bccline").hidden = true;
   $<HTMLInputElement>("c-subject").value = p.subject ?? "";
   const t = $<HTMLTextAreaElement>("c-text");
-  t.value = p.text ?? "";
+  draft.sig = signatureOf(from.value);
+  t.value = (p.text ?? "") + (draft.sig ? signatureBlock(draft.sig) : "");
   $("c-error").hidden = true;
   renderFiles();
   $("composer").hidden = false;
@@ -1151,10 +2127,16 @@ function openCompose(p: { to?: string; subject?: string; text?: string; replyTo?
 function dirty() {
   return Boolean($<HTMLInputElement>("c-to").value.trim() || draft.files.length ||
     ($<HTMLInputElement>("c-subject").value.trim() && !draft.replyTo && !draft.forwarded) ||
-    ($<HTMLTextAreaElement>("c-text").value.trim() && !draft.replyTo && !draft.forwarded));
+    (typedText().trim() && !draft.replyTo && !draft.forwarded));
 }
-function closeCompose(force = false) {
-  if (!force && dirty() && !confirm("Discard this message?")) return;
+/** What is in the message box without the signature that was put there. */
+function typedText() {
+  const v = $<HTMLTextAreaElement>("c-text").value;
+  const block = draft.sig ? signatureBlock(draft.sig) : "";
+  return block && v.endsWith(block) ? v.slice(0, -block.length) : v;
+}
+async function closeCompose(force = false) {
+  if (!force && dirty() && !(await ask({ title: "Discard this message?", ok: "Discard", danger: true }))) return;
   $("composer").hidden = true;
 }
 $("compose").onclick = () => openCompose();
@@ -1162,6 +2144,16 @@ $("c-close").onclick = () => closeCompose();
 $("composer").onclick = (e) => { if (e.target === $("composer")) closeCompose(); };
 $("c-ccbtn").onclick = () => { $("c-ccline").hidden = $("c-bccline").hidden = false; $("c-cc").focus(); };
 $("c-from").onchange = () => {
+  // Another mailbox signs differently: swap the signature, unless it was edited or deleted.
+  const next = signatureOf(fromAccount());
+  if (next !== (draft.sig ?? "")) {
+    const t = $<HTMLTextAreaElement>("c-text");
+    const old = draft.sig ? signatureBlock(draft.sig) : "";
+    if (!old || t.value.endsWith(old)) {
+      t.value = (old ? t.value.slice(0, -old.length) : t.value) + (next ? signatureBlock(next) : "");
+      draft.sig = next;
+    }
+  }
   for (const f of draft.files) if (!f.error?.startsWith("over") && f.account !== fromAccount()) upload(f);
   renderFiles();
 };
@@ -1234,7 +2226,7 @@ form.onsubmit = async (e) => {
     const bad = draft.files.find((f) => f.error);
     if (bad) throw new Error(`${bad.name}: ${bad.error}. Remove it or attach it again.`);
     const subject = $<HTMLInputElement>("c-subject").value.trim();
-    if (!subject && !confirm("Send without a subject?")) return;
+    if (!subject && !(await ask({ title: "Send without a subject?", ok: "Send" }))) return;
     await post("api/send", {
       account: fromAccount(),
       to, cc: $<HTMLInputElement>("c-cc").value, bcc: $<HTMLInputElement>("c-bcc").value, subject,
@@ -1254,7 +2246,8 @@ form.onsubmit = async (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if (!$("acct-menu").hidden) closeAccountMenu();
+  if (document.querySelector(".m-sidebar")!.classList.contains("drawer-open")) closeMobileDrawer();
+  else if (!$("acct-menu").hidden) closeAccountMenu();
   else if (!$("ctx").hidden) closeContextMenu();
   else if (!$("composer").hidden) closeCompose();
   else if (!$("settings").hidden) closeSettings();
@@ -1330,6 +2323,7 @@ async function start() {
     openFolder(inboxFolder());
     countUnread();
     countImportant();
+    void countSpam();
   } finally {
     starting = false;
   }
@@ -1371,7 +2365,10 @@ window.addEventListener("letterbox-mail-ready", takeAndroidMail);
 // Android's back button (MainActivity): close what is open on top; false lets the app go to the
 // background, back to the app before it.
 (window as unknown as { letterboxBack?: () => boolean }).letterboxBack = () => {
-  if (!$("acct-menu").hidden) closeAccountMenu();
+  if (!$("ask").hidden) closeAsk(false);
+  else if (!$("lightbox").hidden) closeLightbox();
+  else if (document.querySelector(".m-sidebar")!.classList.contains("drawer-open")) closeMobileDrawer();
+  else if (!$("acct-menu").hidden) closeAccountMenu();
   else if (!$("ctx").hidden) closeContextMenu();
   else if (!$("composer").hidden) closeCompose();
   else if (!$("settings").hidden) closeSettings();

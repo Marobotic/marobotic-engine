@@ -14,9 +14,10 @@ server/server.ts   HTTP API, sign-in via maro-cache, and the built page
 server/accounts.ts encrypted per-user Zoho account store
 server/zoho.ts     Zoho provider (OAuth, token refresh, mail, attachments and send)
 ui/                the client (Marochy kit from packages/ui), bundled by build.mjs into dist/
-src-tauri/         the Windows desktop app (Rust + Tauri 2: tray, single-instance, saved session, Downloads)
+src-tauri/         the desktop app for Windows and Linux (Rust + Tauri 2: tray, single-instance, saved session, Downloads)
 icons.mjs          draws the pixel envelope icon set into src-tauri/icons/
 installer/         Windows setup, standalone uninstaller and build.ps1 (Inno Setup 6)
+install-linux.sh   builds and installs the Linux app for this user (~/.local/opt/Letterbox, menu entry, icon)
 deploy.sh          build, back up /opt/marobotic-letterbox, upload, pm2 restart
 ```
 
@@ -53,6 +54,13 @@ The Zoho app config is `/etc/marobotic/letterbox-zoho-app.json`; account data is
 Create the Zoho client at **api-console.zoho.com**: Add Client, choose **Server-based Applications**,
 set homepage to `https://marobotic.dev/letterbox/` and redirect URI to
 `https://marobotic.dev/letterbox/oauth/zoho`. Then open Settings and turn **Multi-DC** on.
+
+New-mail pushes (`server/push.ts`): the Android app registers its Firebase token at `/api/push/register`
+and sleeps. Every 30 seconds the server reads each registered person's unread mail; when it changes, it sends
+a high-priority FCM data message and the app wakes to fetch and show it. Tokens are kept in
+`LETTERBOX_DATA/push.json`. The Firebase project is `letterbox-75778`; its service-account key is
+`/etc/marobotic/letterbox-fcm.json` (`LETTERBOX_FCM`, never in this repo). Without the key, the server
+sends no pushes.
 
 Zoho notes: ids are longer than a double, so they stay strings (`parseLong`) and go back as raw JSON
 numbers. Not spam is mode `markNotSpam` (the docs also say `moveNotSpam`; `markNotSpam` is the one that

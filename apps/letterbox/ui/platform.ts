@@ -73,6 +73,11 @@ export async function saveAttachment(url: string, name: string): Promise<string>
 /** Open an http/https link in the user's default browser. */
 export async function openUrl(url: string): Promise<void> {
   if (!/^https?:\/\//i.test(url)) return;
+  // Android has no xdg-open for the Rust command to call: the activity opens it instead.
+  const bridge = android();
+  if (bridge?.openUrl) {
+    try { if (bridge.openUrl(url)) return; } catch { /* fall through */ }
+  }
   if (tauri) {
     try {
       await tauri<void>("open_url", { url });
@@ -88,9 +93,63 @@ type AndroidBridge = {
   requestNotifications: () => void;
   takeMail: () => string;
   saveSession: (token: string, server: string) => void;
+  openUrl?: (url: string) => boolean;
+  // The native notification service's settings (JSON strings, synchronous). Missing on an older app build.
+  getSettings?: () => string;
+  setSettings?: (json: string) => void;
+  status?: () => string;
+  openNotificationSettings?: () => void;
+  testNotification?: () => void;
+  setAccounts?: (json: string) => void;
 };
 const android = (): AndroidBridge | undefined =>
   (globalThis as { LetterboxAndroid?: AndroidBridge }).LetterboxAndroid;
+
+export const onAndroid = (): boolean => Boolean(android());
+
+/** What the Android app does with new mail; the page shows it in Settings and sends the whole object back. */
+export type AndroidSettings = {
+  notify: boolean; sound: boolean; vibrate: boolean;
+  content: "full" | "sender" | "hidden";
+  quietOn: boolean; quietFrom: string; quietTo: string;
+  muted: string[];                       // mailbox ids that don't notify
+};
+export type AndroidStatus = {
+  push: boolean;                         // the server has this phone's push token
+  notificationsAllowed: boolean;
+  lastCheck: number;                     // epoch ms, 0 = never
+  lastError: string;
+};
+const NO_SETTINGS: AndroidSettings = {
+  notify: true, sound: true, vibrate: true, content: "full",
+  quietOn: false, quietFrom: "22:00", quietTo: "07:00", muted: [],
+};
+function fromBridge<T>(read: ((b: AndroidBridge) => string | undefined) | undefined): Partial<T> | null {
+  const bridge = android();
+  if (!bridge || !read) return null;
+  try {
+    const raw = read(bridge);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+function toBridge(call: (b: AndroidBridge) => void) {
+  const bridge = android();
+  if (!bridge) return;
+  try { call(bridge); } catch { /* an older app build without it */ }
+}
+
+export function getNotifySettings(): AndroidSettings | null {
+  const got = fromBridge<AndroidSettings>((b) => b.getSettings?.());
+  return got ? { ...NO_SETTINGS, ...got, muted: Array.isArray(got.muted) ? got.muted : [] } : null;
+}
+export const setNotifySettings = (s: AndroidSettings) => toBridge((b) => b.setSettings?.(JSON.stringify(s)));
+export const getNotifyStatus = () => fromBridge<AndroidStatus>((b) => b.status?.()) as AndroidStatus | null;
+export const openNotificationSettings = () => toBridge((b) => b.openNotificationSettings?.());
+export const testNotification = () => toBridge((b) => b.testNotification?.());
+/** The mailboxes, so the service can name them and let each one be muted. */
+export const setAccounts = (accounts: { id: string; email: string }[]) => toBridge((b) => b.setAccounts?.(JSON.stringify(accounts)));
 
 /** Ask for notification permission once the user is signed in (Windows shows toasts without asking). */
 export function requestNotifications(): void {

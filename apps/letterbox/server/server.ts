@@ -14,8 +14,12 @@
 //   GET  /api/message?account=&folder=&id=               -> headers, html body, attachments
 //   GET  /api/attachment?account=&folder=&id=&att=&name= -> the file
 //   POST /api/actions {action, items: [{account, id, folder}]}
+//   POST /api/folder {action: readall|empty, account: <id>|all, folder: <id>|p:<path>|unread} -> { done, deleted, more, failed }
+//     With stream:true: NDJSON counting -> start{total} -> progress{marked|deleted,total,items:[{account,id}]}
+//     -> done{marked|deleted,failed} or error{marked|deleted,error}; marked counts confirmed readall batch ids.
 //   POST /api/upload?account=&name=  (raw file)          -> an attachment reference for /api/send
 //   POST /api/send {account, to, cc, bcc, subject, text, attachments, replyTo}
+//   POST /api/push/register {token, platform} | /api/push/unregister {token}   (the Android app's FCM token)
 //   GET  /health
 // Writes need the header x-letterbox: 1, which a page on another site can't send without CORS.
 // A list over several mailboxes takes the newest mail of each and hands back a cursor: where each mailbox
@@ -25,15 +29,17 @@
 //     (accounts.json's folder, /var/lib/marobotic-letterbox), LETTERBOX_KEY (/etc/marobotic/letterbox.key),
 //     LETTERBOX_USERS (comma separated; empty lets every marobotic account in), LETTERBOX_PORT (8970),
 //     LETTERBOX_HOST (127.0.0.1), LETTERBOX_COOKIE_PATH (/), MARO_ACCOUNT_URL (http://127.0.0.1:8900),
-//     LETTERBOX_ZOHO + LETTERBOX_CARRY_OVER: the old Self Client mailbox and the account it is carried over to.
+//     LETTERBOX_ZOHO + LETTERBOX_CARRY_OVER: the old Self Client mailbox and the account it is carried over to,
+//     LETTERBOX_FCM (the Firebase service-account JSON, /etc/marobotic/letterbox-fcm.json): new-mail pushes.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Zoho, ID, accountsServer, exchange, revoke, authorizeUrl, type Mailbox, type Action, type Upload, type Summary, type ZohoApp, type ZohoLogin } from "./zoho.ts";
+import { Zoho, ID, accountsServer, exchange, revoke, authorizeUrl, type Mailbox, type Action, type FolderAction, type Folder, type Upload, type Summary, type ZohoApp, type ZohoLogin } from "./zoho.ts";
 import { AccountStore, publicAccount, type Account } from "./accounts.ts";
+import { Fcm, PushStore, watchMail } from "./push.ts";
 
 const MAX_JSON = 1024 * 1024;
 const MAX_FILE = 20 * 1024 * 1024;
@@ -43,6 +49,8 @@ const TYPES: Record<string, string> = { html: "text/html; charset=utf-8", js: "t
 // scripts only ever come from here, and the mail itself runs in a script-less sandbox.
 const CSP = "default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline' https:; font-src 'self' https: data:; media-src https: data:; frame-ancestors 'none'; form-action 'self'";
 const ACTIONS = new Set(["read", "unread", "spam", "notspam", "important", "unimportant", "delete"]);
+const FOLDER_ACTIONS = new Set(["readall", "empty"]);
+const EMPTIABLE = new Set(["Spam", "Trash"]);   // only these can be emptied in one go
 const ADDRESS = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -125,6 +133,7 @@ const donePage = (title: string, text: string) => `<!doctype html><html lang="en
 export function createLetterboxServer(opts: {
   store: AccountStore; zoho: ZohoApp | null; zohoApi?: ZohoApi;
   accountUrl: string; users?: string[]; webDir: string; cookiePath?: string; secure?: boolean;
+  push?: PushStore; fcm?: Fcm | null;
 }) {
   const { store, zoho, accountUrl, webDir, cookiePath = "/", secure = true } = opts;
   const zohoApi: ZohoApi = opts.zohoApi ?? {
@@ -159,6 +168,20 @@ export function createLetterboxServer(opts: {
     return list;
   }
   const forget = (id: string) => { boxes.delete(id); folderCache.delete(id); };
+
+  // New mail wakes the phones (push.ts): every unread id across someone's mailboxes, or null if one failed.
+  const push = opts.push;
+  if (push && opts.fcm) watchMail({
+    store: push, sender: opts.fcm,
+    unread: async (email) => {
+      const ids: string[] = [];
+      for (const a of store.of(email)) {
+        try { for (const m of await box(a).messages({ unread: true, start: 1, limit: 100 })) ids.push(`${a.id}:${m.id}`); }
+        catch { return null; }
+      }
+      return ids;
+    },
+  });
 
   function cookieOf(req: IncomingMessage): string {
     for (const part of String(req.headers.cookie ?? "").split(";")) {
@@ -371,6 +394,15 @@ export function createLetterboxServer(opts: {
         return send(200, { ok: true });
       }
 
+      if ((path === "/api/push/register" || path === "/api/push/unregister") && req.method === "POST") {
+        const { token, platform } = await json<{ token?: unknown; platform?: unknown }>(req);
+        if (!PushStore.valid(token)) return send(400, { error: "bad token" });
+        if (!push) return send(503, { error: "Push isn't set up on this server" });
+        if (path === "/api/push/register") push.add(email, token, platform === "android" ? "android" : "other");
+        else push.remove(token, email);
+        return send(200, { ok: true });
+      }
+
       if (path === "/api/folders" && req.method === "GET") {
         return send(200, await Promise.all(mine().map((a) => folders(a).then(
           (list) => ({ account: a.id, folders: list }),
@@ -444,6 +476,101 @@ export function createLetterboxServer(opts: {
         return send(200, { ok: !failed.length, done, failed });
       }
 
+      if (path === "/api/folder" && req.method === "POST") {
+        const body = await json<{ action?: string; account?: string; folder?: string; stream?: boolean }>(req);
+        const action = String(body.action ?? "") as FolderAction, folder = String(body.folder ?? "");
+        if (!FOLDER_ACTIONS.has(action)) return send(400, { error: "bad action" });
+        const targets = body.account === "all" ? mine() : [pick(String(body.account ?? ""))];
+        // A folder by its path is that folder in every mailbox; Unread is every folder but Spam and Trash.
+        const byPath = folder.startsWith("p:") && folder.length <= 302 ? folder.slice(2).toLowerCase() : null;
+        const unread = folder === "unread" && action === "readall";
+        if (!unread && !byPath && (!ID.test(folder) || targets.length !== 1)) return send(400, { error: "folder is required" });
+        const resolveFolders = async () => {
+          const work: { a: Account; f: Folder }[] = [];
+          for (const a of targets) {
+            const list = (await folders(a)).filter((f) => unread ? !EMPTIABLE.has(f.type)
+              : byPath !== null ? (f.path || `/${f.name}`).toLowerCase() === byPath : f.id === folder);
+            for (const f of list) {
+              if (action === "empty" && !EMPTIABLE.has(f.type)) throw fail(400, "Only Spam and Trash can be emptied");
+              work.push({ a, f });
+            }
+          }
+          return work;
+        };
+        if (body.stream === true) {
+          res.writeHead(200, { ...cors, "content-type": "application/x-ndjson", "X-Accel-Buffering": "no", "cache-control": "no-store" });
+          res.flushHeaders();
+          let completed = 0;
+          const count = () => action === "readall" ? { marked: completed } : { deleted: completed };
+          const event = (value: unknown) => {
+            if (res.destroyed) throw new Error("Connection closed");
+            res.write(JSON.stringify(value) + "\n");
+          };
+          const until = Date.now() + 10 * 60_000;
+          try {
+            event({ type: "counting" });
+            const work = await resolveFolders();
+            let total = 0;
+            const unreadIds: string[][] = [];
+            for (const { a, f } of work) {
+              if (action === "empty") total += await box(a).countFolder(f.id, until);
+              else {
+                // Keep a snapshot: paging the unread view while marking would skip rows as it shrinks.
+                const ids: string[] = [];
+                for (;;) {
+                  if (res.destroyed) throw new Error("Connection closed");
+                  if (Date.now() > until) throw new Error("Counting stopped after the safety time limit. Try again.");
+                  const page = await box(a).messages({ folderId: f.id, unread: true, start: ids.length + 1, limit: 200 });
+                  ids.push(...page.map((m) => m.id));
+                  if (page.length < 200) break;
+                }
+                unreadIds.push(ids);
+                total += ids.length;
+              }
+            }
+            event({ type: "start", total });
+            const progress = (a: Account, ids: string[]) => {
+              completed += ids.length;
+              event({ type: "progress", ...count(), total, items: ids.map((id) => ({ account: a.id, id })) });
+            };
+            for (const [index, { a, f }] of work.entries()) {
+              if (action === "empty") {
+                const r = await box(a).folderAction(action, f.id, until, (ids) => progress(a, ids));
+                if (r.more) throw new Error("Deletion stopped after the safety time limit. Try again to delete the remaining mail.");
+              } else {
+                const ids = unreadIds[index]!;
+                for (let i = 0; i < ids.length; i += 25) {
+                  if (res.destroyed) throw new Error("Connection closed");
+                  if (Date.now() > until) throw new Error("Marking read stopped after the safety time limit. Try again.");
+                  const batch = ids.slice(i, i + 25);
+                  await box(a).update("read", batch);
+                  progress(a, batch);
+                }
+              }
+            }
+            // Catch anything that arrived after counting, using the legacy folder-level markAsRead.
+            if (action === "readall") for (const { a, f } of work) {
+              if (res.destroyed) throw new Error("Connection closed");
+              if (Date.now() > until) throw new Error("Marking read stopped after the safety time limit. Try again.");
+              await box(a).folderAction(action, f.id, until);
+            }
+            event({ type: "done", ...count(), failed: [] });
+          } catch (e) {
+            if (!res.destroyed) event({ type: "error", error: (e as Error).message, ...count() });
+          } finally { res.end(); }
+          return;
+        }
+        let done = 0, deleted = 0, more = false, why = "";
+        const failed: string[] = [];
+        const until = Date.now() + 40_000;   // under nginx's 60 s; the app asks again while `more`
+        for (const { a, f } of await resolveFolders()) {
+          await box(a).folderAction(action, f.id, until).then((r) => { done++; deleted += r.deleted; more ||= r.more; },
+            (e: Error & { deleted?: number }) => { failed.push(`${a.id}:${f.id}`); deleted += e.deleted ?? 0; why ||= e.message; });
+        }
+        if (failed.length && !done) return send(502, { error: why || "Zoho didn't do that", done, deleted, failed });
+        return send(200, { ok: !failed.length, done, deleted, more, failed });
+      }
+
       if (path === "/api/upload" && req.method === "POST") {
         const name = q("name").replace(/[\r\n\\/]/g, "_").slice(0, 200);
         if (!name) return send(400, { error: "name is required" });
@@ -497,10 +624,13 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "
   if (!zoho) console.warn("No LETTERBOX_ZOHO_APP: nobody can add a Zoho account yet");
   const old = env.LETTERBOX_ZOHO, owner = env.LETTERBOX_CARRY_OVER?.trim().toLowerCase();
   if (old && owner && existsSync(old)) carryOver(store, old, owner).catch((e) => console.error("carry over:", (e as Error).message));
+  const fcm = Fcm.fromFile(env.LETTERBOX_FCM || "/etc/marobotic/letterbox-fcm.json");
+  if (!fcm) console.warn("No LETTERBOX_FCM key: phones won't get new-mail pushes");
   const port = Number(env.LETTERBOX_PORT || 8970);
   const host = env.LETTERBOX_HOST || "127.0.0.1";
   createLetterboxServer({
-    store, zoho,
+    store, zoho, fcm,
+    push: new PushStore(join(env.LETTERBOX_DATA || "/var/lib/marobotic-letterbox", "push.json")),
     accountUrl: (env.MARO_ACCOUNT_URL || "http://127.0.0.1:8900").replace(/\/+$/, ""),
     users: (env.LETTERBOX_USERS || "").split(","),
     webDir: env.LETTERBOX_WEB || fileURLToPath(new URL("../dist/", import.meta.url)),

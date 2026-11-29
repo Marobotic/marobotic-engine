@@ -30,6 +30,8 @@ export type Message = {
 export type Upload = { storeName: string; attachmentPath: string; attachmentName: string };
 export type Outgoing = { to: string; cc?: string; bcc?: string; subject: string; html: string; attachments?: Upload[]; replyTo?: string };
 export type Action = "read" | "unread" | "spam" | "notspam" | "important" | "unimportant";
+/** Whole-folder actions: every message in it marked read, or the folder emptied. */
+export type FolderAction = "readall" | "empty";
 
 /** What the server needs from a mailbox; the tests stand in a fake one. */
 export interface Mailbox {
@@ -42,6 +44,9 @@ export interface Mailbox {
   attachment(folderId: string, id: string, attachmentId: string): Promise<Response>;
   update(action: Action, ids: string[]): Promise<void>;
   remove(folderId: string, id: string, forever: boolean): Promise<void>;
+  countFolder(folderId: string, until?: number): Promise<number>;
+  /** `until`: a deadline (ms) for emptying; `more` says mail was left for another call. */
+  folderAction(action: FolderAction, folderId: string, until?: number, onProgress?: (ids: string[]) => void | Promise<void>): Promise<{ deleted: number; more: boolean }>;
   upload(name: string, body: Buffer): Promise<Upload>;
   send(m: Outgoing): Promise<void>;
 }
@@ -206,7 +211,10 @@ export class Zoho implements Mailbox {
     const [details, content, info] = await Promise.all([
       this.api("GET", `${at}/details`),
       this.api("GET", `${at}/content?includeBlockContent=true`),
-      this.api("GET", `${at}/attachmentinfo?includeInline=true`).catch(() => ({ attachments: [], inline: [] })),
+      // One retry: a blip here would otherwise open the mail as if it had no attachments.
+      this.api("GET", `${at}/attachmentinfo?includeInline=true`)
+        .catch(() => this.api("GET", `${at}/attachmentinfo?includeInline=true`))
+        .catch(() => ({ attachments: [], inline: [] })),
     ]);
     let html: string = content?.content ?? "";
     // Inline images point at cid: parts the browser can't fetch; put them in the page itself.
@@ -255,6 +263,46 @@ export class Zoho implements Mailbox {
   async remove(folderId: string, id: string, forever: boolean) {
     if (!ID.test(folderId) || !ID.test(id)) throw Object.assign(new Error("bad message id"), { status: 400 });
     await this.api("DELETE", `${await this.base()}/folders/${folderId}/messages/${id}${forever ? "?expunge=true" : ""}`);
+  }
+
+  async countFolder(folderId: string, until = Date.now() + 10 * 60_000) {
+    if (!ID.test(folderId)) throw Object.assign(new Error("bad folder id"), { status: 400 });
+    let total = 0;
+    for (;;) {
+      if (Date.now() > until) throw new Error("Counting stopped after the safety time limit. Try again.");
+      const page = await this.messages({ folderId, start: total + 1, limit: 200 });
+      total += page.length;
+      if (page.length < 200) return total;
+    }
+  }
+
+  async folderAction(action: FolderAction, folderId: string, until = Date.now() + 40_000, onProgress?: (ids: string[]) => void | Promise<void>) {
+    if (!ID.test(folderId)) throw Object.assign(new Error("bad folder id"), { status: 400 });
+    if (action === "readall") {
+      await this.api("PUT", `${await this.base()}/folders/${folderId}`, JSON.stringify({ mode: "markAsRead" }));
+      return { deleted: 0, more: false };
+    }
+    // Zoho's own emptyFolder answers 500 "Not a Valid folder for deletion" for its Spam and Trash, so each
+    // mail is deleted for good instead, a page at a time, until the folder is empty or the deadline passes.
+    let deleted = 0;
+    for (;;) {
+      const page = await this.messages({ folderId, start: 1, limit: 200 });
+      if (!page.length) return { deleted, more: false };
+      let gone = 0, why: unknown = null;
+      for (let i = 0; i < page.length; i += 8) {
+        if (Date.now() > until) return { deleted, more: true };
+        const batch = page.slice(i, i + 8), ids: string[] = [];
+        const results = await Promise.allSettled(batch.map((m) => this.remove(folderId, m.id, true)));
+        for (const [index, r] of results.entries()) {
+          if (r.status === "fulfilled") ids.push(batch[index]!.id);
+          else why ??= r.reason;
+        }
+        gone += ids.length;
+        deleted += ids.length;
+        await onProgress?.(ids);
+      }
+      if (!gone) throw Object.assign(why instanceof Error ? why : new Error(String(why)), { deleted });
+    }
   }
 
   async upload(name: string, body: Buffer): Promise<Upload> {

@@ -1,0 +1,17 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "Letterbox",
+        "width": 1120,
+        "height": 760,
+        "minWidth": 420,
+        "minHeight": 560,
+        "backgroundColor": "#121212",
+        "dragDropEnabled": false
+      }
+    ]
+  }
+}
