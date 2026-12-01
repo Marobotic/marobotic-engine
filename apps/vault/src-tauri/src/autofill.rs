@@ -262,14 +262,14 @@ pub fn classify(fields: &[Field]) -> Option<Form> {
     Some(Form { user: Some(f.index), password: None, email_field: f.is_email_like() })
 }
 
-/// What the popup shows for one login (the same two lines as on the phone).
-pub fn row_for(login: &Login, _email_field: bool) -> (String, String) {
-    let sub = if login.username.trim().is_empty() || login.email.trim().is_empty() {
-        login.name.clone()
+/// What the popup shows for one login: the name first, then the sign-in username or email.
+pub fn row_for(login: &Login, email_field: bool) -> (String, String) {
+    let name = if login.name.trim().is_empty() {
+        login.who()
     } else {
-        format!("{} · {}", login.username.trim(), login.name)
+        login.name.trim().to_string()
     };
-    (login.who(), format!("{sub} · Vault").trim_start_matches(" · ").to_string())
+    (name, login.sign_in_name(email_field))
 }
 
 /// The name for a login typed into an app: the window title ("Discord"), else the program
@@ -417,5 +417,22 @@ mod tests {
         assert_eq!(save_name(&i, "discord.exe", "Discord"), "Discord");
         assert_eq!(save_name(&i, "xivlauncher.exe", ""), "Xivlauncher");
         assert_eq!(save_name(&i, "com.zhiliaoapp.musically", ""), "Tiktok");
+    }
+
+    #[test]
+    fn app_suggestion_rows_show_name_then_the_sign_in_username() {
+        let login = Login {
+            id: "work".into(),
+            name: "Work account".into(),
+            username: "maro-user".into(),
+            email: "maro@example.invalid".into(),
+            ..Default::default()
+        };
+
+        assert_eq!(row_for(&login, false), ("Work account".into(), "maro-user".into()));
+        assert_eq!(
+            row_for(&login, true),
+            ("Work account".into(), "maro@example.invalid".into())
+        );
     }
 }
