@@ -55,7 +55,7 @@ function toast(text: string) {
   t.textContent = text;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (t.hidden = true), 2200);
+  toastTimer = window.setTimeout(() => (t.hidden = true), 3000);
 }
 
 /** Yes or no. The iPhone's web view has no confirm() (it answers "no" without asking), so there it's
@@ -444,7 +444,7 @@ async function copy(text: string, said: string, clearAfter = 0): Promise<boolean
   return true;
 }
 
-const myEmail = () => file?.email || localStorage.getItem("vault.email") || "";
+const myEmail = () => file?.email || vault?.email || localStorage.getItem("vault.email") || "";
 let picShown: Promise<string | null> | null = null;   // the account picture, looked up once per change
 /** The account's picture in `node`, or its initial until (or unless) there is one; true when there is. */
 function showMe(node: HTMLElement): Promise<boolean> {
@@ -471,10 +471,10 @@ function homeScreen() {
       <button class="m-btn subtle compact" id="settings" title="Settings" aria-label="Settings"><svg class="ecosystem-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.43 12.98 c0.04 -0.32 0.07 -0.64 0.07 -0.98 c0 -0.34 -0.03 -0.66 -0.07 -0.98 l2.11 -1.65 c0.19 -0.15 0.24 -0.42 0.12 -0.64 l-2.0 -3.46 c-0.09 -0.16 -0.26 -0.25 -0.44 -0.25 c-0.06 0 -0.12 0.01 -0.17 0.03 l-2.49 1 c-0.52 -0.4 -1.08 -0.73 -1.69 -0.98 l-0.38 -2.65 C14.46 2.18 14.25 2 14.0 2 h-4.0 c-0.25 0 -0.46 0.18 -0.49 0.42 l-0.38 2.65 c-0.61 0.25 -1.17 0.59 -1.69 0.98 l-2.49 -1.0 c-0.06 -0.02 -0.12 -0.03 -0.18 -0.03 c-0.17 0 -0.34 0.09 -0.43 0.25 l-2.0 3.46 c-0.13 0.22 -0.07 0.49 0.12 0.64 l2.11 1.65 c-0.04 0.32 -0.07 0.65 -0.07 0.98 c0 0.33 0.03 0.66 0.07 0.98 l-2.11 1.65 c-0.19 0.15 -0.24 0.42 -0.12 0.64 l2 3.46 c0.09 0.16 0.26 0.25 0.44 0.25 c0.06 0 0.12 -0.01 0.17 -0.03 l2.49 -1.0 c0.52 0.4 1.08 0.73 1.69 0.98 l0.38 2.65 c0.03 0.24 0.24 0.42 0.49 0.42 h4.0 c0.25 0 0.46 -0.18 0.49 -0.42 l0.38 -2.65 c0.61 -0.25 1.17 -0.59 1.69 -0.98 l2.49 1 c0.06 0.02 0.12 0.03 0.18 0.03 c0.17 0 0.34 -0.09 0.43 -0.25 l2 -3.46 c0.12 -0.22 0.07 -0.49 -0.12 -0.64 l-2.11 -1.65 z M17.45 11.27 c0.04 0.31 0.05 0.52 0.05 0.73 c0 0.21 -0.02 0.43 -0.05 0.73 l-0.14 1.13 l0.89 0.7 l1.08 0.84 l-0.7 1.21 l-1.27 -0.51 l-1.04 -0.42 l-0.9 0.68 c-0.43 0.32 -0.84 0.56 -1.25 0.73 l-1.06 0.43 l-0.16 1.13 l-0.2 1.35 h-1.4 l-0.19 -1.35 l-0.16 -1.13 l-1.06 -0.43 c-0.43 -0.18 -0.83 -0.41 -1.23 -0.71 l-0.91 -0.7 l-1.06 0.43 l-1.27 0.51 l-0.7 -1.21 l1.08 -0.84 l0.89 -0.7 l-0.14 -1.13 c-0.03 -0.31 -0.05 -0.54 -0.05 -0.74 s0.02 -0.43 0.05 -0.73 l0.14 -1.13 l-0.89 -0.7 l-1.08 -0.84 l0.7 -1.21 l1.27 0.51 l1.04 0.42 l0.9 -0.68 c0.43 -0.32 0.84 -0.56 1.25 -0.73 l1.06 -0.43 l0.16 -1.13 l0.2 -1.35 h1.39 l0.19 1.35 l0.16 1.13 l1.06 0.43 c0.43 0.18 0.83 0.41 1.23 0.71 l0.91 0.7 l1.06 -0.43 l1.27 -0.51 l0.7 1.21 l-1.07 0.85 l-0.89 0.7 l0.14 1.13 z M12.0 8.0 c-2.21 0 -4.0 1.79 -4.0 4.0 s1.79 4.0 4.0 4.0 s4.0 -1.79 4.0 -4.0 s-1.79 -4.0 -4.0 -4.0 z M12.0 14.0 c-1.1 0 -2.0 -0.9 -2.0 -2.0 s0.9 -2.0 2 -2.0 s2 0.9 2 2 s-0.9 2 -2.0 2 z"/></svg><span class="lbl"> Settings</span></button>
     </div>
     <div class="bar">
-      <div class="m-seg filter grow" id="filter"></div>
-      <button class="m-btn primary compact" id="import" title="${filter === "totp" ? "Add or import 2FA codes" : "Add or import logins"}">&#xf019;<span class="lbl"> Import</span></button>
+      <div class="m-seg filter" id="filter"></div>
+      <label class="searchbox grow"><span class="s-ic">&#xf002;</span><input class="m-field" id="q" placeholder="Search" value="${esc(query)}"><span class="s-key">Ctrl&#8202;F</span></label>
+      <button class="m-btn compact" id="import" title="${filter === "totp" ? "Add or import 2FA codes" : "Add or import logins"}">&#xf019;<span class="lbl"> Import</span></button>
     </div>
-    <input class="m-field search" id="q" placeholder="Search" value="${esc(query)}">
     <div id="list"></div>`));
   $("#settings").onclick = () => settingsModal();
   $("#me").onclick = () => settingsModal();
@@ -629,19 +629,21 @@ function settingsModal() {
       </header>
       <div class="settings sp-body">
         <div class="content">
+          <div class="m-section">Account</div>
           <div class="acct">
             <span class="me xl" id="mePic"></span>
             <div class="acct-txt">
               <b>${esc(myEmail())}</b>
               <span>${session ? "Your marobotic account. Its picture shows in Vault, Tasks and every other app." : "Offline: changes stay on this device until Vault reaches marobotic.dev."}</span>
               <div class="acct-btns">
-                <button class="m-btn compact" id="picSet"${session ? "" : " disabled"}>Change picture</button>
+                <button class="m-btn compact" id="picSet">Change picture</button>
                 <button class="m-btn subtle compact" id="picDel" hidden>Remove</button>
                 <button class="m-btn compact" id="lockNow">Lock now</button>
               </div>
             </div>
             <input type="file" id="picFile" accept="image/*" hidden>
           </div>
+          <div class="m-section">Security</div>
           <div class="set">
             <div><b>Lock automatically</b><span>${platform.isAndroid ? "On Android, Vault stays unlocked until the app process ends or you lock it manually." : `Sign out of Vault after this long without use.${platform.isMobile ? "" : " Closing the window keeps Vault open in the tray; Quit from the tray icon locks it."}`}</span></div>
             <select class="m-field" id="lockAfter">${LOCK_CHOICES.map((m) => `<option value="${m}" ${m === lockAfterMin ? "selected" : ""}>${lockLabel(m)}</option>`).join("")}</select>
@@ -650,15 +652,22 @@ function settingsModal() {
             <div><b>Recovery kit</b><span>The only way back into your vault if your account password is reset. Making a new one stops the old one working.</span></div>
             <button class="m-btn compact" id="kit">New kit</button>
           </div>
-          <div class="set" ${platform.isMobile ? "hidden" : ""}>
-            <div><b>Browser extension</b><span>Vault for Chrome, Brave and Edge signs in with this same account and syncs on its own (this app doesn't need to be open). It fills logins and 2FA codes, saves new logins and passkeys, and signs in with passkeys; they show up here too.</span></div>
-            ${platform.isDesktopApp ? `<button class="m-btn compact" id="extensionSetup">Set up</button>` : ""}
-          </div>
           ${platform.stay.available ? `
           <div class="set">
             <div><b>Stay logged in</b><span>${STAY_NOTE} Signing out with Lock now turns it off.</span></div>
             <span class="m-switch ${stayOn ? "on" : ""}" id="staySet" role="switch" tabindex="0"></span>
           </div>` : ""}
+          ${platform.quickUnlock.state() !== "unavailable" ? `
+          <div class="set">
+            <div><b>Biometric login</b><span>Your password is sealed by the phone and only opens after your fingerprint, face or the phone's PIN.</span></div>
+            <span class="m-switch ${platform.quickUnlock.state() === "saved" ? "on" : ""}" id="quickSw" role="switch" tabindex="0"></span>
+          </div>` : ""}
+          ${platform.isMobile ? "" : `
+          <div class="m-section">Browser extension</div>
+          <div class="set">
+            <div><b>Fill in Chrome, Brave and Edge</b><span>Fills passwords and 2FA codes, saves new logins and passkeys, and syncs with your Vault account.</span></div>
+            <button class="m-btn compact" id="extensionSetup">Install for Chrome/Edge</button>
+          </div>
           ${platform.isDesktopApp ? `
           <div class="set">
             <div><b>Only Vault fills passwords</b><span>Brave, Chrome and Edge stop suggesting and filling the passwords they saved themselves, and their address and card autofill. Windows asks for administrator approval once. Nothing is deleted; the browser says it is "managed" while this is on. Restart the browser after changing it. Move its old passwords in first: export a .csv from the browser, then Import here.<br><span id="lockdownState"></span></span></div>
@@ -672,7 +681,9 @@ function settingsModal() {
             <div><b>Open 2FA setup links</b><span>When a site offers "Add to authenticator app" (an otpauth:// link), it opens in Vault.</span></div>
             <span class="m-switch ${linksOn ? "on" : ""}" id="links" role="switch" tabindex="0"></span>
           </div>` : ""}
+          `}
           ${platform.hasAutofill ? `
+          <div class="m-section">Autofill</div>
           <div class="set">
             <div><b>Autofill in apps and browsers</b><span id="afState"></span></div>
             <button class="m-btn compact" id="afSet">Choose Vault</button>
@@ -684,11 +695,6 @@ function settingsModal() {
           <div class="set" id="readyRow" ${platform.keptReady() ? "hidden" : ""}>
             <div><b>Keep Vault ready</b><span>Android pauses Vault in the background, so suggestions come late or not at all. Allow it to run without battery restrictions.</span></div>
             <button class="m-btn compact" id="ready">Allow</button>
-          </div>` : ""}
-          ${platform.quickUnlock.state() !== "unavailable" ? `
-          <div class="set">
-            <div><b>Biometric login</b><span>Your password is sealed by the phone and only opens after your fingerprint, face or the phone's PIN.</span></div>
-            <span class="m-switch ${platform.quickUnlock.state() === "saved" ? "on" : ""}" id="quickSw" role="switch" tabindex="0"></span>
           </div>` : ""}
         </div>
         <div class="app-version" id="appVersion" hidden></div>
@@ -756,7 +762,7 @@ function settingsModal() {
       toast(fillAppsOn ? "Vault fills sign-in boxes in Windows apps" : "Vault no longer fills Windows apps");
     };
   }
-  $("#extensionSetup", back)?.addEventListener("click", () => { close(); void extensionSetup(); });
+  $("#extensionSetup", back)?.addEventListener("click", () => { if (platform.isDesktopApp) { close(); void extensionSetup(); } else toast("Install Vault for Chrome or Edge from the Windows app"); });
   const af = $("#afState", back);
   if (af) {
     const showAf = () => {
@@ -924,33 +930,39 @@ function rowMenu(i: LoginRow | TotpRow, x: number, y: number) {
 const whoLines = (big: string, small: string, pinned: boolean) =>
   `<div class="txt"><b>${pinned ? '<span class="pin">&#xf08d;</span> ' : ""}${esc(big || small)}</b>${big && small ? `<span>${esc(small)}</span>` : ""}</div>`;
 
+/** A login's display name: the site's own name, cleaned. A page title saved as the name
+ *  ("Discord - Talk, Play, Hang Out") becomes "Discord"; a nameless login takes its domain's label. */
+function displayName(name: string, urls: string[]): string {
+  const short = name.split(/\s+[-–—|:·]\s+/)[0]?.trim();
+  if (short) return short;
+  const url = urls.find(Boolean);
+  if (url) {
+    const label = siteKey(url).split(".")[0] ?? "";
+    return label.split(/[-_]/).filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ") || name;
+  }
+  return name;
+}
+
 function loginRow(i: LoginRow): HTMLElement {
   const d = i.data;
-  const host = d.urls[0] ? hostOf(d.urls[0]) : "";
   const linked = codeFor(d);
-  const site = host && host !== d.name.toLowerCase() ? `${d.name} · ${host}` : d.name;
-  // The email big when there is one (most sites sign in with it), the username under it.
-  const small = d.email && d.username ? `${d.username} · ${site}` : site;
-  const apps = loginApps(d);
+  const title = displayName(d.name, d.urls);
+  const account = d.email || d.username;
   const row = h(`
-    <div class="item login" data-login="${i.id}">
+    <div class="item login${d.favorite ? " favorite" : ""}" data-login="${i.id}">
       <span class="tileslot"></span>
-      ${whoLines(d.email || d.username, apps.length ? `${small} · ${apps.length} app${apps.length === 1 ? "" : "s"}` : small, !!d.favorite)}
+      ${whoLines(title, account, !!d.favorite)}
       <div class="tools">
-        <button class="m-btn subtle compact" data-edit title="Edit">&#xf044;</button>
-        <button class="m-btn subtle compact" data-menu title="More">&#xf142;</button>
-      </div>
-      <div class="actions">
-        ${d.email ? `<button class="m-btn subtle compact" data-cemail>&#xf0e0; Email</button>` : ""}
-        ${d.username ? `<button class="m-btn subtle compact" data-cuser>&#xf007; User</button>` : ""}
-        ${d.password ? `<button class="m-btn subtle compact" data-cpass>&#xf084; Password</button>` : ""}
+        ${account ? `<button class="m-btn subtle compact" data-cuser title="Copy ${d.username ? "username" : "email"}">&#xf007;</button>` : ""}
+        ${d.password ? `<button class="m-btn subtle compact" data-cpass title="Copy password">&#xf084;</button>` : ""}
         ${linked ? `<button class="mini" title="Copy the 2FA code" data-ccode><span class="mono" data-code>······</span><span class="m-level mini-bar"><i data-bar></i></span></button>` : ""}
+        <button class="m-btn subtle compact hover" data-edit title="Edit">&#xf044;</button>
+        <button class="m-btn subtle compact hover" data-menu title="More">&#xf142;</button>
       </div>
     </div>`).firstElementChild as HTMLElement;
   row.querySelector(".tileslot")!.replaceWith(entryIcon(d.name, siteOf({ urls: d.urls, name: d.name })));
   const who = d.email || d.username || d.name;
-  row.querySelector<HTMLElement>("[data-cemail]")?.addEventListener("click", () => void copy(d.email!, `Email copied · ${d.name}`));
-  row.querySelector<HTMLElement>("[data-cuser]")?.addEventListener("click", () => void copy(d.username, `Username copied · ${d.name}`));
+  row.querySelector<HTMLElement>("[data-cuser]")?.addEventListener("click", () => { if (d.username) void copy(d.username, `Username copied · ${title}`); else if (d.email) void copy(d.email, `Email copied · ${title}`); });
   row.querySelector<HTMLElement>("[data-cpass]")?.addEventListener("click", () => { void copy(d.password, `Password copied · ${who} (clears in 30s)`, 30_000); void used([i.id]); });
   row.querySelector<HTMLElement>("[data-ccode]")?.addEventListener("click", () => { if (linked) void copyCode(i.id, linked, who); });
   row.querySelector<HTMLElement>("[data-edit]")!.onclick = () => loginEditor(i);
@@ -970,9 +982,9 @@ function siteForCode(i: TotpRow): string {
 function codeRow(i: TotpRow, isFf: boolean): HTMLElement {
   const auto = isFf && autoXlId === i.id;
   const row = h(`
-    <div class="code-row ${isFf ? "ff" : ""}" data-id="${i.id}">
+    <div class="code-row${isFf ? " ff" : ""}${i.data.favorite ? " favorite" : ""}" data-id="${i.id}">
       <span class="tileslot"></span>
-      ${whoLines(i.data.otp.account, nameOf(i), !!i.data.favorite)}
+      ${whoLines(nameOf(i), i.data.otp.account === nameOf(i) ? "" : i.data.otp.account, !!i.data.favorite)}
       <div class="code" data-code>······</div>
       <button class="m-btn subtle compact menu" data-menu title="More">&#xf142;</button>
       <div class="m-level"><i data-bar></i></div>
@@ -1119,7 +1131,7 @@ function codeEditor(t: TotpRow) {
         issuer: val("issuer"), account: val("account"), secret: val("secret"),
         digits: Number(val("digits")), period: Number(val("period")), algorithm: val("algorithm") as Algorithm,
       });
-    } catch (e) { $("#result", back).textContent = (e as Error).message; return; }
+    } catch (e) { const r = $("#result", back); r.textContent = (e as Error).message; r.classList.add("err"); return; }
     await save();
     toast(`Saved · ${val("name") || val("issuer") || "2FA code"}`);
     close();
@@ -1136,17 +1148,20 @@ function loginEditor(existing: LoginRow | null, prefill?: Partial<LoginItem>) {
       <form class="m-modal modal">
         <header>${existing ? "Edit login" : "New login"} <button class="m-btn subtle compact" type="button" data-close></button></header>
         <div class="content">
-          <label class="lab">Name</label><input class="m-field" id="name" value="${esc(d.name)}" placeholder="e.g. GitHub" required>
-          <label class="lab">Website</label><input class="m-field" id="url" value="${esc(d.urls.filter((u) => !u.toLowerCase().startsWith("androidapp://")).join(", "))}" placeholder="github.com">
-          <label class="lab">Apps</label><input class="m-field" id="apps" value="${esc(loginApps(d).join(", "))}" placeholder="discord.exe, com.discord" autocapitalize="off" autocorrect="off" spellcheck="false">
-          <div class="faint hint" id="appsHint">The Windows program and the Android app this login fills too. Vault already fills the ones above that sign in to this website.</div>
+          <div class="m-section">Sign-in</div>
           <label class="lab">Email</label><input class="m-field" id="email" type="email" value="${esc(d.email ?? "")}" autocomplete="off" autocapitalize="off">
           <label class="lab">Username</label><input class="m-field" id="user" value="${esc(d.username)}" autocomplete="off" autocapitalize="off" placeholder="only if the site has one besides the email">
           <label class="lab">Password</label>
           <div class="pw"><input class="m-field grow" id="pass" type="password" value="${esc(d.password)}" autocomplete="off"><button class="m-btn subtle compact" type="button" id="show"></button><button class="m-btn subtle compact" type="button" id="gen"> Generate</button></div>
-          <label class="lab">One-time code (2FA)</label>
+          <div class="m-section">Site</div>
+          <label class="lab">Name</label><input class="m-field" id="name" value="${esc(d.name)}" placeholder="e.g. GitHub" required>
+          <label class="lab">Website</label><input class="m-field" id="url" value="${esc(d.urls.filter((u) => !u.toLowerCase().startsWith("androidapp://")).join(", "))}" placeholder="example.com">
+          <label class="lab">Apps</label><input class="m-field" id="apps" value="${esc(loginApps(d).join(", "))}" placeholder="discord.exe, com.discord" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <div class="faint hint" id="appsHint">The Windows program and the Android app this login fills too. Vault already fills the ones above that sign in to this website.</div>
+          <div class="m-section">2FA</div>
           <div id="otpBox" class="otpbox"></div>
-          <label class="lab">Notes</label><textarea id="notes">${esc(d.notes ?? "")}</textarea>
+          <div class="m-section">Notes</div>
+          <textarea id="notes">${esc(d.notes ?? "")}</textarea>
           <div class="result" id="result"></div>
         </div>
         <footer>
@@ -1188,8 +1203,8 @@ function loginEditor(existing: LoginRow | null, prefill?: Partial<LoginItem>) {
       $("#otpRm", otpBox).onclick = () => { otp = undefined; moveIn = ""; showOtp(); };
       return;
     }
-    otpBox.replaceChildren(h(`<div class="otpadd"><input class="m-field key" id="otpKey" placeholder="Setup key (GHBE AHFH ...) or otpauth:// link" autocomplete="off" autocapitalize="characters" spellcheck="false"><div class="keystate" id="otpState"></div>
-      ${codes.length ? `<select class="m-field" id="otpPick"><option value="">or use a saved 2FA code...</option>${codes.map((c) => `<option value="${c.id}">${esc(`${nameOf(c)} · ${c.data.otp.account}`)}</option>`).join("")}</select>` : ""}</div>`));
+    otpBox.replaceChildren(h(`<div class="otpadd"><input class="m-field key" id="otpKey" placeholder="Setup key or otpauth:// link" autocomplete="off" autocapitalize="characters" spellcheck="false"><div class="keystate" id="otpState"></div>
+      ${codes.length ? `<div class="otpuse"><button class="m-btn subtle compact" type="button" id="otpPick">Use a saved code…</button><select class="m-field" id="otpSel" hidden>${codes.map((c) => `<option value="${c.id}">${esc(`${nameOf(c)} · ${c.data.otp.account}`)}</option>`).join("")}</select></div>` : ""}</div>`));
     const key = $<HTMLInputElement>("#otpKey", otpBox);
     key.oninput = (ev) => {
       const v = key.value.trim();
@@ -1197,10 +1212,18 @@ function loginEditor(existing: LoginRow | null, prefill?: Partial<LoginItem>) {
       $("#otpState", otpBox).textContent = k.message;
       $("#otpState", otpBox).className = `keystate ${k.ok ? "ok" : k.message ? "bad" : ""}`;
     };
-    $<HTMLSelectElement>("#otpPick", otpBox)?.addEventListener("change", (e) => {
-      const c = codes.find((x) => x.id === (e.target as HTMLSelectElement).value);
-      if (c) { otp = c.data.otp; moveIn = c.id; showOtp(); }
-    });
+    const pick = $<HTMLButtonElement>("#otpPick", otpBox);
+    const sel = $<HTMLSelectElement>("#otpSel", otpBox);
+    if (pick && sel) {
+      pick.onclick = () => {
+        if (typeof sel.showPicker === "function") { try { sel.showPicker(); } catch { sel.hidden = false; sel.focus(); } }
+        else { sel.hidden = false; sel.focus(); }
+      };
+      sel.addEventListener("change", () => {
+        const c = codes.find((x) => x.id === sel.value);
+        if (c) { otp = c.data.otp; moveIn = c.id; showOtp(); }
+      });
+    }
   };
   showOtp();
   const close = () => { back.remove(); renderList(); };
@@ -1209,7 +1232,7 @@ function loginEditor(existing: LoginRow | null, prefill?: Partial<LoginItem>) {
   const pass = $<HTMLInputElement>("#pass", back);
   $("#show", back).onclick = () => (pass.type = pass.type === "password" ? "text" : "password");
   $("#gen", back).onclick = () => { pass.value = generatePassword({ length: 20 }); pass.type = "text"; };
-  $("#name", back).focus();
+  $<HTMLInputElement>("#email", back).focus();
   $("#del", back)?.addEventListener("click", async () => {
     if (!existing || !(await ask(`Delete ${existing.data.name}? This can't be undone.`))) return;
     vault!.remove(existing.id);
@@ -1219,7 +1242,7 @@ function loginEditor(existing: LoginRow | null, prefill?: Partial<LoginItem>) {
   $<HTMLFormElement>("form", back).onsubmit = async (ev) => {
     ev.preventDefault();
     const name = $<HTMLInputElement>("#name", back).value.trim();
-    if (!name) return void ($("#result", back).textContent = "Give it a name.");
+    if (!name) { const r = $("#result", back); r.textContent = "Give it a name."; r.classList.add("err"); return; }
     const username = $<HTMLInputElement>("#user", back).value.trim();
     const email = $<HTMLInputElement>("#email", back).value.trim();
     const typed = back.querySelector<HTMLInputElement>("#otpKey")?.value.trim() ?? "";
@@ -1227,7 +1250,7 @@ function loginEditor(existing: LoginRow | null, prefill?: Partial<LoginItem>) {
       try {
         if (/^otpauth/i.test(typed)) { const r = importText(typed); if (!r.entries[0]) throw new Error(r.skipped[0] ?? "that link has no 2FA code"); otp = r.entries[0]; }
         else { const k = checkKey(typed); if (!k.ok) throw new Error(k.message); otp = normalizeEntry({ issuer: name, account: email || username, secret: k.clean }); }
-      } catch (e) { return void ($("#result", back).textContent = `One-time code: ${(e as Error).message}`); }
+      } catch (e) { const r = $("#result", back); r.textContent = `One-time code: ${(e as Error).message}`; r.classList.add("err"); return; }
     }
     const data: LoginItem = {
       type: "login",
@@ -1680,6 +1703,13 @@ function goBack(): boolean {
 addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.defaultPrevented) return;
   if (document.querySelector(".camera, .menu-backdrop, .backdrop, .settings-page") && goBack()) e.preventDefault();
+});
+addEventListener("keydown", (e) => {
+  if (e.key !== "f" || !(e.ctrlKey || e.metaKey) || e.defaultPrevented) return;
+  if (vault && !document.querySelector(".backdrop, .settings-page, .camera")) {
+    e.preventDefault();
+    document.querySelector<HTMLInputElement>("#q")?.focus();
+  }
 });
 
 for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => (lastActive = Date.now()));
