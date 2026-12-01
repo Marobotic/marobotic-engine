@@ -49,7 +49,8 @@ function png(size, tile = "rounded", cell = CELL) {
     const r = size * ss * 0.225, mid = big / 2;
     for (let y = 0; y < big; y++) for (let x = 0; x < big; x++) {
       let inside;
-      if (tile === "round") inside = (x + 0.5 - mid) ** 2 + (y + 0.5 - mid) ** 2 <= mid * mid;
+      if (tile === "square") inside = true;
+      else if (tile === "round") inside = (x + 0.5 - mid) ** 2 + (y + 0.5 - mid) ** 2 <= mid * mid;
       else {
         const dx = x + 0.5 < r ? r - x - 0.5 : x + 0.5 > big - r ? x + 0.5 - (big - r) : 0;
         const dy = y + 0.5 < r ? r - y - 0.5 : y + 0.5 > big - r ? y + 0.5 - (big - r) : 0;
@@ -91,5 +92,11 @@ const sizes = { "32x32.png": 32, "128x128.png": 128, "128x128@2x.png": 256, "ico
 for (const [name, size] of Object.entries(sizes)) writeFileSync(path.join(out, name), encodePng(png(size)));
 // each drawn on whole pixels, not downscaled
 writeFileSync(path.join(out, "icon.ico"), encodeIco([16, 20, 24, 32, 40, 48, 64, 128, 256].map((s) => png(s))));
+// Web Letterbox (marobotic.dev/letterbox): a PNG favicon and the home-screen icons, full-bleed and opaque, since
+// iOS draws transparent corners black and rounds the tile itself.
+const web = path.join(HERE, "ui", "icons");
+mkdirSync(web, { recursive: true });
+for (const [name, size, tile] of [["favicon-32.png", 32, "rounded"], ["icon-180.png", 180, "square"], ["icon-192.png", 192, "square"], ["icon-512.png", 512, "square"]])
+  writeFileSync(path.join(web, name), encodePng(png(size, tile)));
 console.log("wrote", readdirSync(out).sort().join(", "));
 

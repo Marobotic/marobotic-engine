@@ -46,7 +46,7 @@ import { Fcm, PushStore, watchMail } from "./push.ts";
 const MAX_JSON = 1024 * 1024;
 const MAX_FILE = 20 * 1024 * 1024;
 const COOKIE = "lb_session";
-const TYPES: Record<string, string> = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", woff2: "font/woff2", svg: "image/svg+xml", png: "image/png" };
+const TYPES: Record<string, string> = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", woff2: "font/woff2", svg: "image/svg+xml", png: "image/png", json: "application/manifest+json" };
 // The message iframe (srcdoc) inherits this policy, so mail may load images, styles and fonts from the web;
 // scripts only ever come from here, and the mail itself runs in a script-less sandbox.
 // Google's reCAPTCHA v3 runs on the sign-in screen (marobotic.dev/recaptcha.js, 2026-11-28).

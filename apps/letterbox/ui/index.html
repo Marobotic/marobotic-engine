@@ -6,6 +6,15 @@
   <meta name="robots" content="noindex">
   <title>Letterbox</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <!-- Safari and phones skip the SVG: a PNG favicon, and an opaque home-screen icon (Add to Home Screen opens it full screen) -->
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#121212">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Letterbox">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <link rel="stylesheet" href="marochy.css">
   <link rel="stylesheet" href="engine.css">
   <link rel="stylesheet" href="letterbox.css">
@@ -239,6 +248,8 @@
   <div id="acct-menu" class="m-menu" role="menu" hidden></div>
   <div id="toast" class="m-toast" hidden></div>
   <div id="drop-trash" hidden><span class="ico"></span><span class="lbl">Move to Trash</span></div>
+  <!-- marobotic.dev/letterbox only: adds a reCAPTCHA v3 token to sign-in (absent in the apps, where it 404s harmlessly) -->
+  <script src="/recaptcha.js"></script>
   <script src="main.js"></script>
 </body>
 </html>

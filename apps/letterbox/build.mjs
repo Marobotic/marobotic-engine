@@ -19,6 +19,6 @@ await build({
   outfile: here("./dist/main.js"),
   logLevel: "warning",
 });
-for (const f of ["index.html", "letterbox.css", "icon.svg"]) cpSync(here(`./ui/${f}`), here(`./dist/${f}`));
+for (const f of ["index.html", "letterbox.css", "icon.svg", "manifest.json", "icons"]) cpSync(here(`./ui/${f}`), here(`./dist/${f}`), { recursive: true });
 for (const f of ["marochy.css", "engine.css", "fonts"]) cpSync(here(`../../packages/ui/${f}`), here(`./dist/${f}`), { recursive: true });
 console.log("built apps/letterbox/dist");
