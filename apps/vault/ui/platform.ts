@@ -121,6 +121,9 @@ type AndroidBridge = {
   unlockClear(): void;
   unlockSave(id: number, email: string, password: string): void;
   unlockOpen(id: number): void;
+  bootSave(json: string): boolean;   // seal the open vault until the phone restarts (BootSession.kt)
+  bootOpen(): string;                // that JSON, or "" (none, an earlier boot, or the phone is locked)
+  bootClear(): void;
 };
 const android = (globalThis as { VaultAndroid?: AndroidBridge }).VaultAndroid;
 export const hasAutofill = Boolean(android);
@@ -231,6 +234,17 @@ export const stay = {
   open: (): Promise<{ email: string; password: string } | null> =>
     tauri!<{ email: string; password: string } | null>("stay_open").catch(() => null),
   clear: (): Promise<void> => (isDesktopApp ? tauri!<void>("stay_clear").catch(() => {}) : Promise.resolve()),
+};
+
+// ------------------------------------------------------------------ Android: stay unlocked until the phone restarts
+// The open vault (key, session) is sealed by the phone's keystore with the boot count (BootSession.kt),
+// so Android ending Vault in the background doesn't sign it out; a restart, Lock now or signing out does.
+export type BootOpen = { email: string; key: string; session: string | null; rev: number };
+export const bootSession = {
+  available: Boolean(android),
+  save: (open: BootOpen) => { try { android?.bootSave(JSON.stringify(open)); } catch { /* an older APK */ } },
+  open: (): BootOpen | null => { try { const t = android?.bootOpen(); return t ? (JSON.parse(t) as BootOpen) : null; } catch { return null; } },
+  clear: () => { try { android?.bootClear(); } catch { /* an older APK */ } },
 };
 
 /** While Vault is unlocked on the PC, the browser extension may open the vault with the same key (stays

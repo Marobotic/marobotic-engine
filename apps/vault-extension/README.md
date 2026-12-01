@@ -11,9 +11,23 @@ syncs with the server by itself, so the app doesn't need to be running.
 - **Suggests** a strong password in sign-up and change-password fields.
 - **Replaces the browser's password manager** (its "Save password?" is turned off).
 - **Popup**: *This site* (its logins, codes and passkeys) or *All items* with Logins / 2FA / Passkeys
-  filters, search, item details (copy, reveal, fill, edit, pin, delete), a new-login form with the
-  password generator, and **Settings** (each suggestion on or off, passkeys, saving, auto-lock, the
-  shortcut, never-save sites, sync, lock, sign out).
+  filters and search. Login details are the editor: change name, username, email, password (reveal,
+  copy or generate), websites and notes, then Save (enabled only after a change). Pin, fill and
+  one-confirm Delete stay close. 2FA codes can be copied, edited and deleted; passkeys can be viewed,
+  copied and deleted (there is no passkey-edit message). **Open in a tab** keeps the same UI open
+  when you click elsewhere, with the list beside the editor at 900px and wider; smaller windows show
+  one screen at a time. The toolbar popup keeps its size. **Settings** covers suggestions, passkeys,
+  saving, auto-lock, the shortcut, never-save sites, sync, lock and sign out. Picking a login only fills;
+  the separate per-login automatic sign-in option is unchanged.
+
+The **Vault app bridge** uses native messaging (`vault-host.exe`) to open with the running desktop
+app's key. A locked/sign-in screen shows **Open with the Vault app (email)** when the app is unlocked,
+and tries it automatically once per popup opening. `fromApp` explicitly clears a manual lock, asks
+the app again and reports a readable error if the app, server copy or key is unavailable. Manual Lock
+and Sign out keep page suggestions locked until the user opens the popup again; the app can stay
+logged in throughout. A vault opened by the app follows its locks/sign-out/exit; a vault signed in by
+hand in the extension stays independent. Only the app's unlocked status and email reach the popup's
+`state` reply, never its key or server session.
 
 ## Security
 
@@ -44,3 +58,10 @@ manifest `key` keeps the ID fixed (`dhonkedgjnngkclmpofnejkddphdbnkp`); its priv
 password `test-pass`) into `e2e/dist`. `e2e/cdp.mjs` serves `e2e/page.html` (a login form, a 2FA field,
 passkey buttons that verify the signature) and drives a throwaway Edge/Brave profile over DevTools:
 `serve`, `launch <exe>`, `open`, `eval`, `click`, `key`, `type`, `shot` (run with `--experimental-websocket`).
+
+After an e2e build, `node e2e/popup.test.mjs <browser.exe>` runs the popup/manager checks in a disposable
+headless browser profile (Node with WebSocket support). It checks editing through a code rollover,
+copy/generate/pin/save, responsive layout and Back/Esc, 2FA edit/delete, fill without submitting, the
+manual-lock guard and app reopening/failure messages. Native app replies and fetch failures are mocked;
+the UI, storage, encryption and background messages are real. It closes its browser and removes its
+profile, and saves screenshots in `e2e/` for review. Run builds and these checks on the test laptop.

@@ -1,6 +1,6 @@
 [package]
 name = "vault"
-version = "0.3.18"
+version = "0.3.20"
 description = "Vault: encrypted 2FA, passwords and passkeys"
 authors = ["Marobotic"]
 edition = "2021"
@@ -33,10 +33,13 @@ rqrr = "0.11"
 # version Tauri uses, so the HWND types are the same.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }

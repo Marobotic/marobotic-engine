@@ -41,6 +41,11 @@ alias `marobotic`) via `src-tauri/gen/android/keystore.properties`. Install on t
   `AccessibilityManager` API, and a `MY_PACKAGE_REPLACED`/`BOOT_COMPLETED` receiver puts a one-tap
   notification back to the switch. To keep it on across installs without that tap, run
   `tools/android-autofill.ps1` after `mdeploy android install` (adb's shell user may write the setting).
+- **Stays unlocked until the phone restarts** (`BootSession.kt`, `platform.bootSession`): the open vault's
+  key and account session are sealed with an Android Keystore key (no fingerprint; only while the phone is
+  unlocked where supported) together with `Settings.Global.BOOT_COUNT`. When Android ends Vault in the
+  background, the next start opens it from the phone's copy without asking. A different boot count (or
+  `BOOT_COMPLETED`), Lock now and signing out delete it.
 - **Camera**: Add > *Scan with the camera* (getUserMedia + jsQR; the CAMERA permission is asked on first use).
 - **otpauth:// links** open Vault (intent filter on `MainActivity`), which asks before adding the code.
 

@@ -42,7 +42,11 @@ const mem = {
   set: (o: Record<string, unknown>) => chrome.storage.session.set(o),
   del: (key: string | string[]) => chrome.storage.session.remove(key),
 };
-const settings = async (): Promise<Settings> => ({ ...DEFAULTS, ...(await local.get<Partial<Settings>>("settings", {})) });
+const settings = async (): Promise<Settings> => {
+  const saved = await local.get<Partial<Settings>>("settings", {});
+  // Only supported keys: old autoSubmit preferences must not reach pages anymore.
+  return Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, saved[k as keyof Settings] ?? v])) as Settings;
+};
 
 // ------------------------------------------------------------------ open, lock, sync
 /** After a restart of this worker: the vault opens again from session storage, if it was open. */
@@ -154,42 +158,67 @@ async function lock() {
 // ------------------------------------------------------------------ the Vault app on this PC
 // While the app is unlocked the extension opens by itself with the app's key (bridge.ts); when the app
 // locks, signs out or quits, a vault the app opened locks too. Locking by hand here keeps it locked
-// until the app has been locked and unlocked again.
+// until the user opens the popup and asks to open with the app again.
 let lastFollow = 0;
-async function followApp(force = false) {
+let appStatus: State["app"] = { unlocked: false };
+async function readApp() {
+  const app = await askApp();
+  appStatus = { unlocked: !!(app?.app && app.unlocked && !app.error), email: app?.email };
+  return app;   // Cache status only: a manual lock must not leave the app's key in memory.
+}
+let bridgeWork: Promise<unknown> = Promise.resolve();
+// Manual locks and app adoption share a queue: a slow fetch must never undo a later Lock.
+function bridgeTask<T>(work: () => Promise<T>): Promise<T> {
+  const next = bridgeWork.then(work, work);
+  bridgeWork = next.catch(() => {});
+  return next;
+}
+function followApp(force = false) { return bridgeTask(async () => {
   await restored;
   if (!force && Date.now() - lastFollow < 4000) return;
   lastFollow = Date.now();
-  const app = await askApp();
+  const app = await readApp();
   let suppressed = (await mem.get<boolean>("handLocked")) ?? false;
+  // The app locked since: its next unlock opens the extension again, as before.
   if (suppressed && app && !app.error && !app.unlocked) { await mem.del("handLocked"); suppressed = false; }
   const act = decideBridge(app, { open: !!vault, viaApp: await local.get("viaApp", false), email: vault?.email ?? "", suppressed });
   if (act === "lock") await lock();
   else if (act === "adopt" && app) await adopt(app);
-}
+}); }
 
-async function adopt(app: AppState) {
-  const key = fromBase64(app.key!);
+async function adopt(app: AppState | null): Promise<{ ok: true } | { error: string }> {
+  if (!app) return { error: "Can't reach the Vault app. Open it and check that its browser bridge is installed." };
+  if (app.error) return { error: `The Vault app couldn't open the browser vault: ${app.error}` };
+  if (!app.app) return { error: "The Vault app isn't running. Open it, then try again." };
+  if (!app.unlocked) return { error: "Unlock the Vault app first, then try again." };
+  if (!app.key || !app.email) return { error: "The Vault app didn't provide a vault key. Lock and unlock it, then try again." };
+  let key: Uint8Array;
+  try { key = fromBase64(app.key); } catch { return { error: "The Vault app provided an invalid key. Lock and unlock it, then try again." }; }
+  if (key.length !== 32) return { error: "The Vault app provided an invalid key. Lock and unlock it, then try again." };
   const email = app.email!.trim().toLowerCase();
   const saved = await local.get<VaultFile | null>("file", null);
   const mine = saved && saved.email === email ? saved : null;
   let from: VaultFile | null = mine;
   let adoptedSession: string | null = null;
   let adoptedRev = 0;
+  let reason = app.session ? "This account has no vault on the server yet. Sync it in the Vault app first." : "There's no copy in this browser and the Vault app is offline. Sign in and sync in the app first.";
   if (app.session) {
     try {
       const remote = await account.fetchVault(app.session);
       if (remote) { from = remote.file; adoptedSession = app.session; adoptedRev = remote.rev; }
-    } catch { /* offline, or the app's session ended: this browser's own copy, if it has one */ }
+    } catch (e) {
+      reason = e instanceof account.SignInError ? "The Vault app's server session expired. Sign in again in the app, then retry." : "Couldn't download the vault. Check your connection and sync in the Vault app, then retry.";
+    }
   }
-  if (!from) return;
+  if (!from) return { error: reason };
   let opened_: Vault;
-  try { opened_ = Vault.withKey(from, key); } catch { return; }   // not this vault's key: stay locked
+  try { opened_ = Vault.withKey(from, key); } catch { return { error: "The Vault app's key doesn't open this copy. Sync and reopen the vault in the app, then retry." }; }
   if (mine && from !== mine) { try { opened_.merge(Vault.withKey(mine, key).toFile().items); } catch { /* an old copy: the server's wins */ } }
   vault = opened_; session = adoptedSession; rev = adoptedRev; synced = session ? "synced" : "offline";
   await local.set({ viaApp: true });
   await opened(email);
   if (mine && session) void sync();
+  return { ok: true };
 }
 
 /** Saved here, then sent to the server; another device's newer changes are merged in first. */
@@ -379,6 +408,14 @@ async function saveLogin(input: LoginInput) {
 const siteOfUrl = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } };
 const pending = pendingStore(mem);
 const SIGNIN_WINDOW = 2 * 60_000;
+// Captures, prompt reads and answers can arrive together from multiple frames/tabs.
+// Serialize their read/modify/write steps so a double Save cannot add two rows.
+let saving = Promise.resolve();
+function saveInOrder<T>(run: () => Promise<T>): Promise<T> {
+  const next = saving.then(run);
+  saving = next.then(() => {}, () => {});
+  return next;
+}
 
 async function submitted(tabId: number, url: string, username: string, password: string) {
   if (!vault || !password || !fillableUrl(url)) return;
@@ -386,19 +423,21 @@ async function submitted(tabId: number, url: string, username: string, password:
   await mem.set({ [`signin:${tabId}`]: { site: siteKey(url), at: Date.now() } });
   if (!(await settings()).offerSave) return;
   if ((await local.get<string[]>("never", [])).includes(siteOfUrl(url))) return;
+  username = username.trim();
   if (!username) {
-    const lu = await mem.get<{ username: string; at: number }>(`user:${tabId}`);
-    if (lu && Date.now() - lu.at < 10 * 60_000) username = lu.username;
+    const lu = await mem.get<{ username: string; site: string; at: number }>(`user:${tabId}`);
+    if (lu && lu.site === siteKey(url) && Date.now() - lu.at < 10 * 60_000) username = lu.username;
   }
   const c = classify(loginsFor(url, logins()), username, password);
   if (!c) { await pending.clear(tabId); return; }
   const p: PendingSave = { id: crypto.randomUUID(), tabId, url, origin: new URL(url).origin, username, password, state: c.state, name: c.login?.data.name, loginId: c.login?.id, at: Date.now() };
-  await pending.put(p);
+  const kept = await pending.put(p);
+  if (kept.dismissed) return;
   setTimeout(() => void offer(tabId), 1200);   // a sign-in that doesn't reload; otherwise the next page asks
 }
 async function offer(tabId: number) {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-  const p = tab?.url ? await currentPending(tabId, tab.url) : undefined;
+  const p = tab?.url ? await saveInOrder(() => currentPending(tabId, tab.url!)) : undefined;
   if (!p) return;
   try { await chrome.tabs.sendMessage(tabId, { t: "offerSave", ...offerOf(p) }, { frameId: 0 }); } catch { /* the page is loading: it asks itself */ }
 }
@@ -415,10 +454,13 @@ const offerOf = (p: PendingSave) => ({ id: p.id, site: siteOfUrl(p.url), usernam
 async function decide(tabId: number, id: string, decision: "save" | "never" | "dismiss") {
   const p = await pending.byId(tabId, id);
   if (!p) return { error: "expired" };
-  if (decision === "dismiss") { await pending.clear(tabId); return { ok: true }; }
+  if (decision === "dismiss") { await pending.dismiss(tabId, id); return { ok: true }; }
   if (decision === "never") { await pending.clear(tabId); await local.set({ never: [...new Set([...(await local.get<string[]>("never", [])), siteOfUrl(p.url)])] }); return { ok: true }; }
   if (!vault) return { locked: true };   // stays pending: unlock, and the prompt is still there
-  const existing = p.loginId ? vault.get(p.loginId) : undefined;
+  // Another tab or a sync may have saved this login since the prompt appeared.
+  const c = classify(loginsFor(p.url, logins()), p.username, p.password);
+  if (!c) { await pending.clear(tabId); return { saved: "unchanged" }; }
+  const existing = c.login ? vault.get(c.login.id) : undefined;
   if (existing?.data.type === "login") vault.update(existing.id, { ...existing.data, password: p.password });
   else {
     const host = hostOf(p.url);
@@ -488,15 +530,20 @@ async function pkGet(options: PkGet, id: string, s: chrome.runtime.MessageSender
 // ------------------------------------------------------------------ messages
 /** The popup (or any of the extension's own pages); a content script reports the web page's address instead. */
 const fromPopup = (s: chrome.runtime.MessageSender) => s.id === chrome.runtime.id && !!s.url?.startsWith(chrome.runtime.getURL(""));
-async function activeTab() { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return tab; }
+async function activeTab(s?: chrome.runtime.MessageSender) {
+  // A manager tab keeps the web page it was opened from as its site/fill target.
+  const source = s?.url && fromPopup(s) ? new URL(s.url).searchParams.get("source") : null;
+  if (source && /^\d+$/.test(source)) return chrome.tabs.get(Number(source)).catch(() => undefined);
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return tab;
+}
 
 async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown> {
   await restored;
   const tabId = s.tab?.id ?? -1;
   const url = s.url ?? "";
   if (vault) void touch();
-  if (m.t === "state") await followApp();
-  else void followApp();
+  if (m.t === "state" && fromPopup(s)) await followApp(true);
+  else if (!["fromApp", "signIn", "lock", "signOut"].includes(m.t)) void followApp();
   switch (m.t) {
     case "settings": return settings();
     case "match": return vault ? matches(url) : { locked: true };
@@ -511,10 +558,10 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
       const c = vault && fillableUrl(url) ? codesFor(url, codes(), logins()).find((x) => x.id === m.id) : undefined;
       return c ? { code: (await fresh(c.data.otp)).code } : { error: "not for this site" };
     }
-    case "submitted": return void submitted(tabId, url, m.username, m.password);
-    case "lastUser": return void mem.set({ [`user:${tabId}`]: { username: m.username, at: Date.now() } });
-    case "pending": { const p = s.frameId === 0 && url ? await currentPending(tabId, url) : undefined; return p ? offerOf(p) : null; }
-    case "save": return decide(tabId, m.id, m.decision);
+    case "submitted": return saveInOrder(() => submitted(tabId, url, m.username, m.password));
+    case "lastUser": return saveInOrder(() => mem.set({ [`user:${tabId}`]: { username: m.username.trim(), site: siteKey(url), at: Date.now() } }));
+    case "pending": { const p = s.frameId === 0 && url ? await saveInOrder(() => currentPending(tabId, url)) : undefined; return p ? offerOf(p) : null; }
+    case "save": return saveInOrder(() => decide(tabId, m.id, m.decision));
     case "autoLogin": return s.frameId === 0 ? autoLoginFor(tabId, url) : { id: null };
     case "openPopup": try { await chrome.action.openPopup(); return { ok: true }; } catch { return { ok: false }; }
     case "pkCheck": return pkCheck(m.kind, m.options, s);
@@ -526,15 +573,19 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
     case "state": {
       if (vault && session && Date.now() - ((await mem.get<number>("pulled")) ?? 0) > 30_000) { await mem.set({ pulled: Date.now() }); void sync(); }
       const email = vault?.email ?? (await local.get("email", ""));
-      return { state: vault ? "open" : email ? "locked" : "signedOut", email, synced, settings: await settings() } satisfies State;
+      return { state: vault ? "open" : email ? "locked" : "signedOut", email, synced, settings: await settings(), app: appStatus } satisfies State;
     }
-    case "signIn": try { await signIn(m.email, m.password); await chrome.storage.local.remove("viaApp"); return { ok: true }; } catch (e) { return { error: (e as Error).message }; }
-    case "lock": await mem.set({ handLocked: true }); await lock(); return { ok: true };
-    case "signOut": await mem.set({ handLocked: true }); await lock(); await chrome.storage.local.remove(["file", "email"]); return { ok: true };
+    case "fromApp": return bridgeTask(async () => {
+      await mem.del("handLocked");   // Opening the popup is intent to unlock; page requests never clear this.
+      return adopt(await readApp());
+    });
+    case "signIn": return bridgeTask(async () => { try { await signIn(m.email, m.password); await chrome.storage.local.remove("viaApp"); return { ok: true }; } catch (e) { return { error: (e as Error).message }; } });
+    case "lock": return bridgeTask(async () => { await mem.set({ handLocked: true }); await lock(); return { ok: true }; });
+    case "signOut": return bridgeTask(async () => { await mem.set({ handLocked: true }); await lock(); await chrome.storage.local.remove(["file", "email"]); return { ok: true }; });
     case "sync": await sync(); return { synced };
     case "list": {
       if (!vault) return { locked: true };
-      const tab = m.site ? await activeTab() : undefined;
+      const tab = m.site ? await activeTab(s) : undefined;
       return { items: await summaries(m.q, m.site ? (tab?.url && fillableUrl(tab.url) ? tab.url : "about:blank") : null), site: tab?.url && /^https?:/.test(tab.url) ? siteOfUrl(tab.url) : "" };
     }
     case "item": return vault ? detail(m.id) : { locked: true };
@@ -546,14 +597,15 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
       await save();
       return { ok: true };
     }
-    case "delete": if (vault?.get(m.id)) { vault.remove(m.id); await save(); } return { ok: true };
+    case "delete": if (!vault) return { locked: true }; if (vault.get(m.id)) { vault.remove(m.id); await save(); } return { ok: true };
     case "pin": {
+      if (!vault) return { locked: true };
       const it = vault?.get(m.id);
       if (it && it.data.type !== "note") { vault!.update(it.id, { ...it.data, favorite: !(it.data as { favorite?: boolean }).favorite } as typeof it.data); await save(); }
       return { ok: true };
     }
     case "fillTab": {
-      const tab = await activeTab();
+      const tab = await activeTab(s);
       const l = tab?.url && vault ? loginsFor(tab.url, logins()).find((x) => x.id === m.id) : undefined;
       if (!tab?.id || !l) return { error: "This login isn't for the page that's open." };
       const c = linkedCode(l);

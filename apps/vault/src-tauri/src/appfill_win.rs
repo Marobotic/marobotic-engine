@@ -1,209 +1,123 @@
-// Windows: filling logins in other apps. This half watches the app in front with UI Automation, finds
-// its sign-in fields, and shows Vault's list next to the field in a small window that never takes the
-// focus. The decisions (which login, is this a sign-in form) are in autofill.rs and tested there.
+// Windows: filling logins and 2FA codes in other apps. This half watches the app in front with UI
+// Automation, finds its sign-in boxes, and shows Vault's list beside the box in a small window that
+// never takes the focus. The decisions (which logins fit, is this a sign-in or a code box, where the
+// list may go) are in autofill.rs and tested there.
+//
+// How the list behaves, the same as the browser extension's:
+//  - it shows only while a sign-in box (name or password) or a 2FA code box has the focus;
+//  - it follows what is typed, offers the typed account's password, and goes away once both boxes
+//    have text, a login or code is picked, Esc is pressed, or anything outside it is clicked (that box
+//    then stays quiet until the focus moves to another box);
+//  - it never covers the app: it goes beside the box where nothing is, else just outside the window.
 //
 // Safety rules this file keeps:
 //  - it looks only at the process that owns the window in front, and only while Vault is unlocked;
-//  - it reads the label of each edit box, and a box's text only to know whether the person is typing
-//    in it and to offer to save what was typed; nothing is written anywhere;
+//  - it reads the label of each box, and a box's text only to follow what is typed and to offer to save
+//    what was typed; nothing is written anywhere;
+//  - the input hooks only count key presses and note where the mouse was pressed; they never see which
+//    key, and they never block or change any input;
 //  - it fills with UI Automation's ValuePattern, which cannot move the focus; the SendInput fallback
 //    is used only when the box already has the focus, so typing is never interrupted;
 //  - a browser window is never filled (the extension fills pages), and a window this process may not
-//    read (elevated) simply has no fields.
-use crate::autofill::{self, Field, Form, Index};
-use std::sync::atomic::AtomicI32;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+//    read (elevated) simply has no boxes.
+use crate::autofill::{self, Field, Focus, Form, Index, Rect};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use windows::core::{BSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, POINT, RECT};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
-};
-use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern,
-    TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_EditControlTypeId, UIA_ValuePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern, TreeScope_Descendants, UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
+    UIA_EditControlTypeId, UIA_HelpTextPropertyId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_ValuePatternId,
+    UIA_CONTROLTYPE_ID,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, PeekMessageW, SetWindowLongPtrW, SetWindowsHookExW,
-    ShowWindow, TranslateMessage, UnhookWindowsHookEx, GWL_EXSTYLE, HHOOK, MSG, MSLLHOOKSTRUCT,
-    PM_REMOVE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    CallNextHookEx, DispatchMessageW, SetTimer, UnhookWindowsHookEx, HHOOK, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    SetWindowLongPtrW, SetWindowsHookExW, ShowWindow, TranslateMessage, GWL_EXSTYLE, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT,
+    SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
 const POPUP: &str = "appfill";
-const WIDTH: i32 = 320;
-const ROW: i32 = 56;
+/// The list's size in CSS pixels; fill.html draws exactly these (header, rows, 1px border).
+const WIDTH: i32 = 300;
+const HEAD: i32 = 28;
+const ROW: i32 = 46;
+const EDGE: i32 = 2;
+const GAP: i32 = 6;
+const MAX_ROWS: usize = 5;
 /// How long a typed sign-in stays offerable to save (memory only, dropped after this).
 const SAVE_FOR: Duration = Duration::from_secs(120);
-const OTP_WORDS: [&str; 6] = [
-    "otp",
-    "2fa",
-    "one-time",
-    "verification",
-    "security code",
-    "auth code",
+/// Controls and text the list must not cover. Big panes and documents are left out: they are the
+/// window's background, not something to click or read.
+const UI_KINDS: [UIA_CONTROLTYPE_ID; 12] = [
+    UIA_ButtonControlTypeId,
+    UIA_CheckBoxControlTypeId,
+    UIA_RadioButtonControlTypeId,
+    UIA_ComboBoxControlTypeId,
+    UIA_HyperlinkControlTypeId,
+    UIA_TextControlTypeId,
+    UIA_ImageControlTypeId,
+    UIA_EditControlTypeId,
+    UIA_ListItemControlTypeId,
+    UIA_MenuItemControlTypeId,
+    UIA_TabItemControlTypeId,
+    UIA_SplitButtonControlTypeId,
 ];
-#[cfg(debug_assertions)]
-const APPFILL_FIXTURE_ENV: &str = "VAULT_APPFILL_FIXTURE";
-#[cfg(debug_assertions)]
-const APPFILL_FIXTURE: &str = r#"{
-  "rules": { "appDomains": { "discord.exe": "localhost" } },
-  "logins": [{
-    "id": "overlay-preview",
-    "name": "Local test",
-    "username": "tester",
-    "email": "tester@localhost",
-    "password": "unused-preview-value",
-    "hosts": ["localhost"],
-    "apps": ["discord.exe"],
-    "uses": 2
-  }, {
-    "id": "overlay-preview-2",
-    "name": "Local test (2)",
-    "username": "tester2",
-    "email": "tester2@localhost",
-    "password": "unused-preview-value-2",
-    "hosts": ["localhost"],
-    "apps": ["discord.exe"],
-    "uses": 1
-  }]
-}"#;
-const VK_ESCAPE: usize = 0x1b;
-const VK_RETURN: u32 = 0x0d;
-const VK_UP: u32 = 0x26;
-const VK_DOWN: u32 = 0x28;
-const VK_BACK: u32 = 0x08;
-const VK_DELETE: u32 = 0x2e;
-static ESC_PRESSED: AtomicBool = AtomicBool::new(false);
-static MOUSE_PRESSED: AtomicBool = AtomicBool::new(false);
-static MOUSE_X: AtomicI32 = AtomicI32::new(0);
-static MOUSE_Y: AtomicI32 = AtomicI32::new(0);
-static PASSWORD_INPUT_TRACKING: AtomicBool = AtomicBool::new(false);
-static PASSWORD_INPUT_SEEN: AtomicBool = AtomicBool::new(false);
-static OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
-static NAV_KEY: AtomicU8 = AtomicU8::new(0);
 
-#[cfg(debug_assertions)]
-fn appfill_fixture() -> Option<Index> {
-    if std::env::var_os(APPFILL_FIXTURE_ENV).is_some() {
-        return serde_json::from_str(APPFILL_FIXTURE).ok();
-    }
-    None
+/// Debug builds: `VAULT_APPFILL_LOG=<file>` appends what the list decided, one line per change.
+macro_rules! trace {
+    ($($arg:tt)*) => {
+        #[cfg(debug_assertions)]
+        if let Some(path) = std::env::var_os("VAULT_APPFILL_LOG") {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, $($arg)*);
+            }
+        }
+    };
 }
 
-#[cfg(not(debug_assertions))]
-fn appfill_fixture() -> Option<Index> {
-    None
-}
-
-#[derive(Default)]
-struct InputHooks {
-    keyboard: Option<isize>,
-    mouse: Option<isize>,
-}
-
-impl InputHooks {
-    fn enable_keyboard(&mut self) -> bool {
-        if self.keyboard.is_none() {
-            self.keyboard =
-                unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), None, 0) }
-                    .ok()
-                    .map(|hook| hook.0 as isize);
-        }
-        self.keyboard.is_some()
-    }
-
-    fn enable_overlay(&mut self) -> bool {
-        // These global hooks run only while the popup is visible. A keyboard-only hook is used
-        // while an unreadable password field has focus, then removed when that focus ends.
-        ESC_PRESSED.store(false, Ordering::Relaxed);
-        MOUSE_PRESSED.store(false, Ordering::Relaxed);
-        if !self.enable_keyboard() {
-            return false;
-        }
-        if self.mouse.is_none() {
-            self.mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), None, 0) }
-                .ok()
-                .map(|hook| hook.0 as isize);
-        }
-        self.mouse.is_some()
-    }
-
-    fn disable_keyboard(&mut self) {
-        if let Some(hook) = self.keyboard.take() {
-            let _ = unsafe { UnhookWindowsHookEx(HHOOK(hook as *mut core::ffi::c_void)) };
-        }
-    }
-
-    fn disable_overlay(&mut self) -> bool {
-        let was_visible = self.mouse.is_some();
-        if let Some(hook) = self.mouse.take() {
-            let _ = unsafe { UnhookWindowsHookEx(HHOOK(hook as *mut core::ffi::c_void)) };
-        }
-        if !PASSWORD_INPUT_TRACKING.load(Ordering::Relaxed) {
-            self.disable_keyboard();
-        }
-        ESC_PRESSED.store(false, Ordering::Relaxed);
-        MOUSE_PRESSED.store(false, Ordering::Relaxed);
-        OVERLAY_ACTIVE.store(false, Ordering::Relaxed);
-        NAV_KEY.store(0, Ordering::Relaxed);
-        was_visible
-    }
-
-    fn disable(&mut self) {
-        self.disable_keyboard();
-        if let Some(hook) = self.mouse.take() {
-            let _ = unsafe { UnhookWindowsHookEx(HHOOK(hook as *mut core::ffi::c_void)) };
-        }
-        PASSWORD_INPUT_TRACKING.store(false, Ordering::Relaxed);
-        PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
-        OVERLAY_ACTIVE.store(false, Ordering::Relaxed);
-        NAV_KEY.store(0, Ordering::Relaxed);
-        ESC_PRESSED.store(false, Ordering::Relaxed);
-        MOUSE_PRESSED.store(false, Ordering::Relaxed);
-    }
-}
-
-impl Drop for InputHooks {
-    fn drop(&mut self) {
-        self.disable();
-    }
-}
+// What the input hooks saw: counts only (which key is never kept), and where the mouse was last pressed.
+static CLICKS: AtomicU32 = AtomicU32::new(0);
+static CLICK_X: AtomicI32 = AtomicI32::new(0);
+static CLICK_Y: AtomicI32 = AtomicI32::new(0);
+static ESCAPES: AtomicU32 = AtomicU32::new(0);
+static KEYS: AtomicU32 = AtomicU32::new(0);
+static HOOKS_WANTED: AtomicBool = AtomicBool::new(false);
 
 /// What the popup is showing, so a click can be answered. Kept by the watcher thread only: UI
 /// Automation elements are apartment-bound and never leave the thread that made them.
 struct Shown {
     /// What is drawn (rows + place), so an unchanged screen does not redraw every tick.
     sig: String,
-    /// The foreground window this popup belongs to.
+    /// The window in front it belongs to, and the box (see `Scan::focused_key`).
     target: isize,
+    field: String,
+    /// Where the popup and the box are: a click in either keeps the list.
+    popup: Rect,
+    anchor: Rect,
     kind: ShownKind,
 }
 
 enum ShownKind {
-    /// The list for a sign-in form.
-    Fill {
-        form: Form,
-        fields: Vec<IUIAutomationElement>,
-        exe: String,
-        title: String,
-    },
+    /// The logins for a sign-in form.
+    Logins { form: Form, fields: Vec<IUIAutomationElement>, exe: String },
+    /// The 2FA codes for a code box.
+    Codes { field: IUIAutomationElement, exe: String },
     /// "Save what was typed?": the values, waiting for Save or Not now.
-    Save {
-        name: String,
-        url: String,
-        user: String,
-        pass: String,
-    },
+    Save { name: String, url: String, exe: String, user: String, pass: String },
 }
 
 /// A sign-in seen on screen, kept in memory only, so Save can still offer it after the app clears its
@@ -215,36 +129,56 @@ struct Capture {
     at: Instant,
 }
 
+/// The last fill: the list stays away from that window until the name box no longer holds the name
+/// Vault put there (deleting it brings the accounts back).
+struct Filled {
+    target: isize,
+    user: String,
+}
+
 pub struct Fill {
     index: Mutex<Option<Index>>,
     pick: Mutex<Option<String>>,
+    code: Mutex<Option<(String, String)>>,
     save: Mutex<bool>,
     hide: Mutex<bool>,
     window: Mutex<Option<WebviewWindow>>,
-    input_hooks: Mutex<InputHooks>,
-    password_watch: AtomicBool,
+    visible: AtomicBool,
+}
+
+/// Debug builds only: `VAULT_APPFILL_FIXTURE=<file.json>` gives the helper a made-up list (the same JSON
+/// the window hands over) without an unlocked vault, so the popup can be tried against test apps.
+#[cfg(debug_assertions)]
+fn fixture() -> Option<Index> {
+    let path = std::env::var_os("VAULT_APPFILL_FIXTURE")?;
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+#[cfg(not(debug_assertions))]
+fn fixture() -> Option<Index> {
+    None
 }
 
 impl Fill {
     pub fn new() -> Self {
         Fill {
-            index: Mutex::new(appfill_fixture()),
+            index: Mutex::new(fixture()),
             pick: Mutex::new(None),
+            code: Mutex::new(None),
             save: Mutex::new(false),
             hide: Mutex::new(false),
             window: Mutex::new(None),
-            input_hooks: Mutex::new(InputHooks::default()),
-            password_watch: AtomicBool::new(false),
+            visible: AtomicBool::new(false),
         }
     }
 
     /// Vault's window hands over the list while it is unlocked; `None` (locking) clears it.
     pub fn set(&self, json: Option<String>) {
-        let parsed = appfill_fixture().or_else(|| match json {
+        let parsed = fixture().or(match json {
             Some(text) if !text.trim().is_empty() => serde_json::from_str::<Index>(&text).ok(),
             _ => None,
         });
         let empty = parsed.is_none();
+        HOOKS_WANTED.store(!empty && test_file().is_none(), Ordering::Relaxed);
         *self.index.lock().unwrap() = parsed;
         if empty {
             self.dismiss();
@@ -254,10 +188,14 @@ impl Fill {
     pub fn pick(&self, id: String) {
         *self.pick.lock().unwrap() = Some(id);
     }
+    /// A 2FA code row: the popup works out the code (the same TOTP code as the rest of Vault).
+    pub fn code(&self, id: String, code: String) {
+        *self.code.lock().unwrap() = Some((id, code));
+    }
     pub fn save_now(&self) {
         *self.save.lock().unwrap() = true;
     }
-    /// Close the popup and stay away until the focus moves to another field.
+    /// Close the popup and stay away until the focus moves to another box.
     pub fn dismiss(&self) {
         *self.hide.lock().unwrap() = true;
     }
@@ -265,57 +203,18 @@ impl Fill {
         std::mem::take(&mut *self.hide.lock().unwrap())
     }
     fn popup_hwnd(&self) -> Option<isize> {
-        self.window
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|w| w.hwnd().ok())
-            .map(|h| h.0 as isize)
+        self.window.lock().unwrap().as_ref().and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize)
     }
+    /// Hidden the way it was shown (ShowWindow): Tauri's own hide() thinks a window it never showed is
+    /// already hidden and does nothing, which left the list on screen for good.
     fn close(&self) {
-        self.password_watch.store(false, Ordering::Relaxed);
-        PASSWORD_INPUT_TRACKING.store(false, Ordering::Relaxed);
-        PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
-        let was_visible = self.input_hooks.lock().unwrap().disable_overlay();
-        if was_visible {
-            if let Some(window) = self.window.lock().unwrap().as_ref() {
-                let _ = window.set_always_on_top(false);
-                let _ = window.hide();
+        if self.visible.swap(false, Ordering::Relaxed) {
+            if let Some(hwnd) = self.window.lock().unwrap().as_ref().and_then(|w| w.hwnd().ok()) {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
             }
         }
-    }
-
-    fn watch_password_input(&self, watch: bool) -> bool {
-        let was_watching = self.password_watch.swap(watch, Ordering::Relaxed);
-        PASSWORD_INPUT_TRACKING.store(watch, Ordering::Relaxed);
-        if !watch {
-            if !was_watching {
-                return true;
-            }
-            PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
-            let hooks = &mut *self.input_hooks.lock().unwrap();
-            if hooks.mouse.is_none() {
-                hooks.disable_keyboard();
-            }
-            return true;
-        }
-        if !was_watching {
-            PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
-        }
-        let ready = self.input_hooks.lock().unwrap().enable_keyboard();
-        if !ready {
-            self.password_watch.store(false, Ordering::Relaxed);
-            PASSWORD_INPUT_TRACKING.store(false, Ordering::Relaxed);
-            PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
-        }
-        ready
-    }
-
-    fn enable_overlay_input(&self) -> bool {
-        NAV_KEY.store(0, Ordering::Relaxed);
-        let ready = self.input_hooks.lock().unwrap().enable_overlay();
-        OVERLAY_ACTIVE.store(ready, Ordering::Relaxed);
-        ready
     }
 }
 
@@ -324,10 +223,11 @@ pub fn start(app: AppHandle, fill: Arc<Fill>) {
     // The hidden window first, on the main thread: a window built from a worker is not guaranteed.
     let built = WebviewWindowBuilder::new(&app, POPUP, WebviewUrl::App("fill.html".into()))
         .title("Vault")
-        .inner_size(WIDTH as f64, ROW as f64)
+        .inner_size(WIDTH as f64, (HEAD + ROW + EDGE) as f64)
         .decorations(false)
         .resizable(false)
         .shadow(false)
+        .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
         .visible(false)
@@ -336,6 +236,9 @@ pub fn start(app: AppHandle, fill: Arc<Fill>) {
     let Ok(window) = built else { return };
     no_activate(&window);
     *fill.window.lock().unwrap() = Some(window);
+    // A test run against a window that is not in front never listens to the keyboard or mouse.
+    HOOKS_WANTED.store(fill.index.lock().unwrap().is_some() && test_file().is_none(), Ordering::Relaxed);
+    start_hooks();
     std::thread::spawn(move || watch(app, fill));
 }
 
@@ -343,187 +246,208 @@ fn no_activate(window: &WebviewWindow) {
     let Ok(hwnd) = window.hwnd() else { return };
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(
-            hwnd,
-            GWL_EXSTYLE,
-            style | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize,
-        );
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize);
     }
 }
 
+// ------------------------------------------------------------------ test runs (debug builds)
+/// Debug builds only: `VAULT_APPFILL_TEST=<file>` names a file with `hwnd=<window>` and `focus=<AutomationId>`.
+/// The helper then treats that window as the one in front and that box as focused, so the list can be
+/// tried against a real app on another monitor without taking the keyboard, the mouse or the focus.
+#[cfg(debug_assertions)]
+fn test_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("VAULT_APPFILL_TEST").map(Into::into)
+}
+#[cfg(not(debug_assertions))]
+fn test_file() -> Option<std::path::PathBuf> {
+    None
+}
+
+fn test_target(automation: &IUIAutomation) -> Option<(HWND, Option<IUIAutomationElement>)> {
+    let text = std::fs::read_to_string(test_file()?).ok()?;
+    let get = |k: &str| text.lines().find_map(|l| l.trim().strip_prefix(k).map(str::trim).map(str::to_string));
+    let hwnd = HWND(get("hwnd=")?.parse::<isize>().ok()? as *mut core::ffi::c_void);
+    let id = get("focus=").unwrap_or_default();
+    let focus = (!id.is_empty()).then(|| unsafe {
+        let root = automation.ElementFromHandle(hwnd).ok()?;
+        let all = root.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition().ok()?).ok()?;
+        (0..all.Length().unwrap_or(0)).filter_map(|i| all.GetElement(i).ok()).find(|e| e.CurrentAutomationId().map(|a| a.to_string() == id).unwrap_or(false))
+    }).flatten();
+    Some((hwnd, focus))
+}
+
+// ------------------------------------------------------------------ input hooks
+/// Low-level hooks on their own thread with a real message loop, so they answer at once and never slow
+/// down typing anywhere. They count and pass everything on.
+/// They are on only while Vault is unlocked with filling in apps turned on (`HOOKS_WANTED`); a timer on
+/// the same thread puts them on and takes them off.
+fn start_hooks() {
+    std::thread::spawn(|| unsafe {
+        let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+        let mut hooks: Option<(Option<HHOOK>, Option<HHOOK>)> = None;
+        let _ = SetTimer(None, 0, 400, None);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let want = HOOKS_WANTED.load(Ordering::Relaxed);
+            if want && hooks.is_none() {
+                let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0).ok();
+                let keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_proc), module, 0).ok();
+                hooks = Some((mouse, keys));
+            } else if !want {
+                if let Some((mouse, keys)) = hooks.take() {
+                    for h in [mouse, keys].into_iter().flatten() {
+                        let _ = UnhookWindowsHookEx(h);
+                    }
+                }
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+}
+
+unsafe extern "system" fn key_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let message = w.0 as u32;
+    if code >= 0 && (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) {
+        let key = &*(l.0 as *const KBDLLHOOKSTRUCT);
+        match key.vkCode {
+            0x1b => {
+                ESCAPES.fetch_add(1, Ordering::Release);
+            }
+            // Backspace, Delete, space, digits, letters, the number pad, punctuation. Vault's own typed
+            // fill is injected: that is not the person typing.
+            0x08 | 0x2e | 0x20 | 0x30..=0x5a | 0x60..=0x6f | 0xba..=0xe2 if key.flags.0 & LLKHF_INJECTED.0 == 0 => {
+                KEYS.fetch_add(1, Ordering::Release);
+            }
+            _ => {}
+        }
+    }
+    CallNextHookEx(None, code, w, l)
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0 && [WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN].contains(&(w.0 as u32)) {
+        let click = &*(l.0 as *const MSLLHOOKSTRUCT);
+        CLICK_X.store(click.pt.x, Ordering::Relaxed);
+        CLICK_Y.store(click.pt.y, Ordering::Relaxed);
+        CLICKS.fetch_add(1, Ordering::Release);
+    }
+    CallNextHookEx(None, code, w, l)
+}
+
+// ------------------------------------------------------------------ the watcher
 fn watch(app: AppHandle, fill: Arc<Fill>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let automation =
-        unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
-            .ok();
+    let automation = unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok();
     let mut shown: Option<Shown> = None;
     let mut scan: Option<Scan> = None;
     let mut capture: Option<Capture> = None;
-    let mut hidden_for = String::new();
-    let mut password_focus_key = String::new();
-    let mut password_filled_for = String::new();
-    let mut password_filled_seen = false;
+    let mut filled: Option<Filled> = None;
+    // The box clicked away from / Esc'd: quiet until the focus moves to another box.
+    let mut dismissed = String::new();
+    // Password boxes the person typed in (or Vault filled) that hide their text (WPF's PasswordBox).
+    let mut typed: HashSet<String> = HashSet::new();
+    let mut last_login: HashMap<String, String> = HashMap::new();
+    let (mut clicks_seen, mut escapes_seen) = (CLICKS.load(Ordering::Acquire), ESCAPES.load(Ordering::Acquire));
+    let mut keys_at_focus = KEYS.load(Ordering::Acquire);
+    let mut last_target = 0isize;
+    let mut last_line = String::new();
+    // Whether the sign-in form of the window in front was looked at as it first appeared.
+    let mut judged = false;
 
     loop {
-        let input_watch = PASSWORD_INPUT_TRACKING.load(Ordering::Relaxed);
-        std::thread::sleep(Duration::from_millis(if shown.is_some() || input_watch {
-            80
-        } else {
-            260
-        }));
-        if shown.is_some() || PASSWORD_INPUT_TRACKING.load(Ordering::Relaxed) {
-            pump_messages();
-        }
+        std::thread::sleep(Duration::from_millis(if shown.is_some() { 110 } else { 250 }));
 
-        if shown.is_some() {
-            let key = NAV_KEY.swap(0, Ordering::Acquire);
-            if key != 0 {
-                if let Some(window) = fill.window.lock().unwrap().as_ref() {
-                    let _ = window.emit("fill-nav", key);
+        // Esc, or a press anywhere but the list and its box: close, and that box stays quiet.
+        let escapes = ESCAPES.load(Ordering::Acquire);
+        let clicks = CLICKS.load(Ordering::Acquire);
+        let pressed_away = clicks != clicks_seen
+            && shown.as_ref().is_some_and(|s| {
+                let (x, y) = (CLICK_X.load(Ordering::Relaxed), CLICK_Y.load(Ordering::Relaxed));
+                !s.popup.contains(x, y) && !s.anchor.contains(x, y)
+            });
+        let escaped = escapes != escapes_seen && shown.is_some();
+        let away = escaped || pressed_away || fill.take_hide();
+        clicks_seen = clicks;
+        escapes_seen = escapes;
+        if away {
+            trace!("away: escape={escaped} pressed_away={pressed_away}");
+            if let Some(s) = shown.take() {
+                dismissed = s.field;
+                if matches!(s.kind, ShownKind::Save { .. }) {
+                    capture = None;
                 }
             }
+            fill.close();
         }
 
-        if ESC_PRESSED.swap(false, Ordering::Relaxed) && shown.is_some() {
-            hidden_for = scan.as_ref().map(Scan::focused_key).unwrap_or_default();
-            fill.close();
-            shown = None;
-            scan = None;
-            capture = None;
-        }
-        if MOUSE_PRESSED.swap(false, Ordering::Acquire) && shown.is_some() {
-            let point = POINT {
-                x: MOUSE_X.load(Ordering::Relaxed),
-                y: MOUSE_Y.load(Ordering::Relaxed),
-            };
-            let popup_rect = fill.popup_hwnd().and_then(|h| {
-                let mut rect = RECT::default();
-                if unsafe { GetWindowRect(HWND(h as *mut core::ffi::c_void), &mut rect) }.is_ok() {
-                    Some(rect)
-                } else {
-                    None
-                }
-            });
-            let over_popup = popup_rect.is_some_and(|r| {
-                point.x >= r.left && point.x < r.right && point.y >= r.top && point.y < r.bottom
-            });
-            if !over_popup {
-                hidden_for = scan.as_ref().map(Scan::focused_key).unwrap_or_default();
-                fill.close();
-                shown = None;
-                scan = None;
-            }
-        }
-
-        if fill.take_hide() {
-            hidden_for = scan.as_ref().map(Scan::focused_key).unwrap_or_default();
-            fill.close();
-            shown = None;
-            scan = None;
-            capture = None;
-        }
         let index = fill.index.lock().unwrap().clone();
         let Some(index) = index else {
             fill.close();
             shown = None;
             scan = None;
+            capture = None;
             continue;
         };
-        let Some(automation) = automation.as_ref() else {
-            continue;
-        };
+        let Some(automation) = automation.as_ref() else { continue };
 
-        // A click in the popup: fill from the form in front, or keep what was typed.
+        // A click in the popup: fill the login or the code, or keep what was typed.
         let pick = fill.pick.lock().unwrap().take();
+        let code = fill.code.lock().unwrap().take();
         let save_click = std::mem::take(&mut *fill.save.lock().unwrap());
-        if pick.is_some() || save_click {
+        if pick.is_some() || code.is_some() || save_click {
             if let Some(now) = shown.take() {
-                let target = now.target;
-                match (now.kind, pick) {
-                    (ShownKind::Fill { form, fields, .. }, Some(id)) => {
-                        if let Some(login) = index.logins.iter().find(|l| l.id == id) {
-                            fill_form(&form, &fields, login);
-                            password_filled_for = form
-                                .password
-                                .map(|i| format!("{target}|{i}"))
-                                .unwrap_or_default();
-                            password_filled_seen = false;
-                            let _ = app.emit_to("main", "fill-used", id);
+                match now.kind {
+                    ShownKind::Logins { form, fields, exe } => {
+                        if let Some(login) = pick.and_then(|id| index.logins.iter().find(|l| l.id == id)) {
+                            let name = fill_form(&form, &fields, login);
+                            filled = Some(Filled { target: now.target, user: name });
+                            if let Some(i) = form.password {
+                                typed.insert(format!("{}|{i}", now.target));
+                            }
+                            last_login.insert(exe, login.id.clone());
+                            let _ = app.emit_to("main", "fill-used", login.id.clone());
                         }
                     }
-                    (
-                        ShownKind::Fill {
-                            form,
-                            fields,
-                            exe,
-                            title,
-                        },
-                        None,
-                    ) => {
-                        // "Save this login": the values typed into the form still in front.
-                        if save_click {
-                            let user = form
-                                .user
-                                .and_then(|i| fields.get(i))
-                                .and_then(|e| unsafe { value_of(e) })
-                                .unwrap_or_default();
-                            let pass = form
-                                .password
-                                .and_then(|i| fields.get(i))
-                                .and_then(|e| unsafe { value_of(e) })
-                                .unwrap_or_default();
-                            if !pass.is_empty() {
-                                let name = autofill::save_name(&index, &exe, &title);
-                                let url = index
-                                    .site_for_app(&exe)
-                                    .map(|s| format!("https://{s}"))
-                                    .unwrap_or_default();
-                                let _ = app.emit_to("main", "fill-save", serde_json::json!({ "name": name, "url": url, "user": user, "password": pass }));
+                    ShownKind::Codes { field, exe } => {
+                        if let Some((id, code)) = code {
+                            set_value(&field, &code);
+                            dismissed = now.field;
+                            if index.logins.iter().any(|l| l.id == id) {
+                                last_login.insert(exe, id.clone());
+                                let _ = app.emit_to("main", "fill-used", id);
                             }
                         }
                     }
-                    (
-                        ShownKind::Save {
-                            name,
-                            url,
-                            user,
-                            pass,
-                        },
-                        _,
-                    ) => {
-                        let _ = app.emit_to("main", "fill-save", serde_json::json!({ "name": name, "url": url, "user": user, "password": pass }));
+                    ShownKind::Save { name, url, exe, user, pass } => {
+                        if save_click {
+                            let _ = app.emit_to("main", "fill-save", serde_json::json!({ "name": name, "url": url, "app": exe, "username": user, "password": pass }));
+                        }
+                        capture = None;
                     }
                 }
             }
             fill.close();
             scan = None;
-            password_focus_key.clear();
-            capture = None;
             continue;
         }
 
-        let hwnd = unsafe { GetForegroundWindow() };
-        if !hwnd.0.is_null() && shown.as_ref().is_some_and(|s| s.target != hwnd.0 as isize) {
-            fill.close();
-            shown = None;
-            password_focus_key.clear();
-            password_filled_for.clear();
-            password_filled_seen = false;
-        }
-        // The popup itself in front (a click on it, on a window that never activates): keep it up and
-        // wait for the pick that click sent.
+        let test = test_target(automation);
+        let hwnd = test.as_ref().map(|t| t.0).unwrap_or_else(|| unsafe { GetForegroundWindow() });
+        // The popup itself in front (a click on it): keep it up and wait for the pick that click sent.
         if fill.popup_hwnd() == Some(hwnd.0 as isize) {
             continue;
+        }
+        if shown.as_ref().is_some_and(|s| s.target != hwnd.0 as isize) {
+            fill.close();
+            shown = None;
         }
         if hwnd.0.is_null() || is_ours(&app, hwnd) {
             fill.close();
             shown = None;
             scan = None;
-            password_focus_key.clear();
-            password_filled_for.clear();
-            password_filled_seen = false;
             continue;
         }
         let exe = process_exe(hwnd);
@@ -531,318 +455,217 @@ fn watch(app: AppHandle, fill: Arc<Fill>) {
             fill.close();
             shown = None;
             scan = None;
-            password_focus_key.clear();
-            password_filled_for.clear();
-            password_filled_seen = false;
             continue;
+        }
+        let fresh_window = last_target != hwnd.0 as isize;
+        if fresh_window {
+            last_target = hwnd.0 as isize;
+            typed.clear();
+            filled = None;
+            judged = false;
         }
         let title = window_title(hwnd);
 
-        let focused = unsafe { automation.GetFocusedElement() }.ok();
+        let focused = match test {
+            Some((_, focus)) => focus,
+            None => unsafe { automation.GetFocusedElement() }.ok(),
+        };
         let Some(focused) = focused else {
             fill.close();
             shown = None;
             scan = None;
-            password_focus_key.clear();
-            password_filled_for.clear();
-            password_filled_seen = false;
             continue;
         };
         let same_focus = scan.as_ref().is_some_and(|s| {
             s.hwnd == hwnd.0 as isize
-                && s.focused.as_ref().is_some_and(|f| {
-                    unsafe { automation.CompareElements(f, &focused) }
-                        .map(|b| b.as_bool())
-                        .unwrap_or(false)
-                })
+                && s.focused.as_ref().is_some_and(|f| unsafe { automation.CompareElements(f, &focused) }.map(|b| b.as_bool()).unwrap_or(false))
         });
         if !same_focus {
-            let previous_focus_key = scan.as_ref().map(Scan::focused_key).unwrap_or_default();
             scan = unsafe { scan_window(automation, hwnd, &focused) };
-            let next_focus_key = scan.as_ref().map(Scan::focused_key).unwrap_or_default();
-            if password_filled_seen
-                && previous_focus_key == password_filled_for
-                && next_focus_key != password_filled_for
-            {
-                password_filled_for.clear();
-                password_filled_seen = false;
-            }
-            if next_focus_key != password_focus_key {
-                password_focus_key = next_focus_key;
-                PASSWORD_INPUT_SEEN.store(false, Ordering::Relaxed);
-            }
-            // A different window or field is a fresh focus, so a prior dismissal no longer applies.
-            if scan.as_ref().is_some_and(|s| s.focused_key() != hidden_for) {
-                hidden_for.clear();
+            keys_at_focus = KEYS.load(Ordering::Acquire);
+            // A different box is not "not now" any more.
+            if scan.as_ref().map(Scan::focused_key).unwrap_or_default() != dismissed {
+                dismissed.clear();
             }
             capture = capture.filter(|c| c.exe == exe && c.at.elapsed() < SAVE_FOR);
         }
         let Some(scan_now) = scan.as_ref() else {
-            fill.watch_password_input(false);
-            offer_save(&fill, &index, &exe, &title, capture.as_ref(), &mut shown);
+            offer_save(&fill, &index, hwnd, &exe, &title, &Ui::default(), capture.as_ref(), &mut shown);
             continue;
         };
-
-        let logins = index.logins_for_app(&exe);
-        let Some(form) = autofill::classify(&scan_now.fields) else {
-            // The form is gone (signed in) or this is not one.
-            fill.watch_password_input(false);
-            offer_save(&fill, &index, &exe, &title, capture.as_ref(), &mut shown);
-            continue;
-        };
-
-        // A 2FA code box is not filled on Windows.
-        if scan_now.focused_is_otp() {
-            fill.close();
-            shown = None;
-            capture = None;
-            continue;
+        let key = scan_now.focused_key();
+        // Typing in a password box that hides its text: it has something in it now.
+        if KEYS.load(Ordering::Acquire) != keys_at_focus && scan_now.focused_index.is_some_and(|i| scan_now.fields[i].is_password) {
+            typed.insert(key.clone());
         }
-        // Only show while a login box has focus. Passwords already present (including a saved
-        // login prefilled by the target app) must never be covered by suggestions.
-        let Some(focused_index) = scan_now.focused_index else {
-            fill.watch_password_input(false);
+        let Some(window) = window_rect(hwnd) else {
             fill.close();
             shown = None;
             continue;
         };
-        if form.user != Some(focused_index) && form.password != Some(focused_index) {
-            fill.watch_password_input(false);
-            fill.close();
-            shown = None;
-            continue;
-        }
-        remember_capture(&mut capture, &exe, scan_now, &form);
-        let typed_user = form
-            .user
-            .and_then(|i| scan_now.value_at(i))
-            .unwrap_or_default();
-        let exact_saved_user = login_exactly_matches_user(&logins, &typed_user);
-        let password_value = form.password.and_then(|i| scan_now.value_at(i));
-        if form.user == Some(focused_index) && exact_saved_user {
-            fill.close();
-            shown = None;
-            continue;
-        }
+        let ui = scan_now.ui_now(window);
 
-        let password_is_unreadable = form.password == Some(focused_index)
-            && scan_now.fields.get(focused_index).is_some_and(|field| {
-                password_value_is_unreadable(field, password_value.as_deref())
-            });
-        let focused_key = scan_now.focused_key();
-        let mut password_filled_by_vault =
-            !password_filled_for.is_empty() && password_filled_for == focused_key;
-        if password_filled_by_vault {
-            password_filled_seen = true;
-            if PASSWORD_INPUT_SEEN.load(Ordering::Relaxed) {
-                // A real keystroke after Vault's fill means the user has taken over this field.
-                password_filled_for.clear();
-                password_filled_seen = false;
-                password_filled_by_vault = false;
-            }
-        }
-        let password_keyboard_ready = fill.watch_password_input(password_is_unreadable);
-        let password_user_typed = password_is_unreadable
-            && password_keyboard_ready
-            && PASSWORD_INPUT_SEEN.load(Ordering::Relaxed);
-        let password_typed = password_has_content(
-            password_value.as_deref(),
-            password_is_unreadable,
-            password_user_typed,
-            password_filled_by_vault,
-        );
-
-        if !password_can_offer(
-            password_is_unreadable,
-            password_keyboard_ready,
-            password_user_typed,
-            password_filled_by_vault,
-        ) {
-            // WPF PasswordBox and similar controls hide their value from UIA. Until a key is typed
-            // since focus (or Vault just filled this field), an empty and a prefilled box look the
-            // same. Stay hidden instead of treating the protected value as empty.
-            if shown.is_some() {
+        // A 2FA code box: the codes for this app, until one is picked or something is typed.
+        if autofill::is_code_box(&scan_now.fields, &title) {
+            let empty = scan_now.focused_index.and_then(|i| scan_now.value_at(i)).is_none_or(|v| v.trim().is_empty());
+            let codes = index.codes_for_app(&exe, last_login.get(&exe).map(String::as_str));
+            let (Some(anchor), Some(field)) = (scan_now.focused_anchor(), scan_now.focused.clone()) else {
                 fill.close();
                 shown = None;
-                let _ = fill.watch_password_input(true);
+                continue;
+            };
+            if !empty || dismissed == key || codes.is_empty() {
+                fill.close();
+                shown = None;
+                continue;
             }
-            continue;
-        }
-        if form.password == Some(focused_index) && password_typed && !password_is_unreadable {
-            fill.close();
-            shown = None;
-            continue;
-        }
-        if !hidden_for.is_empty() && hidden_for == scan_now.focused_key() {
-            fill.close();
-            shown = None;
-            continue;
-        }
-        if logins.is_empty() {
-            fill.close();
-            shown = None;
-            offer_save(&fill, &index, &exe, &title, capture.as_ref(), &mut shown);
+            let rows: Vec<serde_json::Value> = codes
+                .iter()
+                .take(MAX_ROWS)
+                .map(|c| serde_json::json!({ "kind": "code", "id": c.id, "title": c.title, "sub": c.sub, "otp": c.otp }))
+                .collect();
+            present(&fill, &mut shown, hwnd, key, anchor, window, &ui, "2FA code", rows, ShownKind::Codes { field, exe: exe.clone() });
             continue;
         }
 
-        // A protected value can mark the field as typed, but Vault cannot save text UIA hides.
-        let password_readable_and_typed = password_value
-            .as_deref()
-            .is_some_and(|v| !v.trim().is_empty());
-        let save_row = password_typed
-            && password_readable_and_typed
-            && !scan_now.user_is_saved(&logins, &form);
-        let rows: Vec<Row> = logins
-            .iter()
-            .filter(|l| {
-                if form.user == Some(focused_index) {
-                    login_matches_user(l, &typed_user)
-                } else {
-                    login_matches_password(l, &logins, &typed_user)
+        let Some(form) = autofill::classify(&scan_now.fields) else {
+            // The form is gone (signed in) or this is not one; a pick's quiet ends with it.
+            filled = None;
+            judged = false;
+            offer_save(&fill, &index, hwnd, &exe, &title, &ui, capture.as_ref(), &mut shown);
+            continue;
+        };
+        remember_capture(&mut capture, &exe, scan_now, &form);
+        let focus = match scan_now.focused_index {
+            Some(i) if form.user == Some(i) => Focus::User,
+            Some(i) if form.password == Some(i) => Focus::Password,
+            _ => {
+                fill.close();
+                shown = None;
+                continue;
+            }
+        };
+        let user_value = form.user.and_then(|i| scan_now.value_at(i));
+        let user_text = user_value.clone().unwrap_or_default();
+        let password_filled = form.password.is_some_and(|i| {
+            let value = scan_now.value_at(i).unwrap_or_default();
+            !value.is_empty() || (scan_now.fields[i].is_password && typed.contains(&format!("{}|{i}", scan_now.hwnd)))
+        });
+
+        // A sign-in the app filled in itself (a saved password, as XIVLauncher keeps it): the name is there
+        // when the window is first seen and the password box shows nothing Vault may read. Quiet, as after
+        // a pick, until the name changes.
+        if !judged {
+            judged = true;
+            let hidden_password = form.password.is_some_and(|i| scan_now.fields[i].is_password && scan_now.value_at(i).unwrap_or_default().is_empty());
+            if hidden_password && !user_text.trim().is_empty() && filled.is_none() {
+                trace!("{key} saved sign-in: name already there, password unreadable");
+                filled = Some(Filled { target: scan_now.hwnd, user: user_text.clone() });
+            }
+        }
+        // After a pick: stay away while the name Vault put there is still there.
+        if let Some(f) = filled.as_ref().filter(|f| f.target == scan_now.hwnd) {
+            let changed = user_value.as_deref().is_some_and(|v| !v.trim().eq_ignore_ascii_case(f.user.trim()));
+            if changed {
+                filled = None;
+                if let Some(i) = form.password {
+                    typed.remove(&format!("{}|{i}", scan_now.hwnd));
                 }
-            })
-            .take(5)
-            .map(|l| {
-                let (title, sub) = autofill::row_for(l, form.email_field);
-                let site = index
-                    .site_for_app(&exe)
-                    .map(str::to_string)
-                    .or_else(|| l.hosts.first().map(|host| index.site_key(host)))
-                    .unwrap_or_default();
-                Row {
-                    id: l.id.clone(),
-                    title,
-                    sub,
-                    site,
-                }
-            })
-            .collect();
+            } else {
+                fill.close();
+                shown = None;
+                continue;
+            }
+        }
+        if dismissed == key {
+            fill.close();
+            shown = None;
+            continue;
+        }
+
+        let logins = index.logins_for_app(&exe);
+        let fits = autofill::suggest(&logins, focus, &user_text, password_filled);
+        let line = format!("{key} {focus:?} user={user_text:?} password_filled={password_filled} fits={}", fits.len());
+        if line != last_line {
+            trace!("{line}");
+            last_line = line;
+        }
         let Some(anchor) = scan_now.focused_anchor() else {
             fill.close();
             shown = None;
             continue;
         };
-        let mut target = RECT::default();
-        if unsafe { GetWindowRect(hwnd, &mut target) }.is_err() {
+        if fits.is_empty() {
             fill.close();
             shown = None;
             continue;
         }
-        let protected = scan_now.protected_rects(&form, focused_index);
-        let protected_sig = protected
+        let rows: Vec<serde_json::Value> = fits
             .iter()
-            .map(|r| format!("{},{},{},{}", r.left, r.top, r.right, r.bottom))
-            .collect::<Vec<_>>()
-            .join(";");
-        let sig = format!(
-            "fill|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            hwnd.0 as isize,
-            anchor.left,
-            anchor.top,
-            anchor.right,
-            anchor.bottom,
-            target.left,
-            target.top,
-            target.right,
-            target.bottom,
-            save_row,
-            rows.iter()
-                .map(|r| r.id.as_str())
-                .collect::<Vec<_>>()
-                .join(","),
-            protected_sig
-        );
-        if shown.as_ref().is_some_and(|s| s.sig == sig) {
-            continue;
-        }
-        let shown_now = show(&fill, &rows, save_row, anchor, target, &protected, "fill");
-        if !shown_now {
-            fill.close();
-            shown = None;
-            continue;
-        }
-        shown = Some(Shown {
-            sig,
-            target: hwnd.0 as isize,
-            kind: ShownKind::Fill {
-                form,
-                fields: scan_now.elements.clone(),
-                exe: exe.clone(),
-                title: title.clone(),
-            },
-        });
+            .take(MAX_ROWS)
+            .map(|l| {
+                let (title, sub) = autofill::row_for(l);
+                serde_json::json!({ "kind": "login", "id": l.id, "title": title, "sub": sub })
+            })
+            .collect();
+        let kind = ShownKind::Logins { form, fields: scan_now.elements.clone(), exe: exe.clone() };
+        present(&fill, &mut shown, hwnd, key, anchor, window, &ui, "sign in", rows, kind);
     }
 }
 
-unsafe extern "system" fn keyboard_hook_proc(
-    code: i32,
-    message: windows::Win32::Foundation::WPARAM,
-    data: windows::Win32::Foundation::LPARAM,
-) -> windows::Win32::Foundation::LRESULT {
-    if code >= 0 {
-        let key = *(data.0 as *const windows::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT);
-        let message = message.0 as u32;
-        let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-        let navigation = match key.vkCode {
-            VK_UP => Some(1),
-            VK_DOWN => Some(2),
-            VK_RETURN => Some(3),
-            _ => None,
-        };
-        if OVERLAY_ACTIVE.load(Ordering::Relaxed)
-            && navigation.is_some()
-            && matches!(
-                message,
-                WM_KEYDOWN | WM_SYSKEYDOWN | windows::Win32::UI::WindowsAndMessaging::WM_KEYUP | windows::Win32::UI::WindowsAndMessaging::WM_SYSKEYUP
-            )
-        {
-            if down {
-                NAV_KEY.store(navigation.unwrap(), Ordering::Release);
-            }
-            return windows::Win32::Foundation::LRESULT(1);
+/// Place and show the list, or leave it as it is when nothing changed. Nowhere free to put it: hidden.
+#[allow(clippy::too_many_arguments)]
+fn present(
+    fill: &Fill,
+    shown: &mut Option<Shown>,
+    target: HWND,
+    field: String,
+    anchor: Rect,
+    window: Rect,
+    ui: &Ui,
+    head: &str,
+    rows: Vec<serde_json::Value>,
+    kind: ShownKind,
+) {
+    // The monitor's scale, not the app's: a DPI-unaware app (XIVLauncher by default) always reports 100%.
+    let scale = monitor_scale(target);
+    let px = |v: i32| (v as f64 * scale).round() as i32;
+    let (w, h) = (px(WIDTH), px(HEAD + ROW * rows.len() as i32 + EDGE));
+    let screen = work_area(target);
+    let placed = autofill::place(anchor, window, screen, w, h, &ui.all, px(GAP)).or_else(|| autofill::place(anchor, window, screen, w, h, &ui.controls, px(GAP)));
+    let Some((x, y)) = placed else {
+        trace!("no free place: anchor={anchor:?} window={window:?}");
+        fill.close();
+        *shown = None;
+        return;
+    };
+    let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+    let sig = format!("{head}|{x},{y},{w},{h}|{}", ids.join(","));
+    let popup = Rect::at(x, y, w, h);
+    if shown.as_ref().is_some_and(|s| s.sig == sig) && fill.visible.load(Ordering::Relaxed) {
+        if let Some(s) = shown.as_mut() {
+            s.anchor = anchor;
+            s.kind = kind;
         }
-        if down && key.vkCode as usize == VK_ESCAPE {
-            ESC_PRESSED.store(true, Ordering::Relaxed);
-        }
-        if down
-            && PASSWORD_INPUT_TRACKING.load(Ordering::Relaxed)
-            && matches!(key.vkCode, VK_BACK | VK_DELETE | 0x20..=0x5a | 0x60..=0x6f | 0xba..=0xe2 | 0xe7)
-        {
-            PASSWORD_INPUT_SEEN.store(true, Ordering::Relaxed);
-        }
+        return;
     }
-    CallNextHookEx(None, code, message, data)
-}
-
-unsafe extern "system" fn mouse_hook_proc(
-    code: i32,
-    message: windows::Win32::Foundation::WPARAM,
-    data: windows::Win32::Foundation::LPARAM,
-) -> windows::Win32::Foundation::LRESULT {
-    if code >= 0 && [WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN].contains(&(message.0 as u32)) {
-        let click = *(data.0 as *const MSLLHOOKSTRUCT);
-        MOUSE_X.store(click.pt.x, Ordering::Relaxed);
-        MOUSE_Y.store(click.pt.y, Ordering::Relaxed);
-        MOUSE_PRESSED.store(true, Ordering::Release);
-    }
-    CallNextHookEx(None, code, message, data)
-}
-
-fn pump_messages() {
-    let mut msg = MSG::default();
-    while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() } {
+    let window_handle = fill.window.lock().unwrap().clone();
+    let Some(popup_window) = window_handle else { return };
+    let _ = popup_window.emit("fill-rows", serde_json::json!({ "head": head, "rows": rows }));
+    let _ = popup_window.set_position(PhysicalPosition::new(x, y));
+    let _ = popup_window.set_size(PhysicalSize::new(w as u32, h as u32));
+    if let Ok(hwnd) = popup_window.hwnd() {
         unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
     }
+    fill.visible.store(true, Ordering::Relaxed);
+    *shown = Some(Shown { sig, target: target.0 as isize, field, popup, anchor, kind });
 }
 
 fn is_ours(app: &AppHandle, hwnd: HWND) -> bool {
     // The popup is handled before this (a click on it must not close it); these are Vault's other windows.
-    app.webview_windows()
-        .iter()
-        .any(|(label, w)| label != POPUP && w.hwnd().map(|h| h.0 == hwnd.0).unwrap_or(false))
+    app.webview_windows().iter().any(|(label, w)| label != POPUP && w.hwnd().map(|h| h.0 == hwnd.0).unwrap_or(false))
 }
 
 fn process_exe(hwnd: HWND) -> String {
@@ -851,29 +674,15 @@ fn process_exe(hwnd: HWND) -> String {
     if pid == 0 {
         return String::new();
     }
-    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
-        return String::new();
-    };
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { return String::new() };
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
-    let ok = unsafe {
-        QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_FORMAT(0),
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-    }
-    .is_ok();
+    let ok = unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_FORMAT(0), PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok();
     let _ = unsafe { CloseHandle(handle) };
     if !ok {
         return String::new();
     }
-    String::from_utf16_lossy(&buf[..len as usize])
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase()
+    String::from_utf16_lossy(&buf[..len as usize]).rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase()
 }
 
 fn window_title(hwnd: HWND) -> String {
@@ -882,140 +691,142 @@ fn window_title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len.max(0) as usize])
 }
 
-/// The edit boxes of the window in front, with what UI Automation says about them (never their text).
+fn rect(r: RECT) -> Rect {
+    Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+/// The window as it is seen (without the invisible resize border Windows 10/11 adds around it).
+fn window_rect(hwnd: HWND) -> Option<Rect> {
+    let mut r = RECT::default();
+    let seen = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32) };
+    if seen.is_err() && unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {
+        return None;
+    }
+    Some(rect(r)).filter(|r| r.right > r.left && r.bottom > r.top)
+}
+
+fn monitor_scale(hwnd: HWND) -> f64 {
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let (mut x, mut y) = (96u32, 96u32);
+    if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) }.is_err() {
+        x = 96;
+    }
+    x.max(96) as f64 / 96.0
+}
+
+fn work_area(hwnd: HWND) -> Rect {
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        rect(info.rcWork)
+    } else {
+        Rect { left: 0, top: 0, right: 1920, bottom: 1080 }
+    }
+}
+
+/// What the list must not cover: every control and text, and (when nothing is free of those) the
+/// controls alone - the things that can be clicked or typed in.
+#[derive(Default)]
+struct Ui {
+    all: Vec<Rect>,
+    controls: Vec<Rect>,
+}
+
+/// The boxes of the window in front, with what UI Automation says about them, and where its controls
+/// and text are (so the list can stay off them).
 struct Scan {
     hwnd: isize,
     fields: Vec<Field>,
     elements: Vec<IUIAutomationElement>,
     focused: Option<IUIAutomationElement>,
     focused_index: Option<usize>,
-    action_elements: Vec<IUIAutomationElement>,
+    /// Controls and text, as offsets from the window's top-left when scanned (the window may move), and
+    /// whether each can be clicked or typed in.
+    ui: Vec<(Rect, bool)>,
+    window: Rect,
 }
 
 impl Scan {
-    fn protected_rects(&self, form: &Form, focused_index: usize) -> Vec<RECT> {
-        let mut rects = self.action_rects();
-        for index in [form.user, form.password].into_iter().flatten() {
-            if index == focused_index {
-                continue;
-            }
-            let Some(element) = self
-                .fields
-                .get(index)
-                .and_then(|field| self.elements.get(field.index))
-            else {
-                continue;
-            };
-            if let Ok(rect) = unsafe { element.CurrentBoundingRectangle() } {
-                if rect.right > rect.left && rect.bottom > rect.top {
-                    rects.push(rect);
-                }
-            }
-        }
-        rects
-    }
-
-    fn action_rects(&self) -> Vec<RECT> {
-        self.action_elements
-            .iter()
-            .filter_map(|e| unsafe { e.CurrentBoundingRectangle().ok() })
-            .filter(|r| r.right > r.left && r.bottom > r.top)
-            .collect()
-    }
     fn focused_key(&self) -> String {
-        format!(
-            "{}|{}",
-            self.hwnd,
-            self.focused_index
-                .map(|i| i.to_string())
-                .unwrap_or_default()
-        )
+        format!("{}|{}", self.hwnd, self.focused_index.map(|i| i.to_string()).unwrap_or_default())
     }
     fn value_at(&self, field_index: usize) -> Option<String> {
         let f = self.fields.get(field_index)?;
         unsafe { value_of(self.elements.get(f.index)?) }
     }
-    fn focused_is_otp(&self) -> bool {
-        let Some(f) = self.focused_index.and_then(|i| self.fields.get(i)) else {
-            return false;
-        };
-        !f.is_password && OTP_WORDS.iter().any(|w| f.labels.contains(w))
-    }
-    fn user_is_saved(&self, logins: &[&autofill::Login], form: &Form) -> bool {
-        let Some(typed) = form.user.and_then(|i| self.value_at(i)) else {
-            return true;
-        };
-        let typed = typed.trim().to_ascii_lowercase();
-        if typed.is_empty() {
-            return true;
-        }
-        logins.iter().any(|l| {
-            l.username.eq_ignore_ascii_case(&typed) || l.email.eq_ignore_ascii_case(&typed)
-        })
-    }
-    fn focused_anchor(&self) -> Option<RECT> {
+    fn focused_anchor(&self) -> Option<Rect> {
         let e = self.elements.get(self.focused_index?)?;
-        unsafe { e.CurrentBoundingRectangle() }
-            .ok()
-            .filter(|r| r.right > r.left && r.bottom > r.top)
+        unsafe { e.CurrentBoundingRectangle() }.ok().map(rect).filter(|r| r.right > r.left && r.bottom > r.top)
+    }
+    /// The controls where they are now, after the window moved.
+    fn ui_now(&self, window: Rect) -> Ui {
+        let (dx, dy) = (window.left - self.window.left, window.top - self.window.top);
+        let mut ui = Ui::default();
+        for (r, control) in &self.ui {
+            let moved = Rect { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy };
+            if *control {
+                ui.controls.push(moved);
+            }
+            ui.all.push(moved);
+        }
+        ui
     }
 }
 
 unsafe fn value_of(element: &IUIAutomationElement) -> Option<String> {
-    let pattern: IUIAutomationValuePattern =
-        element.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+    let pattern: IUIAutomationValuePattern = element.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
     pattern.CurrentValue().ok().map(|v| v.to_string())
 }
 
-unsafe fn scan_window(
-    automation: &IUIAutomation,
-    hwnd: HWND,
-    focused: &IUIAutomationElement,
-) -> Option<Scan> {
+unsafe fn scan_window(automation: &IUIAutomation, hwnd: HWND, focused: &IUIAutomationElement) -> Option<Scan> {
+    let window = window_rect(hwnd)?;
     let root = automation.ElementFromHandle(hwnd).ok()?;
     let all = automation.CreateTrueCondition().ok()?;
-    let found = root.FindAll(TreeScope_Descendants, &all).ok()?;
+    // One round trip for every property read below, instead of one per property per element.
+    let cache = automation.CreateCacheRequest().ok()?;
+    for p in [
+        UIA_ControlTypePropertyId,
+        UIA_BoundingRectanglePropertyId,
+        UIA_IsOffscreenPropertyId,
+        UIA_IsEnabledPropertyId,
+        UIA_NamePropertyId,
+        UIA_AutomationIdPropertyId,
+        UIA_HelpTextPropertyId,
+        UIA_IsPasswordPropertyId,
+    ] {
+        let _ = cache.AddProperty(p);
+    }
+    let found = root.FindAllBuildCache(TreeScope_Descendants, &all, &cache).ok()?;
     let mut fields = Vec::new();
     let mut elements = Vec::new();
+    let mut ui = Vec::new();
     let mut focused_index = None;
     let mut focused_copy = None;
-    let mut action_elements = Vec::new();
-    let count = found.Length().unwrap_or(0).min(400);
+    let big = (window.right - window.left) as i64 * (window.bottom - window.top) as i64 * 2 / 5;
+    let count = found.Length().unwrap_or(0).min(800);
     for i in 0..count {
         let Ok(e) = found.GetElement(i) else { continue };
-        let Ok(kind) = e.CurrentControlType() else {
+        let Ok(kind) = e.CachedControlType() else { continue };
+        if e.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
             continue;
-        };
-        if kind == UIA_ButtonControlTypeId {
-            let name = [e.CurrentName(), e.CurrentAutomationId()]
-                .into_iter()
-                .filter_map(Result::ok)
-                .map(|part| part.to_string().to_ascii_lowercase())
-                .collect::<Vec<_>>()
-                .join(" ");
-            if ["login", "log in", "sign in", "signin", "play"]
-                .iter()
-                .any(|word| name.contains(word))
-            {
-                action_elements.push(e.clone());
+        }
+        if UI_KINDS.contains(&kind) {
+            if let Ok(r) = e.CachedBoundingRectangle() {
+                let r = rect(r);
+                if r.area() > 0 && r.area() < big {
+                    let control = kind != UIA_TextControlTypeId && kind != UIA_ImageControlTypeId;
+                    ui.push((Rect { left: r.left - window.left, top: r.top - window.top, right: r.right - window.left, bottom: r.bottom - window.top }, control));
+                }
             }
-            continue;
         }
         if kind != UIA_EditControlTypeId {
             continue;
         }
-        if e.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
-            continue;
-        }
-        if !e.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true) {
+        if !e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true) {
             continue;
         }
         let mut labels = String::new();
-        for part in [
-            e.CurrentName(),
-            e.CurrentAutomationId(),
-            e.CurrentHelpText(),
-        ] {
+        for part in [e.CachedName(), e.CachedAutomationId(), e.CachedHelpText()] {
             if let Ok(text) = part {
                 let text = text.to_string();
                 if !text.is_empty() {
@@ -1024,320 +835,85 @@ unsafe fn scan_window(
                 }
             }
         }
-        let is_password = e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false);
-        let is_focused = automation
-            .CompareElements(focused, &e)
-            .map(|b| b.as_bool())
-            .unwrap_or(false);
+        let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+        let is_focused = automation.CompareElements(focused, &e).map(|b| b.as_bool()).unwrap_or(false);
         let index = fields.len();
-        fields.push(Field {
-            index,
-            labels: labels.to_ascii_lowercase(),
-            is_password,
-            focused: is_focused,
-        });
+        fields.push(Field { index, labels: labels.to_ascii_lowercase(), is_password, focused: is_focused });
         elements.push(e);
         if is_focused {
             focused_index = Some(index);
             focused_copy = Some(elements[index].clone());
         }
     }
-    Some(Scan {
-        hwnd: hwnd.0 as isize,
-        fields,
-        elements,
-        focused: focused_copy,
-        focused_index,
-        action_elements,
-    })
+    Some(Scan { hwnd: hwnd.0 as isize, fields, elements, focused: focused_copy, focused_index, ui, window })
 }
 
 fn remember_capture(capture: &mut Option<Capture>, exe: &str, scan: &Scan, form: &Form) {
     let user = form.user.and_then(|i| scan.value_at(i)).unwrap_or_default();
-    let pass = form
-        .password
-        .and_then(|i| scan.value_at(i))
-        .unwrap_or_default();
-    if pass.len() >= 4 && !user.trim().is_empty() {
-        *capture = Some(Capture {
-            exe: exe.to_string(),
-            user: user.trim().to_string(),
-            pass,
-            at: Instant::now(),
-        });
+    let pass = form.password.and_then(|i| scan.value_at(i)).unwrap_or_default();
+    // A masked value ("••••") is not the password: only text the app lets Vault read is kept.
+    if pass.len() >= 4 && !pass.chars().all(|c| c == '•' || c == '*') && !user.trim().is_empty() {
+        *capture = Some(Capture { exe: exe.to_string(), user: user.trim().to_string(), pass, at: Instant::now() });
     }
 }
 
-/// After a sign-in (the form went away), a small "Save login?" instead of a list.
-fn offer_save(
-    fill: &Fill,
-    index: &Index,
-    exe: &str,
-    title: &str,
-    capture: Option<&Capture>,
-    shown: &mut Option<Shown>,
-) {
-    let Some(c) = capture else {
+/// After a sign-in (the form went away), a small "Save login?" beside the window instead of a list.
+#[allow(clippy::too_many_arguments)]
+fn offer_save(fill: &Fill, index: &Index, hwnd: HWND, exe: &str, title: &str, ui: &Ui, capture: Option<&Capture>, shown: &mut Option<Shown>) {
+    let fresh = capture.filter(|c| c.at.elapsed() <= SAVE_FOR && c.exe == exe);
+    let Some(c) = fresh else {
         fill.close();
         *shown = None;
         return;
     };
-    if c.at.elapsed() > SAVE_FOR || c.exe != exe {
+    if index.logins.iter().any(|l| l.email.eq_ignore_ascii_case(&c.user) || l.username.eq_ignore_ascii_case(&c.user)) {
         fill.close();
         *shown = None;
         return;
     }
-    if index
-        .logins
-        .iter()
-        .any(|l| l.email.eq_ignore_ascii_case(&c.user) || l.username.eq_ignore_ascii_case(&c.user))
-    {
+    let Some(window) = window_rect(hwnd) else {
         fill.close();
         *shown = None;
         return;
-    }
-    let hwnd = unsafe { GetForegroundWindow() };
-    let mut rect = RECT::default();
-    if hwnd.0.is_null() || unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
-        fill.close();
-        *shown = None;
-        return;
-    }
+    };
     let name = autofill::save_name(index, exe, title);
-    let url = index
-        .site_for_app(exe)
-        .map(|s| format!("https://{s}"))
-        .unwrap_or_default();
-    let sig = format!(
-        "save|{}|{}|{}|{}|{}|{}|{}",
-        hwnd.0 as isize, c.user, name, rect.left, rect.top, rect.right, rect.bottom
-    );
-    if shown.as_ref().is_some_and(|s| s.sig == sig) {
-        return;
-    }
-    let rows = vec![Row {
-        id: "__save".into(),
-        title: format!("Save login for {name}?"),
-        sub: c.user.clone(),
-        site: index.site_for_app(exe).unwrap_or_default().to_string(),
-    }];
-    let height = (rows.len() as i32 + 1) * ROW + 8;
-    let save_anchor = RECT {
-        left: rect.left + 8,
-        top: rect.bottom - height - 20,
-        right: rect.right - 8,
-        bottom: rect.bottom - height - 14,
-    };
-    if !show(fill, &rows, true, save_anchor, rect, &[], "save") {
-        fill.close();
-        *shown = None;
-        return;
-    }
-    *shown = Some(Shown {
-        sig,
-        target: hwnd.0 as isize,
-        kind: ShownKind::Save {
-            name,
-            url,
-            user: c.user.clone(),
-            pass: c.pass.clone(),
-        },
-    });
-}
-
-struct Row {
-    id: String,
-    title: String,
-    sub: String,
-    site: String,
-}
-
-fn login_matches_user(login: &autofill::Login, typed: &str) -> bool {
-    let typed = typed.trim();
-    if typed.is_empty() {
-        return true;
-    }
-    let typed = typed.to_lowercase();
-    let username = login.username.trim().to_lowercase();
-    let email = login.email.trim().to_lowercase();
-    (username != typed && email != typed)
-        && ([username.as_str(), email.as_str()]
-            .iter()
-            .any(|v| v.contains(&typed))
-            || login.name.to_lowercase().starts_with(&typed))
-}
-
-fn login_exactly_matches_user(logins: &[&autofill::Login], typed: &str) -> bool {
-    !typed.is_empty()
-        && logins
-            .iter()
-            .any(|l| l.username.eq_ignore_ascii_case(typed))
-}
-
-fn password_value_is_unreadable(field: &Field, value: Option<&str>) -> bool {
-    field.is_password && value.map_or(true, str::is_empty)
-}
-
-fn password_can_offer(
-    unreadable: bool,
-    keyboard_ready: bool,
-    user_typed: bool,
-    filled_by_vault: bool,
-) -> bool {
-    !unreadable || (keyboard_ready && user_typed && !filled_by_vault)
-}
-
-fn password_has_content(
-    value: Option<&str>,
-    unreadable: bool,
-    user_typed: bool,
-    filled_by_vault: bool,
-) -> bool {
-    value.is_some_and(|v| !v.trim().is_empty()) || (unreadable && user_typed) || filled_by_vault
-}
-
-fn login_matches_password(
-    login: &autofill::Login,
-    logins: &[&autofill::Login],
-    typed: &str,
-) -> bool {
-    if typed.is_empty() {
-        return true;
-    }
-    let typed = typed.to_lowercase();
-    let exact: Vec<&autofill::Login> = logins
-        .iter()
-        .copied()
-        .filter(|l| l.username.eq_ignore_ascii_case(&typed) || l.email.eq_ignore_ascii_case(&typed))
-        .collect();
-    if !exact.is_empty() {
-        return exact.iter().any(|l| l.id == login.id);
-    }
-    login.username.to_lowercase().starts_with(&typed)
-        || login.email.to_lowercase().starts_with(&typed)
-}
-
-fn show(
-    fill: &Fill,
-    rows: &[Row],
-    save_row: bool,
-    anchor: RECT,
-    target: RECT,
-    protected: &[RECT],
-    mode: &str,
-) -> bool {
-    let window = fill.window.lock().unwrap().clone();
-    let Some(window) = window else { return false };
-    if rows.is_empty() && !save_row {
-        return false;
-    }
-    let tall = (rows.len() as i32 + i32::from(save_row)) * ROW + 8;
-    let left = target.left + 8;
-    let right = target.right - 8;
-    let top = target.top + 8;
-    let bottom = target.bottom - 8;
-    let width = WIDTH.min(right - left);
-    let below = anchor.bottom + 6;
-    let above = anchor.top - tall - 6;
-    if width <= 0
-        || tall <= 8
-        || anchor.left < target.left
-        || anchor.right > target.right
-        || anchor.top < target.top
-        || anchor.bottom > target.bottom
-    {
-        return false;
-    }
-    let below_x = anchor.left.min(right - width).max(left);
-    let overlaps_protected = |x: i32, y: i32| {
-        let popup = RECT {
-            left: x,
-            top: y,
-            right: x + width,
-            bottom: y + tall,
-        };
-        protected.iter().any(|r| {
-            popup.left < r.right
-                && popup.right > r.left
-                && popup.top < r.bottom
-                && popup.bottom > r.top
-        })
-    };
-    let below_fits = below + tall <= bottom && !overlaps_protected(below_x, below);
-    let above_fits = above >= top && !overlaps_protected(below_x, above);
-    let side_vertical_fits = bottom - tall >= top;
-    let side_y = anchor.top.max(top).min(bottom - tall);
-    let right_x = anchor.right + 6;
-    let left_x = anchor.left - width - 6;
-    let right_fits =
-        side_vertical_fits && right_x + width <= right && !overlaps_protected(right_x, side_y);
-    let left_fits = side_vertical_fits && left_x >= left && !overlaps_protected(left_x, side_y);
-    let (x, y) = if below_fits {
-        (below_x, below)
-    } else if above_fits {
-        (below_x, above)
-    } else if right_fits {
-        (right_x, side_y)
-    } else if left_fits {
-        (left_x, side_y)
-    } else {
-        return false;
-    };
-    let _ = window.set_size(PhysicalSize::new(width as u32, tall as u32));
-    let _ = window.set_position(PhysicalPosition::new(x, y));
-    let payload: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|r| serde_json::json!({ "id": r.id, "title": r.title, "sub": r.sub, "site": r.site }))
-        .collect();
-    let _ = window.emit(
-        "fill-rows",
-        serde_json::json!({ "rows": payload, "save": save_row, "mode": mode }),
-    );
-    let hooks_ready = fill.enable_overlay_input();
-    if !hooks_ready {
-        fill.close();
-        return false;
-    }
-    let _ = window.set_always_on_top(true);
-    // Tauri's topmost change can rewrite extended styles. Restore both popup styles afterward.
-    no_activate(&window);
-    if let Ok(hwnd) = window.hwnd() {
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
-    }
-    true
+    let url = index.site_for_app(exe).map(|s| format!("https://{s}")).unwrap_or_default();
+    let rows = vec![
+        serde_json::json!({ "kind": "save", "id": "__save", "title": format!("Save login for {name}"), "sub": c.user }),
+        serde_json::json!({ "kind": "quiet", "id": "__quiet", "title": "Not now", "sub": "Vault won't ask again for this sign-in" }),
+    ];
+    // Anchored at the window's top-right corner: beside the window, never over it.
+    let corner = Rect { left: window.right - 1, top: window.top + 40, right: window.right, bottom: window.top + 41 };
+    let kind = ShownKind::Save { name, url, exe: exe.to_string(), user: c.user.clone(), pass: c.pass.clone() };
+    present(fill, shown, hwnd, format!("{}|save", hwnd.0 as isize), corner, window, ui, "save login", rows, kind);
 }
 
 /// Fill through ValuePattern (no focus change). A box without the pattern gets the text typed only
-/// when it already has the focus, so what the person is doing is never interrupted.
-fn fill_form(form: &Form, fields: &[IUIAutomationElement], login: &autofill::Login) {
-    if let Some(i) = form.user {
-        if let Some(e) = fields.get(i) {
-            let name = login.sign_in_name(form.email_field);
-            if !name.is_empty() {
-                set_value(e, &name);
-            }
+/// when it already has the focus, so what the person is doing is never interrupted. Returns the name
+/// put in the name box.
+fn fill_form(form: &Form, fields: &[IUIAutomationElement], login: &autofill::Login) -> String {
+    let mut put = String::new();
+    if let Some(e) = form.user.and_then(|i| fields.get(i)) {
+        let name = login.sign_in_name(form.email_field);
+        if !name.is_empty() {
+            set_value(e, &name);
+            put = name;
         }
     }
-    if let Some(i) = form.password {
-        if let Some(e) = fields.get(i) {
-            set_value(e, &login.password);
-        }
+    if let Some(e) = form.password.and_then(|i| fields.get(i)) {
+        set_value(e, &login.password);
     }
+    put
 }
 
 fn set_value(element: &IUIAutomationElement, text: &str) {
-    let pattern: Option<IUIAutomationValuePattern> =
-        unsafe { element.GetCurrentPatternAs(UIA_ValuePatternId).ok() };
+    let pattern: Option<IUIAutomationValuePattern> = unsafe { element.GetCurrentPatternAs(UIA_ValuePatternId).ok() };
     if let Some(pattern) = pattern {
         if unsafe { pattern.SetValue(&BSTR::from(text)) }.is_ok() {
             return;
         }
     }
-    let focused = unsafe { element.CurrentHasKeyboardFocus() }
-        .map(|b| b.as_bool())
-        .unwrap_or(false);
+    let focused = unsafe { element.CurrentHasKeyboardFocus() }.map(|b| b.as_bool()).unwrap_or(false);
     if focused {
         type_text(text);
     }
@@ -1345,8 +921,7 @@ fn set_value(element: &IUIAutomationElement, text: &str) {
 
 fn type_text(text: &str) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-        VIRTUAL_KEY,
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY,
     };
     let mut inputs: Vec<INPUT> = Vec::new();
     for unit in text.encode_utf16() {
@@ -1357,15 +932,7 @@ fn type_text(text: &str) {
             }
             inputs.push(INPUT {
                 r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(0),
-                        wScan: unit,
-                        dwFlags: flags,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
+                Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
             });
         }
     }
@@ -1374,63 +941,7 @@ fn type_text(text: &str) {
     }
 }
 
-/// The page's Esc / a tap outside closes the popup.
+/// The page's Esc / Not now closes the popup.
 pub fn hide(fill: &Fill) {
     fill.dismiss();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exact_saved_username_is_suppressed_but_a_partial_match_remains_offerable() {
-        let login = autofill::Login {
-            id: "saved".into(),
-            username: "MaroUser".into(),
-            email: "maro@example.invalid".into(),
-            ..Default::default()
-        };
-        let logins = [&login];
-
-        assert!(login_exactly_matches_user(&logins, "MAROUSER"));
-        assert!(!login_exactly_matches_user(&logins, " marouser "));
-        assert!(!login_exactly_matches_user(&logins, "maro@example.invalid"));
-        assert!(!login_matches_user(&login, "MAROUSeR"));
-        assert!(login_matches_user(&login, "maro"));
-    }
-
-    #[test]
-    fn unreadable_wpf_password_is_not_assumed_empty() {
-        let password = Field {
-            index: 0,
-            labels: "password".into(),
-            is_password: true,
-            focused: true,
-        };
-        let ordinary = Field {
-            is_password: false,
-            ..password.clone()
-        };
-
-        assert!(password_value_is_unreadable(&password, None));
-        assert!(password_value_is_unreadable(&password, Some("")));
-        assert!(!password_value_is_unreadable(&password, Some("typed")));
-        assert!(!password_value_is_unreadable(&ordinary, None));
-    }
-
-    #[test]
-    fn unreadable_password_waits_for_user_input_after_focus() {
-        assert!(!password_can_offer(true, true, false, false));
-        assert!(!password_has_content(None, true, false, false));
-        assert!(!password_has_content(Some(""), true, false, false));
-
-        assert!(password_can_offer(true, true, true, false));
-        assert!(password_has_content(None, true, true, false));
-        assert!(password_has_content(Some(""), true, true, false));
-        assert!(!password_can_offer(true, true, true, true));
-        assert!(password_has_content(None, true, false, true));
-        assert!(password_can_offer(false, false, false, false));
-        assert!(password_has_content(Some("readable"), false, false, false));
-    }
 }

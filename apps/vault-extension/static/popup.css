@@ -4,10 +4,25 @@
 :root { --bg: #121212; --fg: #f5f5f5; --accent: #B14242; --gold: #F0BE66; --teal: #4A8B8B; --orange: #D66E36; --violet: #8A63D2;
   --surface: #1c1c1c; --surface2: #252525; --surface3: #2d2d2d; --border: #323232; --faint: #646464; --muted: #969696;
   --mono: "Marochy Mono", ui-monospace, Consolas, monospace; color-scheme: dark; }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; border-radius: 0; }
 html, body { margin: 0; }
 body { width: 390px; height: 580px; background: var(--bg); color: var(--fg); font: 13px/1.4 var(--mono); overflow: hidden; }
-#app { height: 100%; display: flex; flex-direction: column; }
+#app { height: 100%; display: flex; flex-direction: column; min-width: 0; }
+.workspace, .list-pane, .detail-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1; }
+.detail-pane:empty { display: none; }
+.manage { width: 100%; height: 100dvh; }
+.manage .detail-open .list-pane { display: none; }
+.manage .gate { width: min(100%, 440px); margin: auto; }
+.app-open { height: auto; min-height: 36px; white-space: normal; padding: 8px 10px; overflow-wrap: anywhere; }
+.back { border: 0; padding: 0 4px; color: var(--muted); }
+@media (min-width: 900px) {
+  .manage .workspace { flex-direction: row; }
+  .manage .list-pane, .manage .detail-open .list-pane { display: flex; flex: 0 0 360px; border-right: 1px solid var(--border); }
+  .manage .detail-pane { display: flex; flex: 1; }
+  .manage .detail-pane .scroll { padding: 16px 24px; }
+  .manage .detail-pane .bar, .manage .detail-pane .actions { padding: 10px 24px; }
+  .manage form.edit { max-width: 760px; width: 100%; margin: 0 auto; }
+}
 button { font: inherit; font-size: 12px; height: 30px; padding: 0 11px; border: 1px solid var(--border); background: transparent; color: var(--fg); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
 button:hover { background: var(--surface2); }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
@@ -38,9 +53,10 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg); }
 .chips button.on { color: var(--fg); border-color: var(--fg); }
 
 /* lists */
-.scroll { flex: 1; overflow-y: auto; padding: 8px 10px 10px; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px 10px; }
 .row { display: flex; align-items: center; gap: 10px; padding: 8px 8px; cursor: pointer; border: 1px solid transparent; }
 .row:hover { background: var(--surface); border-color: var(--border); }
+.row.selected { background: var(--surface2); border-color: var(--border); }
 .tile { flex: none; width: 32px; height: 32px; display: grid; place-items: center; font: 700 12px var(--mono); color: #fff; overflow: hidden; }
 .tile.icon { background: #e9e9e9; padding: 5px; }
 .tile img { width: 22px; height: 22px; object-fit: contain; }
@@ -74,7 +90,9 @@ form.edit { display: grid; gap: 6px; }
 form.edit label { color: var(--muted); font-size: 10px; letter-spacing: 1.2px; text-transform: uppercase; margin-top: 4px; }
 form.edit input, form.edit textarea { width: 100%; }
 .pwrow { display: flex; gap: 4px; }
-.pwrow input { flex: 1; min-width: 0; }
+.pwrow input, .pwrow textarea { flex: 1; min-width: 0; }
+.url-links { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.url-links a { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .err { color: #e07a7a; font-size: 12px; min-height: 16px; }
 
 /* settings */
@@ -90,7 +108,7 @@ form.edit input, form.edit textarea { width: 100%; }
 .site { display: flex; align-items: center; justify-content: space-between; padding: 4px 2px; color: var(--muted); }
 
 /* sign in */
-.gate { padding: 34px 26px; display: grid; gap: 10px; }
+.gate { padding: 34px 26px; display: grid; gap: 10px; overflow-y: auto; min-height: 0; }
 .gate .logo { color: var(--accent); font-size: 30px; }
 .gate h1 { margin: 0; font-size: 18px; }
 .gate p { margin: 0 0 6px; color: var(--muted); font-size: 12px; line-height: 1.5; }
@@ -101,5 +119,5 @@ form.edit input, form.edit textarea { width: 100%; }
 .foot .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { color: var(--st, var(--faint)); }
 #toast { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); background: var(--surface3); border: 1px solid var(--border); padding: 7px 12px; font-size: 12px; white-space: nowrap; }
-label.chk { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--text, #f5f5f5); text-transform: none; letter-spacing: 0; font-size: 12px; }
+form.edit label.chk { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--fg); text-transform: none; letter-spacing: 0; font-size: 12px; }
 label.chk input { width: auto; margin: 0; }

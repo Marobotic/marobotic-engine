@@ -5,6 +5,9 @@ import { entryIcon } from "../../vault/ui/widgets.ts";
 import { send, type CodeInput, type Detail, type LoginInput, type Settings, type State, type Summary } from "./messages.ts";
 
 const app = document.getElementById("app")!;
+const tabMode = new URLSearchParams(location.search).has("tab");
+document.body.classList.toggle("manage", tabMode);
+if (tabMode) document.title = "Manage Vault";
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 function h<T extends HTMLElement = HTMLElement>(html: string): T { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild as T; }
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = app) => root.querySelector(sel) as T;
@@ -28,28 +31,82 @@ let view: { tab: "site" | "all"; kind: "all" | Summary["kind"]; q: string } = { 
 try { view = { ...view, ...JSON.parse(localStorage.getItem("view") ?? "{}"), q: "" }; } catch { /* first run */ }
 const keepView = () => { try { localStorage.setItem("view", JSON.stringify({ tab: view.tab, kind: view.kind })); } catch { /* fine */ } };
 let ticker = 0;
+let selected = "";
+let dirty = () => false;
+let autoApp = true;   // Once per popup load, never immediately after the user presses Lock here.
+let codeRefresh: (() => Promise<void>) | null = null;
+let screen = 0;
+const canLeave = () => !dirty() || confirm("Discard your unsaved changes?");
+const backButton = () => `<button class="back" id="back">← Back</button>`;
+const tabButton = () => tabMode ? "" : `<button class="icon" data-open-tab title="Open in a tab" aria-label="Open in a tab">&#xf08e;</button>`;
+function wireTab() {
+  app.querySelectorAll<HTMLElement>("[data-open-tab]").forEach((b) => b.onclick = async () => {
+    if (!canLeave()) return;
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const url = new URL(chrome.runtime.getURL("popup.html"));
+    url.searchParams.set("tab", "1");
+    if (tab?.id !== undefined) url.searchParams.set("source", String(tab.id));
+    if (selected) url.searchParams.set("item", selected);
+    await chrome.tabs.create({ url: url.href });
+  });
+}
+function mount(...nodes: HTMLElement[]) {
+  screen++; dirty = () => false; codeRefresh = null;
+  const pane = tabMode ? $("#detail") : null;
+  (pane ?? app).replaceChildren(...nodes);
+  app.classList.add("detail-open");
+  wireTab();
+}
+function watch(form: HTMLFormElement, save: HTMLButtonElement, extra = () => "") {
+  const snapshot = () => JSON.stringify([...form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("input,textarea,select")].map((i) => i instanceof HTMLInputElement && i.type === "checkbox" ? i.checked : i.value)) + extra();
+  const initial = snapshot();
+  dirty = () => snapshot() !== initial;
+  const changed = () => { save.disabled = !dirty(); };
+  form.oninput = form.onchange = changed;
+  form.onsubmit = (e) => { e.preventDefault(); if (!save.disabled) save.click(); };
+  changed();
+  return changed;
+}
+async function appOpen() {
+  const b = $<HTMLButtonElement>("#fromApp");
+  if (b) { b.disabled = true; b.textContent = "Opening with the Vault app…"; }
+  const r = await send<{ ok?: boolean; error?: string }>({ t: "fromApp" }).catch(() => ({ ok: false, error: "Couldn't reach Vault. Try opening the popup again." }));
+  if (r.ok) return void start();
+  signInScreen(r.error ?? "Couldn't open with the Vault app.");
+}
 
 async function start() {
   st = await send<State>({ t: "state" });
-  if (st.state !== "open") return signInScreen();
-  void listScreen();
+  const tryApp = autoApp; autoApp = false;
+  if (st.state !== "open") {
+    signInScreen();
+    if (tryApp && st.app?.unlocked) await appOpen();
+    return;
+  }
+  await listScreen();
+  const id = new URLSearchParams(location.search).get("item");
+  if (id) { history.replaceState(null, "", location.href.replace(/&item=[^&]*/, "")); void detailScreen(id); }
 }
 
 // ------------------------------------------------------------------ sign in
 function signInScreen(error = "") {
   clearInterval(ticker);
+  screen++; dirty = () => false; codeRefresh = null; selected = "";
   const locked = st.state === "locked";
   app.replaceChildren(h(`
-    <form class="gate">
+    <div class="bar"><span class="title">Vault</span>${tabButton()}</div>`), h(`<form class="gate">
       <div class="logo">&#xf023;</div>
       <h1>${locked ? "Unlock Vault" : "Sign in to Vault"}</h1>
       <p>${locked ? `Your vault (${esc(st.email ?? "")}) is locked.` : "Your marobotic account, the same one as the Vault app. Your vault opens here in the browser; the server only ever has the sealed copy."}</p>
       <input id="em" type="email" placeholder="Email" autocomplete="username" required value="${esc(st.email ?? "")}" ${locked ? "hidden" : ""}>
       <input id="pw" type="password" placeholder="Password" autocomplete="current-password" required>
       <div class="err">${esc(error)}</div>
-      <button class="primary" type="submit">${locked ? "Unlock" : "Sign in"}</button>
+      ${st.app?.unlocked ? `<button class="primary app-open" type="button" id="fromApp">Open with the Vault app${st.app.email ? ` (${esc(st.app.email)})` : ""}</button>` : ""}
+      <button class="${st.app?.unlocked ? "" : "primary"}" type="submit">${locked ? "Unlock" : "Sign in"}</button>
       ${locked ? `<button type="button" id="other">Use another account</button>` : ""}
     </form>`));
+  wireTab();
+  $("#fromApp")?.addEventListener("click", () => void appOpen());
   $<HTMLInputElement>(locked || st.email ? "#pw" : "#em").focus();
   $("#other")?.addEventListener("click", async () => { await send({ t: "signOut" }); void start(); });
   $<HTMLFormElement>("form").onsubmit = async (e) => {
@@ -74,37 +131,47 @@ function foot(): HTMLElement {
 
 async function listScreen() {
   clearInterval(ticker);
+  screen++; selected = ""; dirty = () => false; codeRefresh = null;
+  app.classList.remove("detail-open");
   const kinds = { all: "All", login: "Logins", totp: "2FA", passkey: "Passkeys" } as const;
-  app.replaceChildren(
+  const pane = h(`<section class="list-pane"></section>`);
+  pane.replaceChildren(
     h(`<div class="top">
       <span class="logo">&#xf023;</span>
       <input id="q" placeholder="Search Vault" value="${esc(view.q)}" autocomplete="off">
       <button class="icon" id="new" title="New login">&#xf067;</button>
       <button class="icon" id="settings" title="Settings">&#xf013;</button>
+      ${tabButton()}
     </div>`),
     h(`<div class="tabs"><button data-tab="site"><span id="siteName">This site</span></button><button data-tab="all">All items</button></div>`),
     h(`<div class="chips" ${view.tab === "all" ? "" : "hidden"}>${(Object.keys(kinds) as (keyof typeof kinds)[]).map((k) => `<button data-kind="${k}" class="${view.kind === k ? "on" : ""}">${kinds[k]}</button>`).join("")}</div>`),
     h(`<div class="scroll" id="list"></div>`), foot());
+  app.replaceChildren(h(`<div class="workspace"></div>`));
+  $(".workspace").append(pane);
+  if (tabMode) $(".workspace").append(h(`<section id="detail" class="detail-pane"></section>`));
+  wireTab();
   app.querySelectorAll<HTMLElement>("[data-tab]").forEach((b) => {
     b.classList.toggle("on", b.dataset.tab === view.tab);
-    b.onclick = () => { view.tab = b.dataset.tab as "site" | "all"; keepView(); void listScreen(); };
+    b.onclick = () => { if (!canLeave()) return; view.tab = b.dataset.tab as "site" | "all"; keepView(); void listScreen(); };
   });
-  app.querySelectorAll<HTMLElement>("[data-kind]").forEach((b) => (b.onclick = () => { view.kind = b.dataset.kind as typeof view.kind; keepView(); void listScreen(); }));
+  app.querySelectorAll<HTMLElement>("[data-kind]").forEach((b) => (b.onclick = () => { if (!canLeave()) return; view.kind = b.dataset.kind as typeof view.kind; keepView(); void listScreen(); }));
   const q = $<HTMLInputElement>("#q");
   let t = 0;
   q.oninput = () => { view.q = q.value; clearTimeout(t); t = window.setTimeout(() => void fill(), 120); };
   q.focus();
-  $("#new").onclick = () => void editScreen(null);
-  $("#settings").onclick = () => void settingsScreen();
+  $("#new").onclick = () => { if (canLeave()) void editScreen(null); };
+  $("#settings").onclick = () => { if (canLeave()) void settingsScreen(); };
   await fill();
 }
 
 async function fill() {
   const searching = view.q.trim().length > 0;
   const onSite = view.tab === "site" && !searching;
-  const r = await send<{ items?: Summary[]; site?: string; locked?: boolean }>({ t: "list", q: view.q, site: onSite });
+  const version = screen, query = view.q;
+  const r = await send<{ items?: Summary[]; site?: string; locked?: boolean }>({ t: "list", q: query, site: onSite });
+  if (version !== screen || query !== view.q) return;
   if (r.locked) { st.state = "locked"; return signInScreen(); }
-  if (r.site) $("#siteName").textContent = r.site;
+  if (r.site && $("#siteName")) $("#siteName").textContent = r.site;
   let items = r.items ?? [];
   if (view.tab === "all" && view.kind !== "all") items = items.filter((i) => i.kind === view.kind || (view.kind === "totp" && i.code));
   const list = $("#list");
@@ -112,7 +179,7 @@ async function fill() {
   if (!items.length) {
     list.replaceChildren(h(`<div class="msg">${searching ? "Nothing matches." : onSite ? `Nothing saved for ${esc(r.site || "this page")} yet.<br>Sign in there and Vault offers to save it.` : "Nothing here yet."}
       ${onSite && r.site ? `<button class="primary" id="add">&#xf067; New login for this site</button>` : ""}</div>`));
-    $("#add")?.addEventListener("click", () => void editScreen(null));
+    $("#add")?.addEventListener("click", () => { if (canLeave()) void editScreen(null); });
     return;
   }
   const out: HTMLElement[] = [];
@@ -124,12 +191,12 @@ async function fill() {
   }
   list.replaceChildren(...out);
   clearInterval(ticker);
-  if (items.some((i) => i.kind === "totp")) ticker = window.setInterval(tick, 1000);
+  ticker = window.setInterval(tick, 1000);
 }
 
 function rowOf(i: Summary, onSite: boolean): HTMLElement {
   const low = (i.remaining ?? 99) <= 5 ? "low" : "";
-  const row = h(`<div class="row" title="${i.kind === "totp" ? "Copy the code" : "Details"}">
+  const row = h(`<div class="row ${selected === i.id ? "selected" : ""}" data-id="${esc(i.id)}" title="${i.kind === "totp" ? "Copy the code" : "Details"}">
       <span class="tileslot"></span>
       <div class="txt"><b>${i.favorite ? `<span class="pin">&#xf08d;</span>` : ""}${esc(i.title)}</b><span>${esc(i.sub || " ")}</span></div>
       ${i.code ? `<span class="otp ${low}" data-otp title="Copy the code">${esc(group(i.code!))}</span><span class="ring ${low}" data-left="${i.remaining}" data-period="${i.period}" style="--p:${(i.remaining! / i.period!) * 100}"></span>` : ""}
@@ -142,12 +209,12 @@ function rowOf(i: Summary, onSite: boolean): HTMLElement {
   row.onclick = (e) => {
     if ((e.target as HTMLElement).closest("button")) return;
     if (i.kind === "totp" || (e.target as HTMLElement).closest("[data-otp]")) return void copy(i.code!, "Code");
-    void detailScreen(i.id);
+    if (canLeave()) void detailScreen(i.id);
   };
-  row.querySelector<HTMLElement>("[data-more]")?.addEventListener("click", () => void detailScreen(i.id));
+  row.querySelector<HTMLElement>("[data-more]")?.addEventListener("click", () => { if (canLeave()) void detailScreen(i.id); });
   row.querySelector<HTMLElement>("[data-fill]")?.addEventListener("click", async () => {
     const r = await send<{ ok?: boolean; error?: string }>({ t: "fillTab", id: i.id });
-    r.ok ? window.close() : toast(r.error ?? "Couldn't fill");
+    r.ok ? (tabMode ? toast("Filled") : window.close()) : toast(r.error ?? "Couldn't fill");
   });
   row.querySelector<HTMLElement>("[data-copy]")?.addEventListener("click", async () => {
     const d = await send<Detail>({ t: "item", id: i.id });
@@ -167,7 +234,7 @@ function tick() {
     r.previousElementSibling?.classList.toggle("low", left <= 5);
     if (left <= 0) expired = true;
   });
-  if (expired) void fill();
+  if (expired) { if ($("#list")) void fill(); void codeRefresh?.(); }
 }
 
 // ------------------------------------------------------------------ one item
@@ -183,113 +250,155 @@ function field(label: string, value: string, opts: { secret?: boolean; copy?: st
 
 function codeField(code: string, remaining: number, period: number) {
   const f = h(`<div class="field"><div class="txt"><span>2FA code</span><b class="otp">${esc(group(code))}</b></div>
-    <span class="ring" data-left="${remaining}" data-period="${period}" style="--p:${(remaining / period) * 100}"></span><button class="icon" title="Copy">&#xf0c5;</button></div>`);
+    <span class="ring" data-left="${remaining}" data-period="${period}" style="--p:${(remaining / period) * 100}"></span><button type="button" class="icon" title="Copy">&#xf0c5;</button></div>`);
   f.querySelector("button")!.onclick = () => void copy(code, "Code");
   return f;
 }
 
 async function detailScreen(id: string) {
-  clearInterval(ticker);
+  const version = screen;
   const d = await send<Detail | { error?: string; locked?: boolean }>({ t: "item", id });
+  if (version !== screen) return;
   if (!("kind" in d)) return void start();
-  const title = d.kind === "login" ? d.name : d.kind === "totp" ? d.issuer : d.rpName;
-  const fav = d.kind !== "passkey" && d.favorite;
-  const bar = h(`<div class="bar"><button class="icon" id="back" title="Back">&#xf060;</button><span class="tileslot"></span><span class="title">${esc(title)}</span>
-    ${d.kind !== "passkey" ? `<button class="icon" id="pin" title="${fav ? "Unpin" : "Pin to top"}" style="${fav ? "color:var(--gold)" : ""}">&#xf08d;</button>` : ""}</div>`);
-  bar.querySelector(".tileslot")!.replaceWith(entryIcon(title, d.site));
+  selected = id;
+  app.querySelectorAll<HTMLElement>("[data-id]").forEach((r) => r.classList.toggle("selected", r.dataset.id === id));
+  if (d.kind === "login") return editScreen(d);
+  if (d.kind === "totp") return codeEditScreen(d);
+  const title = d.rpName;
+  const bar = itemBar(title, d);
   const body = h(`<div class="scroll"></div>`);
-  const acts = h(`<div class="actions"><button class="danger" id="del">&#xf1f8; Delete</button><span class="grow"></span></div>`);
-  if (d.kind === "login") {
-    if (d.email) body.append(field("Email", d.email, { copy: d.email }));
-    if (d.username) body.append(field("Username", d.username, { copy: d.username }));
-    if (d.password) body.append(field("Password", d.password, { secret: true, copy: d.password }));
-    if (d.code) body.append(codeField(d.code.code, d.code.remaining, d.code.period));
-    if (d.urls.length) body.append(field("Websites", d.urls.map((u) => `<a href="#" data-url="${esc(u)}">${esc(u)}</a>`).join("<br>"), { html: true }));
-    if (d.autoSignIn) body.append(field("Sign in automatically", "On: signs in when the site's login page opens"));
-    if (d.notes) body.append(field("Notes", d.notes));
-    acts.append(h(`<button id="edit">&#xf044; Edit</button>`), h(`<button class="primary" id="fill">Fill</button>`));
-  } else if (d.kind === "totp") {
-    body.append(codeField(d.code.code, d.code.remaining, d.code.period));
-    if (d.account) body.append(field("Account", d.account, { copy: d.account }));
-    if (d.notes) body.append(field("Notes", d.notes));
-    acts.append(h(`<button id="edit">&#xf044; Edit</button>`));
-  } else {
-    body.append(field("Website", d.rpId), field("Username", d.username || d.displayName, { copy: d.username }));
-    if (d.created) body.append(field("Created", new Date(d.created).toLocaleString()));
-    body.append(h(`<div class="msg" style="padding:10px">Sign in on ${esc(d.rpId)} and pick this passkey when the site asks: Vault signs you in.</div>`));
-  }
-  app.replaceChildren(bar, body, acts);
-  $("#back").onclick = () => void listScreen();
-  $("#pin")?.addEventListener("click", async () => { await send({ t: "pin", id }); void detailScreen(id); });
-  $("#del").onclick = async () => {
-    if (!confirm(`Delete ${title}? It's removed from every device.`)) return;
-    await send({ t: "delete", id });
-    void listScreen();
-  };
-  if (d.kind === "login") $("#edit").onclick = () => void editScreen(d);
-  if (d.kind === "totp") $("#edit").onclick = () => codeEditScreen(d);
-  $("#fill")?.addEventListener("click", async () => {
-    const r = await send<{ ok?: boolean; error?: string }>({ t: "fillTab", id });
-    r.ok ? window.close() : toast(r.error ?? "Couldn't fill");
+  body.append(field("Website", d.rpId, { copy: d.rpId }), field("Username", d.username, { copy: d.username }), field("Display name", d.displayName, { copy: d.displayName }));
+  if (d.created) body.append(field("Created", new Date(d.created).toLocaleString()));
+  mount(bar, body, actions(d));
+}
+
+function itemBar(title: string, d?: Detail) {
+  const fav = d?.kind !== "passkey" && d?.favorite;
+  const bar = h(`<div class="bar">${backButton()}<span class="title">${esc(title)}</span>
+    ${d && d.kind !== "passkey" ? `<button class="icon" id="pin" title="${fav ? "Unpin" : "Pin to top"}" style="${fav ? "color:var(--gold)" : ""}">&#xf08d;</button>` : ""}${tabButton()}</div>`);
+  $("#back", bar).onclick = () => { if (canLeave()) void listScreen(); };
+  $("#pin", bar)?.addEventListener("click", async () => {
+    const r = await send<{ ok?: boolean; error?: string }>({ t: "pin", id: d!.id });
+    if (!r.ok) return toast(r.error ?? "Couldn't pin.");
+    const b = $("#pin", bar), pinned = b.title !== "Unpin";
+    b.title = pinned ? "Unpin" : "Pin to top"; b.style.color = pinned ? "var(--gold)" : "";
+    if ($("#list")) await fill();   // Keep the editor and its unsaved changes mounted.
   });
-  app.querySelectorAll<HTMLElement>("[data-url]").forEach((a) => (a.onclick = (e) => {
-    e.preventDefault();
-    const u = a.dataset.url!;
-    void chrome.tabs.create({ url: /^https?:\/\//.test(u) ? u : `https://${u}` });
-  }));
-  if (d.kind !== "passkey") ticker = window.setInterval(() => {
-    const left = app.querySelector<HTMLElement>("[data-left]");
-    if (!left) return;
-    const n = Number(left.dataset.left) - 1;
-    if (n <= 0) return void detailScreen(id);
-    left.dataset.left = String(n);
-    left.style.setProperty("--p", String((n / Number(left.dataset.period)) * 100));
-  }, 1000);
+  return bar;
+}
+function actions(d?: Detail) {
+  const acts = h(`<div class="actions">${d ? `<button class="danger" id="del">&#xf1f8; Delete</button>` : ""}<span class="grow"></span>
+    ${d?.kind === "login" ? `<button id="fill">Fill</button>` : ""}
+    ${d?.kind !== "passkey" ? `<button class="primary" id="save" ${d ? "disabled" : ""}>${d ? "Save" : "Add login"}</button>` : ""}</div>`);
+  $("#del", acts)?.addEventListener("click", async () => {
+    if (!confirm(`Delete ${d!.kind === "login" ? d!.name : d!.kind === "totp" ? d!.issuer : d!.rpName}? It's removed from every device.`)) return;
+    const r = await send<{ ok?: boolean; error?: string }>({ t: "delete", id: d!.id });
+    if (!r.ok) return toast(r.error ?? "Couldn't delete.");
+    dirty = () => false; void listScreen();
+  });
+  $("#fill", acts)?.addEventListener("click", async () => {
+    const r = await send<{ ok?: boolean; error?: string }>({ t: "fillTab", id: d!.id });
+    r.ok ? (tabMode ? toast("Filled") : window.close()) : toast(r.error ?? "Couldn't fill");
+  });
+  return acts;
+}
+function liveCode(d: Detail) {
+  if (d.kind === "passkey" || !d.code) return;
+  const slot = h(`<div class="live-code"></div>`);
+  $("form.edit").prepend(slot);
+  const render = (c: NonNullable<Extract<Detail, { kind: "login" }>["code"]>) => slot.replaceChildren(codeField(c.code, c.remaining, c.period));
+  render(d.code);
+  const version = screen;
+  let refreshing = false;
+  codeRefresh = async () => {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      const r = await send<Detail>({ t: "item", id: d.id });
+      if (screen !== version) return;
+      if (!("kind" in r)) return void start();
+      if (r.kind !== "passkey" && r.code) render(r.code);
+    } finally { refreshing = false; }
+  };
+}
+function wireCopies() {
+  app.querySelectorAll<HTMLElement>("[data-copy-input]").forEach((b) => b.onclick = () => {
+    const i = $<HTMLInputElement>(`#${b.dataset.copyInput}`);
+    void copy(i.value, b.title.replace("Copy ", ""), i.id === "pass" ? 30_000 : 0);
+  });
 }
 
 // ------------------------------------------------------------------ new / edit login (the password generator lives here)
 async function editScreen(d: Extract<Detail, { kind: "login" }> | null) {
-  clearInterval(ticker);
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const version = screen;
+  const source = new URLSearchParams(location.search).get("source");
+  const tab = tabMode && source ? await chrome.tabs.get(Number(source)).catch(() => undefined) : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+  if (version !== screen) return;
   let host = "";
   try { host = tab?.url && /^https?:/.test(tab.url) ? new URL(tab.url).hostname.replace(/^www\./, "") : ""; } catch { /* not a web page */ }
   const guess = host.split(".").slice(-2, -1)[0] ?? "";
   const name = d?.name ?? guess.replace(/^./, (c) => c.toUpperCase());
-  app.replaceChildren(
-    h(`<div class="bar"><button class="icon" id="back" title="Back">&#xf060;</button><span class="title">${d ? "Edit login" : "New login"}</span></div>`),
+  selected = d?.id ?? "";
+  mount(
+    itemBar(d?.name ?? "New login", d ?? undefined),
     h(`<div class="scroll"><form class="edit">
-      <label>Title</label><input id="name" value="${esc(name)}">
-      <label>Email</label><input id="email" type="email" value="${esc(d?.email ?? "")}" autocomplete="off">
-      <label>Username</label><input id="user" value="${esc(d?.username ?? "")}" autocomplete="off" placeholder="only if the site has one besides the email">
-      <label>Password</label>
-      <div class="pwrow"><input id="pass" type="password" value="${esc(d?.password ?? "")}" autocomplete="new-password"><button type="button" class="icon" id="eye" title="Show">&#xf06e;</button><button type="button" id="gen" title="Make a strong password">&#xf021; Generate</button></div>
+      <label for="name">Name</label><input id="name" value="${esc(name)}">
+      <label for="email">Email</label><div class="pwrow"><input id="email" type="email" value="${esc(d?.email ?? "")}" autocomplete="off"><button type="button" class="icon" data-copy-input="email" title="Copy email">&#xf0c5;</button></div>
+      <label for="user">Username</label><div class="pwrow"><input id="user" value="${esc(d?.username ?? "")}" autocomplete="off"><button type="button" class="icon" data-copy-input="user" title="Copy username">&#xf0c5;</button></div>
+      <label for="pass">Password</label>
+      <div class="pwrow"><input id="pass" type="password" value="${esc(d?.password ?? "")}" autocomplete="new-password"><button type="button" class="icon" data-copy-input="pass" title="Copy password">&#xf0c5;</button><button type="button" class="icon" id="eye" title="Show password">&#xf06e;</button><button type="button" class="icon" id="gen" title="Generate a strong password">&#xf021;</button></div>
       <label>One-time code (2FA)</label>
       ${d?.code ? `<div class="pwrow"><input value="${esc(`${d.code.issuer} · ${d.code.account}`)}" disabled><button type="button" id="rmOtp">Remove</button></div>` : ""}
       <input id="otpKey" placeholder="${d?.code ? "Replace with a new setup key or link" : "Setup key (GHBE AHFH ...) or otpauth:// link"}" autocomplete="off" spellcheck="false">
-      <label>Website</label><input id="url" value="${esc(d?.urls.join(", ") ?? host)}" placeholder="example.com">
+      <label for="url">Websites</label><div class="pwrow"><textarea id="url" placeholder="example.com">${esc(d?.urls.join("\n") ?? host)}</textarea><button type="button" class="icon" data-copy-input="url" title="Copy websites">&#xf0c5;</button></div>
+      <div class="url-links"></div>
       <label class="chk"><input id="auto" type="checkbox" ${d?.autoSignIn ? "checked" : ""}> Sign in automatically when the site's login page opens</label>
-      <label>Notes</label><textarea id="notes">${esc(d?.notes ?? "")}</textarea>
-      <div class="err" id="err"></div>
+      <label for="notes">Notes</label><div class="pwrow"><textarea id="notes">${esc(d?.notes ?? "")}</textarea><button type="button" class="icon" data-copy-input="notes" title="Copy notes">&#xf0c5;</button></div>
+      <div class="err" id="err" role="alert"></div>
     </form></div>`),
-    h(`<div class="actions"><span class="grow"></span><button id="cancel">Cancel</button><button class="primary" id="save">${d ? "Save" : "Add login"}</button></div>`));
+    actions(d ?? undefined));
   const pass = $<HTMLInputElement>("#pass");
-  $("#back").onclick = $("#cancel").onclick = () => void (d ? detailScreen(d.id) : listScreen());
-  $("#eye").onclick = () => (pass.type = pass.type === "password" ? "text" : "password");
-  $("#gen").onclick = async () => { pass.value = (await send<{ password: string }>({ t: "generate" })).password; pass.type = "text"; };
-  $<HTMLInputElement>("#name").focus();
   let removeOtp = false;
-  $("#rmOtp")?.addEventListener("click", (e) => { removeOtp = true; (e.currentTarget as HTMLElement).parentElement!.remove(); });
-  $("#save").onclick = async () => {
+  const save = $<HTMLButtonElement>("#save"), form = $<HTMLFormElement>("form.edit");
+  const changed = d ? watch(form, save, () => String(removeOtp)) : () => {};
+  form.onsubmit = (e) => { e.preventDefault(); if (!save.disabled) save.click(); };
+  $("#eye").onclick = () => { pass.type = pass.type === "password" ? "text" : "password"; $("#eye").title = pass.type === "password" ? "Show password" : "Hide password"; };
+  $("#gen").onclick = async () => {
+    const version = screen, r = await send<{ password: string }>({ t: "generate" });
+    if (version !== screen) return;
+    pass.value = r.password; pass.type = "text"; $("#eye").title = "Hide password"; changed();
+  };
+  if (!d) $<HTMLInputElement>("#name").focus();
+  $("#rmOtp")?.addEventListener("click", (e) => { removeOtp = true; (e.currentTarget as HTMLElement).parentElement!.remove(); $(".live-code")?.remove(); codeRefresh = null; changed(); });
+  wireCopies();
+  const urls = $<HTMLTextAreaElement>("#url"), links = $(".url-links");
+  const showLinks = () => {
+    links.replaceChildren(...urls.value.split(/[\s,]+/).filter(Boolean).map((url) => {
+      const a = h<HTMLAnchorElement>(`<a href="#">${esc(url)} &#xf08e;</a>`);
+      a.onclick = (e) => { e.preventDefault(); void chrome.tabs.create({ url: /^https?:\/\//i.test(url) ? url : `https://${url}` }); };
+      return a;
+    }));
+  };
+  urls.addEventListener("input", showLinks); showLinks();
+  if (d) liveCode(d);
+  clearInterval(ticker); ticker = window.setInterval(tick, 1000);
+  save.onclick = async () => {
+    const version = screen;
     const login: LoginInput = {
       ...(d ? { id: d.id } : {}), name: $<HTMLInputElement>("#name").value, username: $<HTMLInputElement>("#user").value, email: $<HTMLInputElement>("#email").value, password: pass.value,
-      urls: $<HTMLInputElement>("#url").value.split(/[\s,]+/).filter(Boolean), notes: $<HTMLTextAreaElement>("#notes").value,
+      urls: $<HTMLTextAreaElement>("#url").value.split(/[\s,]+/).filter(Boolean), notes: $<HTMLTextAreaElement>("#notes").value,
       otpKey: $<HTMLInputElement>("#otpKey").value, removeOtp, autoSignIn: $<HTMLInputElement>("#auto").checked,
     };
     if (!login.name.trim() && !login.urls.length) return void ($("#err").textContent = "Give it a title or a website.");
-    const r = await send<{ ok?: boolean; error?: string }>({ t: "saveLogin", login });
-    if (!r.ok) return void ($("#err").textContent = r.error ?? "Couldn't save.");
+    save.disabled = true;
+    const r = await send<{ ok?: boolean; error?: string; locked?: boolean }>({ t: "saveLogin", login });
+    if (version !== screen) return;
+    if (r.locked) return void start();
+    if (!r.ok) { $("#err").textContent = r.error ?? "Couldn't save."; changed(); save.disabled = false; return; }
+    dirty = () => false;
     toast(d ? "Saved" : "Login added");
-    void listScreen();
+    if (d) { await detailScreen(d.id); if ($("#list")) await fill(); }
+    else await listScreen();
   };
 }
 
@@ -298,12 +407,12 @@ function codeEditScreen(d: Extract<Detail, { kind: "totp" }>) {
   clearInterval(ticker);
   const sel = (id: string, values: (string | number)[], cur: string | number, label = (v: string | number) => String(v)) =>
     `<select id="${id}">${values.map((v) => `<option value="${v}" ${v === cur ? "selected" : ""}>${label(v)}</option>`).join("")}</select>`;
-  app.replaceChildren(
-    h(`<div class="bar"><button class="icon" id="back" title="Back">&#xf060;</button><span class="title">Edit 2FA code</span></div>`),
+  mount(
+    itemBar(d.issuer, d),
     h(`<div class="scroll"><form class="edit">
       <label>Name</label><input id="name" value="${esc(d.name)}" placeholder="${esc(d.service || "e.g. Discord")}">
       <label>Service</label><input id="issuer" value="${esc(d.service)}" placeholder="e.g. Discord">
-      <label>Account</label><input id="account" value="${esc(d.account)}" placeholder="the email or username it's for" autocomplete="off">
+      <label>Account</label><div class="pwrow"><input id="account" value="${esc(d.account)}" autocomplete="off"><button type="button" class="icon" data-copy-input="account" title="Copy account">&#xf0c5;</button></div>
       <label>New setup key</label><input id="secret" placeholder="Empty keeps the current key" autocomplete="off" spellcheck="false">
       <label>Digits</label>${sel("digits", [6, 7, 8], d.digits)}
       <label>New code every</label>${sel("period", [30, 60], d.period, (v) => `${v} seconds`)}
@@ -311,22 +420,31 @@ function codeEditScreen(d: Extract<Detail, { kind: "totp" }>) {
       <label>Notes</label><textarea id="notes">${esc(d.notes)}</textarea>
       <div class="err" id="err"></div>
     </form></div>`),
-    h(`<div class="actions"><span class="grow"></span><button id="cancel">Cancel</button><button class="primary" id="save">Save</button></div>`));
+    actions(d));
   const v = (id: string) => $<HTMLInputElement>(`#${id}`).value;
-  $("#back").onclick = $("#cancel").onclick = () => void detailScreen(d.id);
-  $("#save").onclick = async () => {
+  const save = $<HTMLButtonElement>("#save");
+  const changed = watch($<HTMLFormElement>("form.edit"), save);
+  liveCode(d); wireCopies();
+  ticker = window.setInterval(tick, 1000);
+  save.onclick = async () => {
+    const version = screen;
     const code: CodeInput = { id: d.id, name: v("name"), issuer: v("issuer"), account: v("account"), secret: v("secret"),
       digits: Number(v("digits")), period: Number(v("period")), algorithm: v("algorithm") as CodeInput["algorithm"], notes: $<HTMLTextAreaElement>("#notes").value };
-    const r = await send<{ ok?: boolean; error?: string }>({ t: "saveCode", code });
-    if (!r.ok) return void ($("#err").textContent = r.error ?? "Couldn't save.");
+    save.disabled = true;
+    const r = await send<{ ok?: boolean; error?: string; locked?: boolean }>({ t: "saveCode", code });
+    if (version !== screen) return;
+    if (r.locked) return void start();
+    if (!r.ok) { $("#err").textContent = r.error ?? "Couldn't save."; changed(); return; }
+    dirty = () => false;
     toast("Saved");
-    void detailScreen(d.id);
+    await detailScreen(d.id); if ($("#list")) await fill();
   };
 }
 
 // ------------------------------------------------------------------ settings
 async function settingsScreen() {
   clearInterval(ticker);
+  const returnTo = selected;
   st = await send<State>({ t: "state" });
   const s = st.settings;
   const sw = (key: keyof Settings, title: string, sub: string) =>
@@ -334,11 +452,11 @@ async function settingsScreen() {
   const { sites } = await send<{ sites: string[] }>({ t: "never" });
   const locks: [number, string][] = [[0, "Never"], [5, "5 min"], [15, "15 min"], [60, "1 hour"], [240, "4 hours"]];
   app.replaceChildren(
-    h(`<div class="bar"><button class="icon" id="back" title="Back">&#xf060;</button><span class="title">Settings</span></div>`),
+    h(`<div class="bar">${backButton()}<span class="title">Settings</span>${tabButton()}</div>`),
     h(`<div class="scroll">
       <div class="group">Account</div>
       <div class="set"><div><b>${esc(st.email ?? "")}</b><span>${st.synced === "synced" ? "Synced with marobotic.dev, on its own: the Vault app doesn't need to be open." : st.synced === "signedOut" ? "Signed out of the server: lock and sign in again to sync." : "Offline: changes sync when you're back online."}</span></div><button id="sync">&#xf021; Sync</button></div>
-      ${sw("stayUnlocked", "Stay unlocked", "Vault opens by itself when the browser starts again, no password. Lock (below) still locks it until you type the password.")}
+      ${sw("stayUnlocked", "Stay unlocked", "Vault opens by itself when the browser starts again. After Lock, use your password or reopen the popup with the Vault app unlocked.")}
       <div class="set"><div><b>Lock automatically</b><span>After this long without using Vault in this browser.</span></div>
         <select id="lockAfter">${locks.map(([v, l]) => `<option value="${v}" ${s.lockAfter === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div class="set"><div><b>Lock or sign out</b><span>Signing out also removes the sealed copy from this browser.</span></div><button id="lockNow">Lock</button><button class="danger" id="out">Sign out</button></div>
@@ -346,18 +464,17 @@ async function settingsScreen() {
       ${sw("suggest", "Suggest logins", "Under username and password fields on sites you have logins for.")}
       ${sw("suggestCodes", "Suggest 2FA codes", "Under 2FA code fields, with the code for that site.")}
       ${sw("suggestPasswords", "Suggest strong passwords", "Under new-password fields when you sign up or change a password.")}
-      ${sw("autoSubmit", "Sign in when you pick a login", "Picking a login (or Ctrl+Shift+L) fills the name and the password and presses Sign in.")}
       ${sw("offerSave", "Offer to save logins", "After you sign in with a login Vault doesn't have yet, or a changed password.")}
       ${sw("passkeys", "Passkeys in Vault", "Save new passkeys in Vault and sign in with them, on every device. Off: the browser handles passkeys.")}
       <div class="group">Browser</div>
       ${sw("takeover", "Replace the browser's password manager", "Turns off the browser's own \"Save password?\" and its form autofill (typed names, addresses, cards). Passwords the browser saved before: export them as a .csv, import them in the Vault app, then delete them from the browser.")}
       <div class="set"><div><b>Keyboard shortcut</b><span>Ctrl+Shift+L fills the best login, or the 2FA code in a code field.</span></div><button id="keys">Change</button></div>
-      <div class="group">Never save on</div>
-      ${sites.length ? sites.map((x) => `<div class="site"><span>${esc(x)}</span><button class="icon" data-unnever="${esc(x)}" title="Ask again">&#xf00d;</button></div>`).join("") : `<div class="site"><span>No sites.</span></div>`}
+      ${sites.length ? `<div class="group">Never save on</div>${sites.map((x) => `<div class="site"><span>${esc(x)}</span><button class="icon" data-unnever="${esc(x)}" title="Ask again">&#xf00d;</button></div>`).join("")}` : ""}
       <div class="group">About</div>
       <div class="site"><span>Vault for browsers ${esc(chrome.runtime.getManifest().version)}</span></div>
     </div>`));
-  $("#back").onclick = () => void listScreen();
+  $("#back").onclick = async () => { await listScreen(); if (returnTo) await detailScreen(returnTo); };
+  screen++; dirty = () => false; codeRefresh = null; wireTab();
   app.querySelectorAll<HTMLElement>("[data-key]").forEach((el) => (el.onclick = async () => {
     el.classList.toggle("on");
     await send({ t: "setSettings", settings: { [el.dataset.key as keyof Settings]: el.classList.contains("on") } });
@@ -370,4 +487,8 @@ async function settingsScreen() {
   app.querySelectorAll<HTMLElement>("[data-unnever]").forEach((b) => (b.onclick = async () => { await send({ t: "unnever", site: b.dataset.unnever! }); void settingsScreen(); }));
 }
 
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("#back")) { e.preventDefault(); $("#back").click(); }
+});
+window.addEventListener("beforeunload", (e) => { if (tabMode && dirty()) e.preventDefault(); });
 void start();

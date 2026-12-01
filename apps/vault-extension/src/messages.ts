@@ -9,14 +9,13 @@ export type Settings = {
   suggest: boolean;        // logins under sign-in fields
   suggestCodes: boolean;   // 2FA codes under code fields
   suggestPasswords: boolean; // a strong password under new-password fields
-  autoSubmit: boolean;     // picking a login fills the password too and signs in
   offerSave: boolean;      // "Save this login?" after signing in
   passkeys: boolean;       // make and use passkeys in Vault
   takeover: boolean;       // the browser's own password saving is off
   lockAfter: number;       // minutes without use; 0 = never by itself
   stayUnlocked: boolean;   // open again by itself after the browser restarts (no password)
 };
-export const DEFAULTS: Settings = { suggest: true, suggestCodes: true, suggestPasswords: true, autoSubmit: true, offerSave: true, passkeys: true, takeover: true, lockAfter: 0, stayUnlocked: true };
+export const DEFAULTS: Settings = { suggest: true, suggestCodes: true, suggestPasswords: true, offerSave: true, passkeys: true, takeover: true, lockAfter: 0, stayUnlocked: true };
 
 /** One entry in the popup's lists. */
 export type Summary = {
@@ -31,7 +30,7 @@ export type Detail =
 /** An edited 2FA code (vault/src/codes.ts); an empty `secret` keeps the key. */
 export type CodeInput = { id: string; name: string; issuer: string; account: string; secret: string; digits: number; period: number; algorithm: "SHA1" | "SHA256" | "SHA512"; notes: string };
 export type LoginInput = { id?: string; name: string; username: string; email: string; password: string; urls: string[]; notes: string; otpKey?: string; removeOtp?: boolean; autoSignIn?: boolean };
-export type State = { state: "signedOut" | "locked" | "open"; email?: string; synced?: "synced" | "offline" | "signedOut"; settings: Settings };
+export type State = { state: "signedOut" | "locked" | "open"; email?: string; synced?: "synced" | "offline" | "signedOut"; settings: Settings; app?: { unlocked: boolean; email?: string } };
 
 /** A WebAuthn call from a page, with every binary field as base64url. */
 export type PkCreate = {
@@ -48,7 +47,7 @@ export type Msg =
   | { t: "pkCheck"; kind: "create" | "get"; options: PkCreate | PkGet }
   | { t: "pkCreate"; options: PkCreate } | { t: "pkGet"; options: PkGet; id: string }
   // the popup
-  | { t: "state" } | { t: "signIn"; email: string; password: string } | { t: "lock" } | { t: "signOut" } | { t: "sync" }
+  | { t: "state" } | { t: "fromApp" } | { t: "signIn"; email: string; password: string } | { t: "lock" } | { t: "signOut" } | { t: "sync" }
   | { t: "list"; q: string; site: boolean } | { t: "item"; id: string } | { t: "saveLogin"; login: LoginInput } | { t: "saveCode"; code: CodeInput } | { t: "delete"; id: string }
   | { t: "pin"; id: string } | { t: "fillTab"; id: string } | { t: "setSettings"; settings: Partial<Settings> }
   | { t: "never" } | { t: "unnever"; site: string } | { t: "generate" };

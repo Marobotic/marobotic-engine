@@ -35,7 +35,9 @@ test("no native host, or an error answer: leave everything as it is", () => {
   assert.equal(decide(null, closed), "none");
 });
 
-test("locked by hand in the extension: it doesn't reopen until the app was locked in between", () => {
+test("locked by hand: page checks stay locked; opening the popup clears suppression", () => {
+  assert.equal(decide(unlocked, { ...closed, suppressed: true }), "none");
+  assert.equal(decide(locked, { ...closed, suppressed: true }), "none");
   assert.equal(decide(unlocked, { ...closed, suppressed: true }), "none");
   assert.equal(decide(unlocked, { ...closed, suppressed: false }), "adopt");
 });

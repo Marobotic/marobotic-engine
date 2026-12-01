@@ -324,9 +324,16 @@ fn installed_browsers() -> Vec<(&'static str, &'static str)> {
 const VAULT_EXTENSION_ID: &str = "dhonkedgjnngkclmpofnejkddphdbnkp";
 
 #[cfg(windows)]
+/// The browser extension's folder: installed beside vault.exe ({app}\extension). A build run from the
+/// source tree (debug) uses the extension's own build output instead.
 fn extension_root() -> PathBuf {
-    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default()
-        .join("Documents/Project Exports/Vault/Extension")
+    let installed = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("extension"))).unwrap_or_default();
+    #[cfg(debug_assertions)]
+    if !installed.join("manifest.json").exists() {
+        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("vault-extension").join("dist");
+        return fs::canonicalize(&dev).map(|p| PathBuf::from(p.display().to_string().trim_start_matches(r"\\?\"))).unwrap_or(dev);
+    }
+    installed
 }
 
 #[cfg(windows)]
@@ -568,6 +575,13 @@ fn appfill_pick(fill: tauri::State<std::sync::Arc<appfill_win::Fill>>, id: Strin
     fill.pick(id);
 }
 
+/// Windows: a 2FA code row picked in the popup, with the code it worked out.
+#[cfg(windows)]
+#[tauri::command]
+fn appfill_code(fill: tauri::State<std::sync::Arc<appfill_win::Fill>>, id: String, code: String) {
+    fill.code(id, code);
+}
+
 /// Windows: "Save this login" in the popup.
 #[cfg(windows)]
 #[tauri::command]
@@ -582,20 +596,64 @@ fn appfill_hide(fill: tauri::State<std::sync::Arc<appfill_win::Fill>>) {
     appfill_win::hide(&fill);
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn stay_store(app: &tauri::AppHandle) -> Result<stay::StayStore<stay::SecretService>, String> {
+    Ok(stay::StayStore::new(&app.path().app_data_dir().map_err(|e| e.to_string())?, stay::SecretService))
+}
+
+/// Linux: the sign-in goes to the desktop keyring and Vault starts with the session (in the tray).
+#[cfg(target_os = "linux")]
+#[tauri::command(async)]
+fn stay_save(app: tauri::AppHandle, email: String, password: String) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let store = stay_store(&app)?;
+    store.save(serde_json::json!({ "email": email, "password": password }).to_string().as_bytes())?;
+    if let Err(e) = stay::enable_autostart(&exe) {
+        store.clear();
+        stay::forget_secret();
+        return Err(e);
+    }
+    Ok(())
+}
+#[cfg(target_os = "linux")]
+#[tauri::command(async)]
+fn stay_open(app: tauri::AppHandle) -> Result<Option<Login>, String> {
+    let Some(bytes) = stay_store(&app)?.load()? else { return Ok(None) };
+    let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    match (v["email"].as_str(), v["password"].as_str()) {
+        (Some(email), Some(password)) => Ok(Some(Login { email: email.into(), password: password.into() })),
+        _ => Ok(None),
+    }
+}
+#[cfg(target_os = "linux")]
+#[tauri::command(async)]
+fn stay_clear(app: tauri::AppHandle) {
+    if let Ok(store) = stay_store(&app) {
+        store.clear();
+    }
+    stay::forget_secret();
+    stay::disable_autostart();
+}
+#[cfg(target_os = "linux")]
+#[tauri::command(async)]
+fn stay_present(app: tauri::AppHandle) -> bool {
+    stay_store(&app).is_ok_and(|s| s.present())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 #[tauri::command]
 fn stay_save(_email: String, _password: String) -> Result<(), String> {
     Err("Windows only".into())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 #[tauri::command]
 fn stay_open() -> Result<Option<Login>, String> {
     Ok(None)
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 #[tauri::command]
 fn stay_clear() {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 #[tauri::command]
 fn stay_present() -> bool {
     false
@@ -623,6 +681,9 @@ fn appfill_pick(_id: String) {}
 #[cfg(not(windows))]
 #[tauri::command]
 fn appfill_save() {}
+#[cfg(not(windows))]
+#[tauri::command]
+fn appfill_code(_id: String, _code: String) {}
 #[cfg(not(windows))]
 #[tauri::command]
 fn appfill_hide() {}
@@ -736,7 +797,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_version, vault_path, load_vault, save_vault, xl_send, scan_screen, snip_shot, snip_show, snip_decode, snip_done, set_link_handler, take_launch_link, show_window, set_browser_lockdown, browser_lockdown_state, extension_browsers, open_extensions, open_extension_folder,
             unlock_save, unlock_open, unlock_clear, unlock_present,
-            stay_save, stay_open, stay_clear, stay_present, bridge_set, bridge_clear, set_desktop_fill, appfill_pick, appfill_save, appfill_hide
+            stay_save, stay_open, stay_clear, stay_present, bridge_set, bridge_clear, set_desktop_fill, appfill_pick, appfill_code, appfill_save, appfill_hide
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vault");
