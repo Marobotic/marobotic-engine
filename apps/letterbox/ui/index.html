@@ -2,10 +2,19 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="robots" content="noindex">
   <title>Letterbox</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <!-- Safari and phones skip the SVG: a PNG favicon, and an opaque home-screen icon (Add to Home Screen opens it full screen) -->
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#121212">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Letterbox">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <link rel="stylesheet" href="marochy.css">
   <link rel="stylesheet" href="engine.css">
   <link rel="stylesheet" href="letterbox.css">
@@ -49,6 +58,12 @@
   </div>
 
   <div class="app" id="app" hidden>
+    <header class="mobile-bar">
+      <button type="button" class="mobile-menu" id="mobile-menu" aria-label="Open folders" aria-expanded="false">&#xf0c9;</button>
+      <span class="mobile-title" id="mobile-title">Letterbox</span>
+      <div class="mobile-me-slot" id="mobile-me-slot"></div>
+    </header>
+    <button type="button" class="drawer-scrim" id="drawer-scrim" aria-label="Close folders" hidden></button>
     <aside class="m-sidebar side">
       <div class="brand"><span class="logo">&#xf0e0;</span> Letterbox<button type="button" class="me" id="me" title="Settings" aria-label="Settings"></button></div>
       <button class="m-btn primary compose-btn" id="compose">&#xf040; Compose</button>
@@ -67,8 +82,8 @@
         <div class="welcome-box">
           <span class="logo">&#xf0e0;</span>
           <h1>Bring your mail in</h1>
-          <p>Add your Zoho Mail accounts and Letterbox shows them all in one place: one inbox for everything, and each account's own folders.</p>
-          <button class="m-btn primary" id="welcome-add">&#xf067; Add Zoho account</button>
+          <p>Add your mail accounts (Zoho, Outlook, Proton, Tuta) and Letterbox shows them all in one place: one inbox for everything, and each account's own folders.</p>
+          <button class="m-btn primary" id="welcome-add">&#xf067; Add account</button>
         </div>
       </section>
       <section id="listview" class="view">
@@ -93,8 +108,7 @@
           <button class="m-btn subtle compact danger" data-act="delete">&#xf1f8;<span class="wide" id="delete-label"> Delete</span></button>
           <button class="m-btn subtle compact clear" id="clear" title="Clear selection">&#xf00d;</button>
         </div>
-        <div id="list" class="list"></div>
-        <div class="more"><button class="m-btn compact" id="more" hidden>Load more</button></div>
+        <div id="list" class="list"><div class="more"><span class="faint" id="more" hidden>Loading more…</span></div></div>
       </section>
 
       <section id="reader" class="view reader" hidden>
@@ -109,20 +123,25 @@
           <button class="m-btn subtle compact" id="r-notspam">&#xf00c;<span class="wide"> Not spam</span></button>
           <button class="m-btn subtle compact danger" id="r-delete">&#xf1f8;<span class="wide"> Delete</span></button>
         </header>
-        <div class="rhead">
+        <div class="rhead" id="rhead">
           <div class="rtitle">
             <button type="button" class="star" id="r-star" title="Set as Important">&#xf006;</button>
             <h1 id="r-subject" dir="auto"></h1>
+            <button type="button" class="m-btn subtle compact rtoggle" id="r-toggle" aria-controls="r-details" aria-expanded="true" title="Hide details">&#xf106;</button>
           </div>
-          <div class="meta">
-            <div><b id="r-from" dir="auto"></b> <span id="r-addr" class="faint"></span></div>
-            <div class="faint" id="r-to" dir="auto"></div>
-            <div class="faint" id="r-when"></div>
-            <div class="faint" id="r-account"></div>
+          <div class="fold closed-only"><div class="rline" id="r-line" dir="auto"></div></div>
+          <div class="fold open-only" id="r-details">
+            <div class="meta">
+              <div><b id="r-from" dir="auto"></b> <span id="r-addr" class="faint"></span></div>
+              <div class="faint" id="r-to" dir="auto"></div>
+              <div class="faint" id="r-when"></div>
+              <div class="faint" id="r-account"></div>
+            </div>
           </div>
           <div id="r-files" class="files"></div>
-          <div id="r-previews" class="previews"></div>
+          <div class="fold open-only"><div id="r-previews" class="previews"></div></div>
         </div>
+        <div class="imgbar" id="r-images" hidden><span>Images hidden</span><button type="button" class="m-btn subtle compact" id="r-images-show">Show</button></div>
         <div class="letter"><iframe id="r-body" title="Message" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe></div>
       </section>
     </main>
@@ -151,9 +170,13 @@
         <h2 class="m-section">Mail accounts</h2>
         <div class="settings" id="s-accounts"></div>
         <div class="add">
-          <button class="m-btn primary" id="s-add">&#xf067; Add Zoho account</button>
+          <button class="m-btn primary" id="s-add">&#xf067; Add account</button>
           <span class="faint" id="s-add-note"></span>
         </div>
+        <h2 class="m-section next">Notifications</h2>
+        <div class="settings" id="s-notify"></div>
+        <h2 class="m-section next">Mail &amp; app</h2>
+        <div class="settings" id="s-prefs"></div>
       </div>
     </div>
   </div>
@@ -180,9 +203,53 @@
     </form>
   </div>
 
+  <div id="adder" class="overlay ask adder" hidden>
+    <form class="m-modal" id="adder-form" role="dialog" aria-modal="true" aria-labelledby="adder-title" novalidate>
+      <header><span id="adder-title">Add a mail account</span><button type="button" class="m-btn subtle compact" id="adder-close" title="Close">&#xf00d;</button></header>
+      <div class="sub" id="adder-text"></div>
+      <div class="kinds" id="adder-kinds"></div>
+      <div class="fields" id="adder-fields" hidden>
+        <label class="lab" for="adder-email" id="adder-email-lab">Email</label>
+        <input id="adder-email" class="m-field" type="email" autocomplete="off" inputmode="email" autocapitalize="off" spellcheck="false">
+        <label class="lab" for="adder-pw" id="adder-pw-lab">Password</label>
+        <input id="adder-pw" class="m-field" type="password" autocomplete="off">
+        <a id="adder-link" class="m-btn subtle" target="_blank" rel="noopener" hidden>&#xf35d; Open the check</a>
+        <label class="lab" for="adder-answer" id="adder-answer-lab" hidden>Code</label>
+        <input id="adder-answer" class="m-field" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" hidden>
+        <div id="adder-error" class="error-text" hidden></div>
+      </div>
+      <footer id="adder-foot" hidden><button type="button" class="m-btn subtle" id="adder-back">Back</button><button class="m-btn primary" id="adder-go">Sign in</button></footer>
+    </form>
+  </div>
+
+  <div id="ask" class="overlay ask" hidden>
+    <div class="m-modal" role="alertdialog" aria-modal="true" aria-labelledby="ask-title" aria-describedby="ask-text">
+      <header><span id="ask-title"></span></header>
+      <div class="sub" id="ask-text"></div>
+      <footer><button type="button" class="m-btn subtle" id="ask-no">Cancel</button><button type="button" class="m-btn primary" id="ask-yes">OK</button></footer>
+    </div>
+  </div>
+
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Picture" hidden>
+    <div class="lb-stage" id="lb-stage"><img id="lb-img" alt="" referrerpolicy="no-referrer"></div>
+    <button type="button" class="lb-nav prev" id="lb-prev" title="Previous (&#x2190;)" aria-label="Previous picture">&#xf053;</button>
+    <button type="button" class="lb-nav next" id="lb-next" title="Next (&#x2192;)" aria-label="Next picture">&#xf054;</button>
+    <footer class="lb-bar">
+      <span class="lb-name" id="lb-name" dir="auto"></span>
+      <span class="lb-count" id="lb-count"></span>
+      <span class="grow"></span>
+      <button type="button" class="m-btn subtle compact" id="lb-open" title="Open in your browser">&#xf08e;<span class="wide"> Open</span></button>
+      <button type="button" class="m-btn subtle compact" id="lb-save" title="Save">&#xf019;<span class="wide"> Save</span></button>
+      <button type="button" class="m-btn subtle compact" id="lb-close" title="Close (Esc)" aria-label="Close">&#xf00d;</button>
+    </footer>
+  </div>
+
   <div id="ctx" class="m-menu" role="menu" hidden></div>
   <div id="acct-menu" class="m-menu" role="menu" hidden></div>
   <div id="toast" class="m-toast" hidden></div>
+  <div id="drop-trash" hidden><span class="ico"></span><span class="lbl">Move to Trash</span></div>
+  <!-- marobotic.dev/letterbox only: adds a reCAPTCHA v3 token to sign-in (absent in the apps, where it 404s harmlessly) -->
+  <script src="/recaptcha.js"></script>
   <script src="main.js"></script>
 </body>
 </html>

@@ -14,8 +14,12 @@
 //   GET  /api/message?account=&folder=&id=               -> headers, html body, attachments
 //   GET  /api/attachment?account=&folder=&id=&att=&name= -> the file
 //   POST /api/actions {action, items: [{account, id, folder}]}
+//   POST /api/folder {action: readall|empty, account: <id>|all, folder: <id>|p:<path>|unread} -> { done, deleted, more, failed }
+//     With stream:true: NDJSON counting -> start{total} -> progress{marked|deleted,total,items:[{account,id}]}
+//     -> done{marked|deleted,failed} or error{marked|deleted,error}; marked counts confirmed readall batch ids.
 //   POST /api/upload?account=&name=  (raw file)          -> an attachment reference for /api/send
 //   POST /api/send {account, to, cc, bcc, subject, text, attachments, replyTo}
+//   POST /api/push/register {token, platform} | /api/push/unregister {token}   (the Android app's FCM token)
 //   GET  /health
 // Writes need the header x-letterbox: 1, which a page on another site can't send without CORS.
 // A list over several mailboxes takes the newest mail of each and hands back a cursor: where each mailbox
@@ -25,24 +29,31 @@
 //     (accounts.json's folder, /var/lib/marobotic-letterbox), LETTERBOX_KEY (/etc/marobotic/letterbox.key),
 //     LETTERBOX_USERS (comma separated; empty lets every marobotic account in), LETTERBOX_PORT (8970),
 //     LETTERBOX_HOST (127.0.0.1), LETTERBOX_COOKIE_PATH (/), MARO_ACCOUNT_URL (http://127.0.0.1:8900),
-//     LETTERBOX_ZOHO + LETTERBOX_CARRY_OVER: the old Self Client mailbox and the account it is carried over to.
+//     LETTERBOX_ZOHO + LETTERBOX_CARRY_OVER: the old Self Client mailbox and the account it is carried over to,
+//     LETTERBOX_FCM (the Firebase service-account JSON, /etc/marobotic/letterbox-fcm.json): new-mail pushes.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Zoho, ID, accountsServer, exchange, revoke, authorizeUrl, type Mailbox, type Action, type Upload, type Summary, type ZohoApp, type ZohoLogin } from "./zoho.ts";
-import { AccountStore, publicAccount, type Account } from "./accounts.ts";
+import { Zoho, accountsServer, exchange, revoke, authorizeUrl, type ZohoApp, type ZohoLogin } from "./zoho.ts";
+import { Outlook, PUBLIC_APP, pkce, pasteBack, exchange as msExchange, authorizeUrl as msAuthorizeUrl, type MicrosoftApp } from "./outlook.ts";
+import { SAFE_ID, PROVIDER_NAMES, type Mailbox, type Action, type FolderAction, type Folder, type Upload, type Summary, type LoginStep, type PasswordProvider, type ProviderId } from "./mail.ts";
+import { AccountStore, publicAccount, providerOf, type Account } from "./accounts.ts";
+import { Fcm, PushStore, watchMail } from "./push.ts";
 
 const MAX_JSON = 1024 * 1024;
 const MAX_FILE = 20 * 1024 * 1024;
 const COOKIE = "lb_session";
-const TYPES: Record<string, string> = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", woff2: "font/woff2", svg: "image/svg+xml", png: "image/png" };
+const TYPES: Record<string, string> = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", woff2: "font/woff2", svg: "image/svg+xml", png: "image/png", json: "application/manifest+json" };
 // The message iframe (srcdoc) inherits this policy, so mail may load images, styles and fonts from the web;
 // scripts only ever come from here, and the mail itself runs in a script-less sandbox.
-const CSP = "default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline' https:; font-src 'self' https: data:; media-src https: data:; frame-ancestors 'none'; form-action 'self'";
+// Google's reCAPTCHA v3 runs on the sign-in screen (marobotic.dev/recaptcha.js, 2026-11-28).
+const CSP = "default-src 'self'; script-src 'self' https://www.google.com https://www.gstatic.com; frame-src https://www.google.com; connect-src 'self' https://www.google.com; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline' https:; font-src 'self' https: data:; media-src https: data:; frame-ancestors 'none'; form-action 'self'";
 const ACTIONS = new Set(["read", "unread", "spam", "notspam", "important", "unimportant", "delete"]);
+const FOLDER_ACTIONS = new Set(["readall", "empty"]);
+const EMPTIABLE = new Set(["Spam", "Trash"]);   // only these can be emptied in one go
 const ADDRESS = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -122,9 +133,19 @@ const donePage = (title: string, text: string) => `<!doctype html><html lang="en
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#121212;color:#f5f5f5;font:15px/1.5 system-ui,sans-serif}main{max-width:420px;padding:24px;text-align:center}h1{font:700 20px ui-monospace,monospace;margin:0 0 8px}p{color:#969696;margin:0 0 18px}a{color:#B14242;font-weight:700}</style></head>
 <body><main><h1>${esc(title)}</h1><p>${esc(text)}</p><a href="../">Open Letterbox</a></main></body></html>`;
 
+/** Microsoft's side of adding an Outlook account; the tests stand in a fake. */
+export type OutlookApi = {
+  exchange(code: string, verifier: string): Promise<string>;
+  open(refresh: string, save: (refresh: string) => void): Mailbox;
+};
+
 export function createLetterboxServer(opts: {
   store: AccountStore; zoho: ZohoApp | null; zohoApi?: ZohoApi;
+  microsoft?: MicrosoftApp | null; outlookApi?: OutlookApi;
+  /** Providers signed in to with an email and password typed into Letterbox (Proton, Tuta), when loaded. */
+  passwordProviders?: Partial<Record<"proton" | "tuta", PasswordProvider>>;
   accountUrl: string; users?: string[]; webDir: string; cookiePath?: string; secure?: boolean;
+  push?: PushStore; fcm?: Fcm | null;
 }) {
   const { store, zoho, accountUrl, webDir, cookiePath = "/", secure = true } = opts;
   const zohoApi: ZohoApi = opts.zohoApi ?? {
@@ -132,22 +153,48 @@ export function createLetterboxServer(opts: {
     revoke,
     open: (login) => new Zoho(login),
   };
+  // Outlook works out of the box: a public client and a pasted-back address, unless another app is configured.
+  const microsoft: MicrosoftApp = opts.microsoft ?? PUBLIC_APP;
+  const outlookApi: OutlookApi = opts.outlookApi ?? {
+    exchange: (code, verifier) => msExchange(microsoft, code, verifier),
+    open: (refresh, save) => new Outlook(microsoft, refresh, save),
+  };
+  const passwordProviders = opts.passwordProviders ?? {};
+  /** Which kinds of account can be added here, in the order Settings offers them. */
+  const addable = (): ProviderId[] => [
+    ...(zoho ? ["zoho" as const] : []), "outlook" as const,
+    ...(passwordProviders.proton ? ["proton" as const] : []), ...(passwordProviders.tuta ? ["tuta" as const] : []),
+  ];
   const users = new Set((opts.users ?? []).map((u) => u.trim().toLowerCase()).filter(Boolean));
   const allowed = (email: string) => !users.size || users.has(email);
   const sessions = new Map<string, { email: string | null; until: number }>();
   // Zoho sign-ins under way: the state Zoho hands back, and whose it is. Each is good once, for 15 minutes.
-  const pending = new Map<string, { owner: string; app: boolean; until: number }>();
-  // An open mailbox keeps its access token for the hour Zoho gives it.
+  const pending = new Map<string, { owner: string; app: boolean; until: number; provider: "zoho" | "outlook"; verifier?: string }>();
+  // Proton/Tuta sign-ins waiting on a 2FA code, a second password or a CAPTCHA: good for 10 minutes, once.
+  const steps = new Map<string, { owner: string; provider: "proton" | "tuta"; step: LoginStep; until: number }>();
+  // An open mailbox keeps its access token (or session and keys) for as long as its provider allows.
   const boxes = new Map<string, Mailbox>();
   function box(a: Account): Mailbox {
     let b = boxes.get(a.id);
-    if (!b) {
+    if (b) return b;
+    let secret = store.open(a.token);
+    // A rotated token or renewed session is written back for every mailbox that shared the old one.
+    const save = (next: string) => { store.retoken(secret, next); secret = next; };
+    const provider = providerOf(a);
+    if (provider === "zoho") {
       const client = a.client
         ? { client_id: a.client.id, client_secret: store.open(a.client.secret) }
         : { client_id: zoho?.client_id ?? "", client_secret: zoho?.client_secret ?? "" };
-      b = zohoApi.open({ ...client, refresh_token: store.open(a.token), accounts: a.accounts, accountId: a.zohoId });
-      boxes.set(a.id, b);
+      b = zohoApi.open({ ...client, refresh_token: secret, accounts: a.accounts, accountId: a.zohoId });
+    } else if (provider === "outlook") {
+
+      b = outlookApi.open(secret, save);
+    } else {
+      const p = passwordProviders[provider];
+      if (!p) throw fail(503, `${PROVIDER_NAMES[provider]} isn't set up on this server`);
+      b = p.open(secret, a.zohoId, save);
     }
+    boxes.set(a.id, b);
     return b;
   }
   const folderCache = new Map<string, { at: number; list: Awaited<ReturnType<Mailbox["folders"]>> }>();
@@ -159,6 +206,20 @@ export function createLetterboxServer(opts: {
     return list;
   }
   const forget = (id: string) => { boxes.delete(id); folderCache.delete(id); };
+
+  // New mail wakes the phones (push.ts): every unread id across someone's mailboxes, or null if one failed.
+  const push = opts.push;
+  if (push && opts.fcm) watchMail({
+    store: push, sender: opts.fcm,
+    unread: async (email) => {
+      const ids: string[] = [];
+      for (const a of store.of(email)) {
+        try { for (const m of await box(a).messages({ unread: true, start: 1, limit: 100 })) ids.push(`${a.id}:${m.id}`); }
+        catch { return null; }
+      }
+      return ids;
+    },
+  });
 
   function cookieOf(req: IncomingMessage): string {
     for (const part of String(req.headers.cookie ?? "").split(";")) {
@@ -213,6 +274,13 @@ export function createLetterboxServer(opts: {
     }
     return Buffer.concat(chunks);
   }
+  /** Headers for the account server: the browser's origin and address, so it can check reCAPTCHA and limit by them. */
+  function passOn(req: IncomingMessage): Record<string, string> {
+    const h: Record<string, string> = { "content-type": "application/json", "x-real-ip": String(req.headers["x-real-ip"] || req.socket.remoteAddress || "") };
+    if (req.headers.origin) h.origin = String(req.headers.origin);
+    return h;
+  }
+
   async function json<T>(req: IncomingMessage): Promise<T> {
     try { return JSON.parse((await read(req, MAX_JSON)).toString("utf8")) as T; } catch (e) { throw (e as { status?: number }).status ? e : fail(400, "not JSON"); }
   }
@@ -241,7 +309,7 @@ export function createLetterboxServer(opts: {
     const state = url.searchParams.get("state") ?? "";
     const p = pending.get(state);
     pending.delete(state);
-    if (!p || p.until < Date.now()) return html(400, "That sign-in ran out", "Start again in Letterbox: Settings, Add Zoho account.");
+    if (!p || p.until < Date.now() || p.provider !== "zoho") return html(400, "That sign-in ran out", "Start again in Letterbox: Settings, Add account.");
     if (url.searchParams.get("error")) return html(400, "No account added", "Zoho's sign-in was cancelled.");
     const code = url.searchParams.get("code") ?? "";
     const accounts = accountsServer(url.searchParams.get("accounts-server") || "https://accounts.zoho.com");
@@ -274,6 +342,63 @@ export function createLetterboxServer(opts: {
     return html(200, "Account added", `${added.join(", ")} is in Letterbox now. Go back to the app; this tab can close.`);
   }
 
+  /** The end of a Microsoft sign-in, however it came back (a redirect here, or the address pasted into Letterbox):
+   *  the state must be one this person started, the code becomes a refresh token, and the mailbox is added. */
+  async function finishMicrosoft(params: URLSearchParams, owner: string | null): Promise<{ added: string; app: boolean }> {
+    const state = params.get("state") ?? "";
+    const p = pending.get(state);
+    if (p && (owner === null || p.owner === owner)) pending.delete(state);
+    if (!p || p.until < Date.now() || p.provider !== "outlook" || (owner !== null && p.owner !== owner) || !p.verifier) throw fail(400, "That sign-in ran out. Start again: Settings, Add account.");
+    if (params.get("error")) throw fail(400, params.get("error_description")?.split("\r\n")[0] || "Microsoft's sign-in was cancelled.");
+    const code = params.get("code") ?? "";
+    if (!code) throw fail(400, "That address has no sign-in code in it. Paste the whole address the browser ended up on.");
+    let refresh = await outlookApi.exchange(code, p.verifier);
+    const m = await outlookApi.open(refresh, (next) => { refresh = next; }).accountInfo();
+    const { account } = store.put(p.owner, { provider: "outlook", email: m.email, name: m.name, zohoId: m.id, accounts: "outlook", refreshToken: refresh });
+    forget(account.id);
+    return { added: m.email, app: p.app };
+  }
+
+  /** Microsoft's sign-in comes back here when the app's redirect is this server (an app of our own). */
+  async function microsoftCallback(url: URL, res: ServerResponse) {
+    const html = (status: number, title: string, text: string) => {
+      res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" });
+      res.end(donePage(title, text));
+    };
+    let done: { added: string; app: boolean };
+    try { done = await finishMicrosoft(url.searchParams, null); } catch (e) {
+      const err = e as Error & { status?: number };
+      if (!err.status || err.status >= 500) console.error("microsoft sign-in:", err.message);
+      return html(err.status ?? 502, "No account added", err.message);
+    }
+    if (!done.app) {
+      res.writeHead(302, { location: `../?added=${encodeURIComponent(done.added)}`, "cache-control": "no-store" });
+      return res.end();
+    }
+    return html(200, "Account added", `${done.added} is in Letterbox now. Go back to the app; this tab can close.`);
+  }
+
+  /** Where a Proton/Tuta sign-in is up to, for the client: added, or what it needs next. */
+  function stepReply(owner: string, provider: "proton" | "tuta", step: LoginStep) {
+    if (step.done) {
+      if (!step.mailboxes.length) throw fail(400, `That ${PROVIDER_NAMES[provider]} account has no address`);
+      const added: string[] = [];
+      for (const m of step.mailboxes) {
+        const { account, replaced } = store.put(owner, { provider, email: m.email, name: m.name, zohoId: m.id, accounts: provider, refreshToken: step.secret });
+        // Added again: the old session is ended once nothing opens with it any more.
+        if (replaced && replaced !== step.secret && !store.usesToken(replaced)) void passwordProviders[provider]?.logout(replaced).catch(() => {});
+        forget(account.id);
+        added.push(m.email);
+      }
+      return { done: true, added };
+    }
+    const now = Date.now();
+    for (const [k, v] of steps) if (v.until < now) steps.delete(k);
+    const id = randomBytes(24).toString("hex");
+    steps.set(id, { owner, provider, step, until: now + 10 * 60_000 });
+    return { done: false, step: id, need: step.need, url: step.url ?? null, prompt: step.prompt ?? null };
+  }
+
   return createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const origin = String(req.headers.origin ?? "");
     const cors: Record<string, string> = ORIGINS.has(origin)
@@ -290,6 +415,7 @@ export function createLetterboxServer(opts: {
       if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
       if (path === "/health") return send(200, { ok: true });
       if (path === "/oauth/zoho" && req.method === "GET") return await zohoCallback(url, res);
+      if (path === "/oauth/microsoft" && req.method === "GET") return await microsoftCallback(url, res);
       if ((req.method === "GET" || req.method === "HEAD") && !path.startsWith("/api/") && !path.startsWith("/auth/")) {
         if (await serveStatic(path, res)) return;
         return send(404, { error: "not found" });
@@ -298,10 +424,10 @@ export function createLetterboxServer(opts: {
       if (writing && req.headers["x-letterbox"] !== "1") return send(403, { error: "missing x-letterbox header" });
 
       if ((path === "/auth/login" || path === "/auth/register") && req.method === "POST") {
-        const body = await json<{ email?: string; password?: string }>(req);
+        const body = await json<{ email?: string; password?: string; recaptcha?: string }>(req);
         const email = String(body.email ?? "").trim().toLowerCase(), password = body.password;
         if (!allowed(email)) return send(403, { error: "This marobotic account can't use Letterbox yet" });
-        const r = await fetch(`${accountUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }), signal: AbortSignal.timeout(15000) });
+        const r = await fetch(`${accountUrl}${path}`, { method: "POST", headers: passOn(req), body: JSON.stringify({ email, password, recaptcha: body.recaptcha }), signal: AbortSignal.timeout(15000) });
         const out = (await r.json().catch(() => ({}))) as { session?: string; account?: { email?: string }; error?: string; retryIn?: number };
         if (!r.ok || !out.session) return send(r.status >= 500 ? 503 : 401, { error: out.error || "That email and password don't match a marobotic account.", retryIn: out.retryIn });
         const got = String(out.account?.email ?? email).toLowerCase();
@@ -310,9 +436,9 @@ export function createLetterboxServer(opts: {
         return send(200, { ok: true, session: out.session, email: got }, { "set-cookie": setCookie(out.session, 30 * 86400) });
       }
       if (path === "/auth/forgot" && req.method === "POST") {
-        const body = await json<{ email?: string; app?: string }>(req);
+        const body = await json<{ email?: string; app?: string; recaptcha?: string }>(req);
         const email = String(body.email ?? "").trim().toLowerCase();
-        const r = await fetch(`${accountUrl}/auth/forgot`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, app: body.app || "music" }), signal: AbortSignal.timeout(15000) });
+        const r = await fetch(`${accountUrl}/auth/forgot`, { method: "POST", headers: passOn(req), body: JSON.stringify({ email, app: body.app || "music", recaptcha: body.recaptcha }), signal: AbortSignal.timeout(15000) });
         const out = (await r.json().catch(() => ({}))) as { error?: string };
         if (!r.ok) return send(r.status >= 500 ? 503 : r.status, { error: out.error || "That didn't work. Try again in a minute." });
         return send(200, { ok: true });
@@ -338,7 +464,7 @@ export function createLetterboxServer(opts: {
         targets: q("account") === "all" ? mine() : [pick(q("account"))],
       });
 
-      if (path === "/api/me" && req.method === "GET") return send(200, { email, accounts: mine().map(publicAccount), canAdd: Boolean(zoho) });
+      if (path === "/api/me" && req.method === "GET") return send(200, { email, accounts: mine().map(publicAccount), canAdd: addable().length > 0, providers: addable() });
       // The marobotic account's picture (the one Vault, Hourglass and Tasks show): passed on to maro-cache with
       // the session, which the web page itself never holds (it lives in an HttpOnly cookie).
       if (path === "/api/avatar" && (req.method === "POST" || req.method === "DELETE")) {
@@ -353,21 +479,73 @@ export function createLetterboxServer(opts: {
         return send(r.ok ? 200 : r.status >= 500 ? 502 : r.status, r.ok ? { ok: true } : { error: out.error || "That picture couldn't be saved." });
       }
       if (path === "/api/accounts/connect" && req.method === "POST") {
-        if (!zoho) return send(503, { error: "Adding Zoho accounts isn't set up on this server yet" });
-        const body = await json<{ app?: boolean }>(req);
+        const body = await json<{ app?: boolean; provider?: string }>(req);
+        const provider = body.provider === "outlook" ? "outlook" : "zoho";
+        if (provider === "zoho" && !zoho) return send(503, { error: "Adding Zoho accounts isn't set up on this server yet" });
+
         const now = Date.now();
         for (const [k, v] of pending) if (v.until < now) pending.delete(k);
         const state = randomBytes(24).toString("hex");
-        pending.set(state, { owner: email, app: Boolean(body.app), until: now + 15 * 60_000 });
-        return send(200, { url: authorizeUrl(zoho, state) });
+        if (provider === "zoho") {
+          pending.set(state, { owner: email, app: Boolean(body.app), until: now + 15 * 60_000, provider });
+          return send(200, { url: authorizeUrl(zoho!, state) });
+        }
+        const { verifier, challenge } = pkce();
+        pending.set(state, { owner: email, app: Boolean(body.app), until: now + 15 * 60_000, provider, verifier });
+        // paste: the sign-in ends on a localhost page nothing answers; the person pastes that address to
+        // /api/accounts/connect/finish.
+        return send(200, { url: msAuthorizeUrl(microsoft, state, challenge), paste: pasteBack(microsoft) });
+      }
+      if (path === "/api/accounts/connect/finish" && req.method === "POST") {
+        const body = await json<{ url?: string }>(req);
+        const pasted = String(body.url ?? "").trim();
+        let params: URLSearchParams;
+        try { params = new URL(pasted).searchParams; } catch { params = new URLSearchParams(pasted.replace(/^[^?]*?/, "")); }
+        if (pasted.length > 8192 || (!params.get("code") && !params.get("error"))) return send(400, { error: "Paste the whole address the browser ended up on (it starts with https://localhost/?code=)" });
+        return send(200, { done: true, added: [(await finishMicrosoft(params, email)).added] });
+      }
+      // Proton and Tuta: the email and password come here once and are never kept; what is kept is the session the
+      // provider makes from them (sealed). A 2FA code, second password or CAPTCHA goes to /login/next.
+      if (path === "/api/accounts/login" && req.method === "POST") {
+        const body = await json<{ provider?: string; email?: string; password?: string }>(req);
+        const provider = body.provider === "proton" || body.provider === "tuta" ? body.provider : null;
+        const p = provider && passwordProviders[provider];
+        if (!provider || !p) return send(400, { error: "That kind of account can't be added here" });
+        const login = String(body.email ?? "").trim(), password = String(body.password ?? "");
+        if (!login || !password || login.length > 320 || password.length > 1024) return send(400, { error: "Enter the email and password" });
+        return send(200, stepReply(email, provider, await p.login(login, password)));
+      }
+      if (path === "/api/accounts/login/next" && req.method === "POST") {
+        const body = await json<{ step?: string; answer?: string }>(req);
+        const id = String(body.step ?? "");
+        const s = steps.get(id);
+        steps.delete(id);
+        if (!s || s.owner !== email || s.until < Date.now() || s.step.done) return send(400, { error: "That sign-in ran out. Start again." });
+        const answer = String(body.answer ?? "").trim();
+        if (!answer || answer.length > 4096) return send(400, { error: "Enter the answer" });
+        return send(200, stepReply(email, s.provider, await s.step.next(answer)));
       }
       if (path === "/api/accounts/remove" && req.method === "POST") {
         const { id } = await json<{ id?: string }>(req);
         const a = store.remove(email, String(id ?? ""));
         if (!a) return send(404, { error: "That mailbox isn't in your Letterbox" });
         forget(a.id);
-        // A carried-over mailbox's token belongs to the old Self Client, so it is left alone.
-        if (!a.client && !store.usesToken(store.open(a.token))) await zohoApi.revoke(a.accounts, store.open(a.token)).catch(() => {});
+        const secret = store.open(a.token), provider = providerOf(a);
+        // A carried-over mailbox's token belongs to the old Self Client, so it is left alone. A shared sign-in
+        // (several Zoho mailboxes or Proton addresses) is only ended with the last mailbox it opens.
+        if (a.client || store.usesToken(secret)) return send(200, { ok: true });
+        if (provider === "zoho") await zohoApi.revoke(a.accounts, secret).catch(() => {});
+        else if (provider === "proton" || provider === "tuta") await passwordProviders[provider]?.logout(secret).catch(() => {});
+        // Outlook has no way to end one refresh token; it's forgotten here and lapses unused (90 days).
+        return send(200, { ok: true });
+      }
+
+      if ((path === "/api/push/register" || path === "/api/push/unregister") && req.method === "POST") {
+        const { token, platform } = await json<{ token?: unknown; platform?: unknown }>(req);
+        if (!PushStore.valid(token)) return send(400, { error: "bad token" });
+        if (!push) return send(503, { error: "Push isn't set up on this server" });
+        if (path === "/api/push/register") push.add(email, token, platform === "android" ? "android" : "other");
+        else push.remove(token, email);
         return send(200, { ok: true });
       }
 
@@ -382,7 +560,7 @@ export function createLetterboxServer(opts: {
         const { cursor, limit, targets } = listArgs();
         // A folder by its path (p:/Inbox, p:/Inbox/Receipts) is the same folder in every mailbox that has it.
         const byPath = folder.startsWith("p:") && folder.length <= 302 ? folder.slice(2).toLowerCase() : null;
-        if (!VIEWS.has(folder) && !byPath && (!ID.test(folder) || targets.length !== 1)) return send(400, { error: "folder is required" });
+        if (!VIEWS.has(folder) && !byPath && (!SAFE_ID.test(folder) || targets.length !== 1)) return send(400, { error: "folder is required" });
         return send(200, await merged(targets.map((a) => a.id), cursor, limit, async (id, start) => {
           const a = pick(id);
           if (folder === "unread") return box(a).messages({ unread: true, start, limit });
@@ -402,7 +580,7 @@ export function createLetterboxServer(opts: {
       if (path === "/api/message" && req.method === "GET") return send(200, await box(pick(q("account"))).message(q("folder"), q("id")));
       if (path === "/api/attachment" && req.method === "GET") {
         const r = await box(pick(q("account"))).attachment(q("folder"), q("id"), q("att"));
-        if (!r.ok || !r.body) return send(502, { error: "Zoho didn't hand over that file" });
+        if (!r.ok || !r.body) return send(502, { error: `${PROVIDER_NAMES[providerOf(pick(q("account")))]} didn't hand over that file` });
         const name = (q("name") || "attachment").replace(/[\r\n"\\/]/g, "_");
         res.writeHead(200, {
           "content-type": "application/octet-stream",
@@ -419,7 +597,7 @@ export function createLetterboxServer(opts: {
         const { action, items } = await json<{ action?: string; items?: { account?: string; id?: string; folder?: string }[] }>(req);
         if (!ACTIONS.has(String(action)) || !Array.isArray(items) || !items.length || items.length > 500) return send(400, { error: "bad action" });
         const list = items.map((i) => ({ account: String(i.account ?? ""), id: String(i.id ?? ""), folder: String(i.folder ?? "") }));
-        if (!list.every((i) => ID.test(i.id) && ID.test(i.folder))) return send(400, { error: "bad message id" });
+        if (!list.every((i) => SAFE_ID.test(i.id) && SAFE_ID.test(i.folder))) return send(400, { error: "bad message id" });
         const groups = new Map<Account, typeof list>();
         for (const i of list) {
           const a = pick(i.account);
@@ -444,6 +622,102 @@ export function createLetterboxServer(opts: {
         return send(200, { ok: !failed.length, done, failed });
       }
 
+      if (path === "/api/folder" && req.method === "POST") {
+        const body = await json<{ action?: string; account?: string; folder?: string; stream?: boolean }>(req);
+        const action = String(body.action ?? "") as FolderAction, folder = String(body.folder ?? "");
+        if (!FOLDER_ACTIONS.has(action)) return send(400, { error: "bad action" });
+        const targets = body.account === "all" ? mine() : [pick(String(body.account ?? ""))];
+        // A folder by its path is that folder in every mailbox; Unread is every folder but Spam and Trash.
+        const byPath = folder.startsWith("p:") && folder.length <= 302 ? folder.slice(2).toLowerCase() : null;
+        const unread = folder === "unread" && action === "readall";
+        if (folder === "unread" && !unread) return send(400, { error: "Unread can only be marked read" });
+        if (!unread && !byPath && (!SAFE_ID.test(folder) || targets.length !== 1)) return send(400, { error: "folder is required" });
+        const resolveFolders = async () => {
+          const work: { a: Account; f: Folder }[] = [];
+          for (const a of targets) {
+            const list = (await folders(a)).filter((f) => unread ? !EMPTIABLE.has(f.type)
+              : byPath !== null ? (f.path || `/${f.name}`).toLowerCase() === byPath : f.id === folder);
+            for (const f of list) {
+              if (action === "empty" && !EMPTIABLE.has(f.type)) throw fail(400, "Only Spam and Trash can be emptied");
+              work.push({ a, f });
+            }
+          }
+          return work;
+        };
+        if (body.stream === true) {
+          res.writeHead(200, { ...cors, "content-type": "application/x-ndjson", "X-Accel-Buffering": "no", "cache-control": "no-store" });
+          res.flushHeaders();
+          let completed = 0;
+          const count = () => action === "readall" ? { marked: completed } : { deleted: completed };
+          const event = (value: unknown) => {
+            if (res.destroyed) throw new Error("Connection closed");
+            res.write(JSON.stringify(value) + "\n");
+          };
+          const until = Date.now() + 10 * 60_000;
+          try {
+            event({ type: "counting" });
+            const work = await resolveFolders();
+            let total = 0;
+            const unreadIds: string[][] = [];
+            for (const { a, f } of work) {
+              if (action === "empty") total += await box(a).countFolder(f.id, until);
+              else {
+                // Keep a snapshot: paging the unread view while marking would skip rows as it shrinks.
+                const ids: string[] = [];
+                for (;;) {
+                  if (res.destroyed) throw new Error("Connection closed");
+                  if (Date.now() > until) throw new Error("Counting stopped after the safety time limit. Try again.");
+                  const page = await box(a).messages({ folderId: f.id, unread: true, start: ids.length + 1, limit: 200 });
+                  ids.push(...page.map((m) => m.id));
+                  if (page.length < 200) break;
+                }
+                unreadIds.push(ids);
+                total += ids.length;
+              }
+            }
+            event({ type: "start", total });
+            const progress = (a: Account, ids: string[]) => {
+              completed += ids.length;
+              event({ type: "progress", ...count(), total, items: ids.map((id) => ({ account: a.id, id })) });
+            };
+            for (const [index, { a, f }] of work.entries()) {
+              if (action === "empty") {
+                const r = await box(a).folderAction(action, f.id, until, (ids) => progress(a, ids));
+                if (r.more) throw new Error("Deletion stopped after the safety time limit. Try again to delete the remaining mail.");
+              } else {
+                const ids = unreadIds[index]!;
+                for (let i = 0; i < ids.length; i += 25) {
+                  if (res.destroyed) throw new Error("Connection closed");
+                  if (Date.now() > until) throw new Error("Marking read stopped after the safety time limit. Try again.");
+                  const batch = ids.slice(i, i + 25);
+                  await box(a).update("read", batch);
+                  progress(a, batch);
+                }
+              }
+            }
+            // Catch anything that arrived after counting, using the legacy folder-level markAsRead.
+            if (action === "readall") for (const { a, f } of work) {
+              if (res.destroyed) throw new Error("Connection closed");
+              if (Date.now() > until) throw new Error("Marking read stopped after the safety time limit. Try again.");
+              await box(a).folderAction(action, f.id, until);
+            }
+            event({ type: "done", ...count(), failed: [] });
+          } catch (e) {
+            if (!res.destroyed) event({ type: "error", error: (e as Error).message, ...count() });
+          } finally { res.end(); }
+          return;
+        }
+        let done = 0, deleted = 0, more = false, why = "";
+        const failed: string[] = [];
+        const until = Date.now() + 40_000;   // under nginx's 60 s; the app asks again while `more`
+        for (const { a, f } of await resolveFolders()) {
+          await box(a).folderAction(action, f.id, until).then((r) => { done++; deleted += r.deleted; more ||= r.more; },
+            (e: Error & { deleted?: number }) => { failed.push(`${a.id}:${f.id}`); deleted += e.deleted ?? 0; why ||= e.message; });
+        }
+        if (failed.length && !done) return send(502, { error: why || "Zoho didn't do that", done, deleted, failed });
+        return send(200, { ok: !failed.length, done, deleted, more, failed });
+      }
+
       if (path === "/api/upload" && req.method === "POST") {
         const name = q("name").replace(/[\r\n\\/]/g, "_").slice(0, 200);
         if (!name) return send(400, { error: "name is required" });
@@ -455,9 +729,12 @@ export function createLetterboxServer(opts: {
         const a = pick(String(m.account ?? ""));
         const to = addresses(m.to);
         if (!to) return send(400, { error: "Who is it to?" });
-        const attachments = (Array.isArray(m.attachments) ? m.attachments : []).slice(0, 20).map((x) => ({
-          storeName: String(x.storeName), attachmentPath: String(x.attachmentPath), attachmentName: String(x.attachmentName),
-        }));
+        // Whatever string fields the provider's upload handed out, and nothing else (a few, each short).
+        const attachments = (Array.isArray(m.attachments) ? m.attachments : []).slice(0, 20).map((x): Upload => {
+          const out: Record<string, string> = {};
+          for (const [k, v] of Object.entries(x ?? {}).slice(0, 12)) if (typeof v === "string" && /^[A-Za-z_]{1,40}$/.test(k) && v.length <= 20000) out[k] = v;
+          return { ...out, name: String(out.name ?? out.attachmentName ?? "attachment") };
+        });
         await box(a).send({
           to, cc: addresses(m.cc), bcc: addresses(m.bcc), subject: String(m.subject ?? "").slice(0, 500),
           html: textToHtml(String(m.text ?? "")), attachments, ...(m.replyTo ? { replyTo: String(m.replyTo) } : {}),
@@ -495,12 +772,24 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "
   const appFile = env.LETTERBOX_ZOHO_APP;
   const zoho: ZohoApp | null = appFile && existsSync(appFile) ? JSON.parse(readFileSync(appFile, "utf8")) : null;
   if (!zoho) console.warn("No LETTERBOX_ZOHO_APP: nobody can add a Zoho account yet");
+  const msFile = env.LETTERBOX_MICROSOFT_APP;
+  const microsoft: MicrosoftApp | null = msFile && existsSync(msFile) ? JSON.parse(readFileSync(msFile, "utf8")) : null;
+  if (!microsoft) console.log("Outlook signs in as the public client (no LETTERBOX_MICROSOFT_APP)");
+  // Proton and Tuta load on their own, so one that won't load (a missing package) leaves the rest running.
+  const passwordProviders: Partial<Record<"proton" | "tuta", PasswordProvider>> = {};
+  for (const name of ["proton", "tuta"] as const) {
+    try { passwordProviders[name] = (await import(`./${name}.ts`))[name]; }
+    catch (e) { console.warn(`${name} provider not loaded:`, (e as Error).message); }
+  }
   const old = env.LETTERBOX_ZOHO, owner = env.LETTERBOX_CARRY_OVER?.trim().toLowerCase();
   if (old && owner && existsSync(old)) carryOver(store, old, owner).catch((e) => console.error("carry over:", (e as Error).message));
+  const fcm = Fcm.fromFile(env.LETTERBOX_FCM || "/etc/marobotic/letterbox-fcm.json");
+  if (!fcm) console.warn("No LETTERBOX_FCM key: phones won't get new-mail pushes");
   const port = Number(env.LETTERBOX_PORT || 8970);
   const host = env.LETTERBOX_HOST || "127.0.0.1";
   createLetterboxServer({
-    store, zoho,
+    store, zoho, fcm, microsoft, passwordProviders,
+    push: new PushStore(join(env.LETTERBOX_DATA || "/var/lib/marobotic-letterbox", "push.json")),
     accountUrl: (env.MARO_ACCOUNT_URL || "http://127.0.0.1:8900").replace(/\/+$/, ""),
     users: (env.LETTERBOX_USERS || "").split(","),
     webDir: env.LETTERBOX_WEB || fileURLToPath(new URL("../dist/", import.meta.url)),

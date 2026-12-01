@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createLetterboxServer, addresses, textToHtml, merged, readCursor, writeCursor, type ZohoApi } from "../server/server.ts";
 import { AccountStore } from "../server/accounts.ts";
-import { parseLong, inlineCid, imageType, accountsServer, mailServer, type Mailbox, type Outgoing, type Summary } from "../server/zoho.ts";
+import { Zoho, parseLong, inlineCid, imageType, accountsServer, mailServer, type Mailbox, type Outgoing, type Summary } from "../server/zoho.ts";
 
 // A stand-in for maro-cache: two marobotic accounts, both with password "pw".
 const sessions: Record<string, string> = { "s-mi": "mi@marobotic.dev", "s-friend": "friend@example.com" };
@@ -15,6 +15,7 @@ const calls: string[] = [];
 const sent: { box: string; m: Outgoing }[] = [];
 const revoked: string[] = [];
 const avatarCalls: string[] = [];
+let folderTest: Partial<Pick<Mailbox, "countFolder" | "folderAction" | "messages" | "update">> = {};
 
 // Two Zoho sign-ins: code-a opens a@zoho.com (Inbox 10, Trash 14), code-b opens b@zoho.eu (Inbox 20).
 // Each inbox holds mail a minute apart, a's on the even minutes and b's on the odd ones.
@@ -31,13 +32,20 @@ function fakeBox(box: "a" | "b"): Mailbox {
     folders: async () => box === "a"
       ? [{ id: "10", name: "Inbox", type: "Inbox", path: "/Inbox" }, { id: "14", name: "Trash", type: "Trash", path: "/Trash" }]
       : [{ id: "20", name: "Inbox", type: "Inbox", path: "/Inbox" }],
-    messages: async (q) => (calls.push(`${box} list ${q.folderId ?? (q.flagged ? "important" : "unread")} ${q.start}`), all.slice((q.start ?? 1) - 1, (q.start ?? 1) - 1 + (q.limit ?? 50))),
+    messages: async (q) => (calls.push(`${box} list ${q.folderId ?? (q.flagged ? "important" : "unread")} ${q.start}`), folderTest.messages ? folderTest.messages(q) : all.slice((q.start ?? 1) - 1, (q.start ?? 1) - 1 + (q.limit ?? 50))),
     search: async (q, start) => (calls.push(`${box} search ${q} ${start}`), []),
     message: async (folderId, id) => ({ id, folderId, from: box, fromAddress: "a@x.com", to: "", cc: "", subject: "Hi", time: 1, html: `<p>${box}</p>`, attachments: [] }),
     attachment: async () => new Response(`FILE-${box}`),
-    update: async (action, ids) => void calls.push(`${box} ${action} ${ids.join(",")}`),
+    update: async (action, ids) => { calls.push(`${box} ${action} ${ids.join(",")}`); await folderTest.update?.(action, ids); },
     remove: async (folder, id, forever) => void calls.push(`${box} delete ${folder}/${id}${forever ? " forever" : ""}`),
-    upload: async (name, body) => (calls.push(`${box} upload ${name} ${body.length}`), { storeName: box, attachmentPath: "/p", attachmentName: name }),
+    countFolder: async (folderId, until) => folderTest.countFolder ? folderTest.countFolder(folderId, until) : 2,
+    folderAction: async (action, folderId, until, onProgress) => {
+      if (folderTest.folderAction) return folderTest.folderAction(action, folderId, until, onProgress);
+      calls.push(`${box} ${action} ${folderId}`);
+      if (action === "empty") await onProgress?.(["1401", "1402"]);
+      return { deleted: action === "empty" ? 2 : 0, more: false };
+    },
+    upload: async (name, body) => (calls.push(`${box} upload ${name} ${body.length}`), { name, storeName: box, attachmentPath: "/p", attachmentName: name }),
     send: async (m) => void sent.push({ box, m }),
   };
 }
@@ -134,7 +142,7 @@ test("any marobotic account signs in, and the session lands in both JSON and an 
 test("the API wants a session (cookie or Bearer token, with Tauri CORS); a new account has no mailboxes", async () => {
   assert.equal((await fetch(base + "/api/folders")).status, 401);
   assert.equal((await fetch(base + "/api/folders", { headers: { cookie: "lb_session=bogus" } })).status, 401);
-  assert.deepEqual(await get("/api/me"), { email: "mi@marobotic.dev", accounts: [], canAdd: true });
+  assert.deepEqual(await get("/api/me"), { email: "mi@marobotic.dev", accounts: [], canAdd: true, providers: ["zoho", "outlook"] });
   const b = await fetch(base + "/api/me", { headers: { authorization: "Bearer s-mi", origin: "http://tauri.localhost" } });
   assert.equal(b.headers.get("access-control-allow-origin"), "http://tauri.localhost");
   assert.deepEqual(await get("/api/folders"), []);
@@ -197,7 +205,7 @@ test("one inbox over every mailbox: newest first, and the cursor carries on in e
   assert.deepEqual(one.messages.map((m: Summary) => m.subject), ["b0", "b1", "b2"]);
   assert.equal(one.next, null);
   assert.equal((await fetch(`${base}/api/messages?account=all&folder=20`, { headers: me })).status, 400, "a folder id belongs to one mailbox");
-  assert.equal((await fetch(`${base}/api/messages?account=${A}&folder=x`, { headers: me })).status, 400);
+  assert.equal((await fetch(`${base}/api/messages?account=${A}&folder=x%20y`, { headers: me })).status, 400);
   await get(`/api/messages?account=all&folder=unread`);
   assert.ok(calls.includes("a list unread 1") && calls.includes("b list unread 1"));
   await get(`/api/search?q=%20english%20course&account=all`);
@@ -251,9 +259,230 @@ test("actions go to each message's own mailbox; delete only empties Trash for go
   assert.equal((await fetch(base + "/api/actions", { method: "POST", headers: { ...me, "content-type": "application/json" }, body: "{}" })).status, 403, "no x-letterbox header");
 });
 
+test("whole-folder actions: mark read by path or over Unread, empty only Spam and Trash", async () => {
+  calls.length = 0;
+  assert.equal((await post("/api/folder", { action: "readall", account: "all", folder: "p:/Inbox" })).status, 200);
+  assert.equal((await post("/api/folder", { action: "readall", account: A, folder: "unread" })).status, 200);
+  const emptied = await post("/api/folder", { action: "empty", account: "all", folder: "p:/Trash" });
+  assert.equal(emptied.status, 200);
+  assert.deepEqual(await emptied.json(), { ok: true, done: 1, deleted: 2, more: false, failed: [] });
+  assert.deepEqual(calls, ["a readall 10", "b readall 20", "a readall 10", "a empty 14"]);
+  calls.length = 0;
+  assert.equal((await post("/api/folder", { action: "empty", account: "all", folder: "p:/Inbox" })).status, 400, "Inbox can't be emptied");
+  assert.equal((await post("/api/folder", { action: "empty", account: A, folder: "unread" })).status, 400);
+  assert.equal((await post("/api/folder", { action: "explode", account: A, folder: "10" })).status, 400);
+  assert.equal((await post("/api/folder", { action: "readall", account: "all", folder: "10" })).status, 400, "a folder id needs one mailbox");
+  assert.equal((await post("/api/folder", { action: "readall", account: A, folder: "10" }, { ...W, ...friend })).status, 404);
+  assert.deepEqual(calls, []);
+});
+
+async function* streamLines(response: Response) {
+  const reader = response.body!.getReader(), decoder = new TextDecoder();
+  let pending = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      pending += decoder.decode(value, { stream: !done });
+      let end: number;
+      while ((end = pending.indexOf("\n")) !== -1) {
+        yield JSON.parse(pending.slice(0, end));
+        pending = pending.slice(end + 1);
+      }
+      if (done) break;
+    }
+    assert.equal(pending, "", "every event ends with a newline");
+  } finally { await reader.cancel(); reader.releaseLock(); }
+}
+const folderStream = (action: "empty" | "readall", folder: string, account = "all") => fetch(base + "/api/folder", {
+  method: "POST", headers: { ...W, ...me, origin: "tauri://localhost" },
+  body: JSON.stringify({ action, account, folder, stream: true }), signal: AbortSignal.timeout(5000),
+});
+const emptyStream = (folder = "p:/Trash") => folderStream("empty", folder);
+
+test("empty streams counting immediately, then total, each batch's successful ids, and done", async () => {
+  let countNow!: () => void, finishNow!: () => void;
+  const counting = new Promise<void>((ok) => { countNow = ok; });
+  const deleting = new Promise<void>((ok) => { finishNow = ok; });
+  const ids = Array.from({ length: 18 }, (_, i) => String(1400 + i));
+  folderTest = {
+    countFolder: async (folder, until) => {
+      assert.equal(folder, "14");
+      assert.ok(until! > Date.now() + 9 * 60_000, "stream uses the generous safety cap");
+      await counting;
+      return ids.length;
+    },
+    folderAction: async (_action, _folder, _until, progress) => {
+      await progress!(ids.slice(0, 8));
+      await deleting;
+      await progress!(ids.slice(8, 16));
+      await progress!(ids.slice(16));
+      return { deleted: ids.length, more: false };
+    },
+  };
+  try {
+    const response = await emptyStream();
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/x-ndjson");
+    assert.equal(response.headers.get("x-accel-buffering"), "no");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("access-control-allow-origin"), "tauri://localhost");
+    const lines = streamLines(response);
+    assert.deepEqual((await lines.next()).value, { type: "counting" });
+    countNow();
+    assert.deepEqual((await lines.next()).value, { type: "start", total: 18 });
+    assert.deepEqual((await lines.next()).value, { type: "progress", deleted: 8, total: 18, items: ids.slice(0, 8).map((id) => ({ account: A, id })) });
+    finishNow();
+    assert.deepEqual((await lines.next()).value, { type: "progress", deleted: 16, total: 18, items: ids.slice(8, 16).map((id) => ({ account: A, id })) });
+    assert.deepEqual((await lines.next()).value, { type: "progress", deleted: 18, total: 18, items: ids.slice(16).map((id) => ({ account: A, id })) });
+    assert.deepEqual((await lines.next()).value, { type: "done", deleted: 18, failed: [] });
+    assert.equal((await lines.next()).done, true);
+  } finally { countNow(); finishNow(); folderTest = {}; }
+});
+
+test("empty stream ends with the reason and partial deleted count on failure", async () => {
+  folderTest = {
+    countFolder: async () => 9,
+    folderAction: async (_action, _folder, _until, progress) => {
+      await progress!(["1401", "1402"]);
+      throw new Error("Zoho is unavailable");
+    },
+  };
+  try {
+    const events = [];
+    for await (const event of streamLines(await emptyStream())) events.push(event);
+    assert.deepEqual(events, [
+      { type: "counting" }, { type: "start", total: 9 },
+      { type: "progress", deleted: 2, total: 9, items: [{ account: A, id: "1401" }, { account: A, id: "1402" }] },
+      { type: "error", error: "Zoho is unavailable", deleted: 2 },
+    ]);
+    folderTest = { countFolder: async () => { throw new Error("Can't count the folder"); } };
+    const countEvents = [];
+    for await (const event of streamLines(await emptyStream())) countEvents.push(event);
+    assert.deepEqual(countEvents, [{ type: "counting" }, { type: "error", error: "Can't count the folder", deleted: 0 }]);
+    folderTest = { countFolder: async () => 0, folderAction: async () => ({ deleted: 0, more: false }) };
+    const emptyEvents = [];
+    for await (const event of streamLines(await emptyStream())) emptyEvents.push(event);
+    assert.deepEqual(emptyEvents, [{ type: "counting" }, { type: "start", total: 0 }, { type: "done", deleted: 0, failed: [] }]);
+  } finally { folderTest = {}; }
+});
+
+test("readall streams counting, paged unread totals, confirmed batches of 25, then folder sweeps and done", async () => {
+  let countNow!: () => void, markNow!: () => void;
+  const counting = new Promise<void>((ok) => { countNow = ok; });
+  const marking = new Promise<void>((ok) => { markNow = ok; });
+  const a = mailOf("a", 205, 0), b = mailOf("b", 3, 1);
+  const batches: string[][] = [], sweeps: string[] = [];
+  const queries: Parameters<Mailbox["messages"]>[0][] = [];
+  folderTest = {
+    messages: async (q) => {
+      queries.push(q);
+      await counting;
+      const list = q.folderId === "10" ? a : b;
+      return list.slice(q.start! - 1, q.start! - 1 + q.limit!);
+    },
+    update: async (action, ids) => {
+      assert.equal(action, "read");
+      assert.equal(queries.length, 3, "every folder is counted before marking begins");
+      assert.deepEqual(sweeps, [], "sweeps wait for all batches");
+      if (batches.length === 1) await marking;
+      batches.push(ids);
+    },
+    folderAction: async (action, folder, until) => {
+      assert.equal(action, "readall");
+      assert.ok(until! > Date.now() + 9 * 60_000);
+      assert.equal(batches.flat().length, 208, "all ids marked before sweeping");
+      sweeps.push(folder);
+      return { deleted: 0, more: false };
+    },
+  };
+  try {
+    const response = await folderStream("readall", "p:/Inbox");
+    assert.equal(response.headers.get("content-type"), "application/x-ndjson");
+    assert.equal(response.headers.get("x-accel-buffering"), "no");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const lines = streamLines(response);
+    assert.deepEqual((await lines.next()).value, { type: "counting" });
+    countNow();
+    assert.deepEqual((await lines.next()).value, { type: "start", total: 208 });
+    assert.deepEqual((await lines.next()).value, {
+      type: "progress", marked: 25, total: 208, items: a.slice(0, 25).map((m) => ({ account: A, id: m.id })),
+    });
+    assert.equal(batches.length, 1, "progress is available while later batches are still blocked");
+    markNow();
+    let marked = 25;
+    const rest = [...Array.from({ length: 8 }, (_, i) => ({ account: A, ids: a.slice((i + 1) * 25, (i + 2) * 25).map((m) => m.id) })),
+      { account: B, ids: b.map((m) => m.id) }];
+    for (const { account, ids } of rest) {
+      marked += ids.length;
+      assert.deepEqual((await lines.next()).value, { type: "progress", marked, total: 208, items: ids.map((id) => ({ account, id })) });
+    }
+    assert.deepEqual((await lines.next()).value, { type: "done", marked: 208, failed: [] });
+    assert.equal((await lines.next()).done, true);
+    assert.deepEqual(batches.map((ids) => ids.length), [...Array(8).fill(25), 5, 3]);
+    assert.deepEqual(queries, [
+      { folderId: "10", unread: true, start: 1, limit: 200 },
+      { folderId: "10", unread: true, start: 201, limit: 200 },
+      { folderId: "20", unread: true, start: 1, limit: 200 },
+    ]);
+    assert.deepEqual(sweeps, ["10", "20"]);
+  } finally { countNow(); markNow(); folderTest = {}; }
+});
+
+test("readall stream supports a folder id and Unread, including zero unread and the sweep", async () => {
+  const listed: string[] = [], swept: string[] = [];
+  folderTest = {
+    messages: async (q) => { assert.equal(q.unread, true); listed.push(q.folderId!); return []; },
+    update: async () => { assert.fail("no batch for an empty unread snapshot"); },
+    folderAction: async (action, folder) => { assert.equal(action, "readall"); swept.push(folder); return { deleted: 0, more: false }; },
+  };
+  try {
+    for (const [folder, account, expected] of [["14", A, ["14"]], ["unread", "all", ["10", "20"]]] as const) {
+      listed.length = swept.length = 0;
+      const events = [];
+      for await (const event of streamLines(await folderStream("readall", folder, account))) events.push(event);
+      assert.deepEqual(events, [{ type: "counting" }, { type: "start", total: 0 }, { type: "done", marked: 0, failed: [] }]);
+      assert.deepEqual(listed, expected, "Unread excludes Trash");
+      assert.deepEqual(swept, expected, "even a zero count gets the arrival sweep");
+    }
+  } finally { folderTest = {}; }
+});
+
+test("readall stream reports confirmed marks on batch or sweep failure, and zero on counting failure", async () => {
+  const list = mailOf("a", 27, 0);
+  let updates = 0;
+  folderTest = {
+    messages: async () => list,
+    update: async () => { if (++updates === 2) throw new Error("Mark failed"); },
+    folderAction: async () => { assert.fail("no sweep after a failed batch"); },
+  };
+  const collect = async () => {
+    const events = [];
+    for await (const event of streamLines(await folderStream("readall", "10", A))) events.push(event);
+    return events;
+  };
+  try {
+    assert.deepEqual(await collect(), [
+      { type: "counting" }, { type: "start", total: 27 },
+      { type: "progress", marked: 25, total: 27, items: list.slice(0, 25).map((m) => ({ account: A, id: m.id })) },
+      { type: "error", error: "Mark failed", marked: 25 },
+    ]);
+    folderTest = { messages: async () => { throw new Error("Count failed"); } };
+    assert.deepEqual(await collect(), [{ type: "counting" }, { type: "error", error: "Count failed", marked: 0 }]);
+    folderTest = {
+      messages: async () => list.slice(0, 1),
+      folderAction: async () => { throw new Error("Sweep failed"); },
+    };
+    assert.deepEqual(await collect(), [
+      { type: "counting" }, { type: "start", total: 1 },
+      { type: "progress", marked: 1, total: 1, items: [{ account: A, id: list[0]!.id }] },
+      { type: "error", error: "Sweep failed", marked: 1 },
+    ]);
+  } finally { folderTest = {}; }
+});
+
 test("upload and send from the chosen mailbox", async () => {
   const up = await fetch(`${base}/api/upload?account=${B}&name=a.txt`, { method: "POST", headers: { ...me, "x-letterbox": "1" }, body: "hello" });
-  assert.deepEqual(await up.json(), { storeName: "b", attachmentPath: "/p", attachmentName: "a.txt" });
+  assert.deepEqual(await up.json(), { name: "a.txt", storeName: "b", attachmentPath: "/p", attachmentName: "a.txt" });
   // Refused before it is read: the client sees the 413, or the connection closing under its upload.
   const big = await fetch(`${base}/api/upload?account=${B}&name=b.bin`, { method: "POST", headers: { ...me, "x-letterbox": "1" }, body: Buffer.alloc(21 * 1024 * 1024) }).catch(() => null);
   assert.ok(!big || big.status === 413);
@@ -328,4 +557,64 @@ test("helpers", async () => {
   });
   assert.deepEqual(r.errors, [{ account: "ba9876543210", error: "Zoho signed this account out" }]);
   assert.deepEqual(readCursor(r.next!), { "0123456789ab": 3, "ba9876543210": -1 });
+});
+
+test("emptying Spam deletes each mail for good: Zoho refuses its own emptyFolder there", async () => {
+  // A Spam folder of 205 mails; Zoho answers emptyFolder with its real 500 and lists 200 at a time.
+  let left = Array.from({ length: 205 }, (_, i) => String(5000 + i));
+  const refused = new Set<string>();
+  const seen: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input)), method = init?.method ?? "GET";
+    const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    if (url.pathname === "/oauth/v2/token") return reply({ access_token: "t", expires_in: 3600 });
+    if (url.pathname === "/api/accounts") return reply({ status: { code: 200 }, data: [{ accountId: "77", primaryEmailAddress: "a@x.com" }] });
+    if (method === "PUT") return reply({ status: { code: 500, description: "Internal Error" }, data: { moreInfo: "Not a Valid folder for deletion" } }, 500);
+    if (url.pathname.endsWith("/messages/view")) {
+      assert.equal(url.searchParams.get("folderId"), "13");
+      const start = Number(url.searchParams.get("start")) - 1;
+      return reply({ status: { code: 200 }, data: left.slice(start, start + Number(url.searchParams.get("limit"))).map((id) => ({ messageId: id, folderId: "13", receivedTime: "1" })) });
+    }
+    const del = url.pathname.match(/^\/api\/accounts\/77\/folders\/13\/messages\/(\d+)$/);
+    if (method === "DELETE" && del) {
+      assert.equal(url.searchParams.get("expunge"), "true");
+      if (refused.has(del[1]!)) return reply({ status: { code: 502, description: "Delete failed" } }, 502);
+      seen.push(del[1]!);
+      left = left.filter((id) => id !== del[1]);
+      return reply({ status: { code: 200 } });
+    }
+    return reply({ status: { code: 404 } }, 404);
+  }) as typeof fetch;
+  try {
+    const z = new Zoho({ client_id: "c", client_secret: "s", refresh_token: "r", accounts: "https://accounts.zoho.com" });
+    assert.equal(await z.countFolder("13"), 205, "counts every page before deletion");
+    assert.equal(seen.length, 0, "counting doesn't delete anything");
+    const batches: string[][] = [];
+    assert.deepEqual(await z.folderAction("empty", "13", undefined, (ids) => { batches.push(ids); }), { deleted: 205, more: false });
+    assert.deepEqual(batches.map((ids) => ids.length), [...Array(25).fill(8), 5]);
+    assert.deepEqual(batches.flat(), seen);
+    assert.equal(seen.length, 205);
+    assert.deepEqual(left, []);
+    // Past the deadline it stops and says there is more, so the app asks again.
+    left = ["9001", "9002"];
+    assert.deepEqual(await z.folderAction("empty", "13", Date.now() - 1), { deleted: 0, more: true });
+    assert.equal(await z.countFolder("13"), 2);
+    await assert.rejects(z.countFolder("13", Date.now() - 1), /safety time limit/);
+    // Expiring mid-page must retain the batches already deleted (the legacy reply uses this count too).
+    left = Array.from({ length: 10 }, (_, i) => String(9100 + i));
+    const realNow = Date.now, until = Date.now() + 60_000;
+    try {
+      assert.deepEqual(await z.folderAction("empty", "13", until, () => { Date.now = () => until + 1; }), { deleted: 8, more: true });
+    } finally { Date.now = realNow; }
+    // A failed page reports only confirmed successes, even after earlier batches succeeded.
+    left = Array.from({ length: 10 }, (_, i) => String(9200 + i));
+    refused.add("9208"); refused.add("9209");
+    const successful: string[] = [];
+    await assert.rejects(z.folderAction("empty", "13", undefined, (ids) => { successful.push(...ids); }), (e: any) => e.deleted === 8 && /Delete failed/.test(e.message));
+    assert.equal(successful.length, 8);
+    assert.deepEqual(left, ["9208", "9209"]);
+  } finally {
+    globalThis.fetch = real;
+  }
 });

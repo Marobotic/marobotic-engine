@@ -173,11 +173,35 @@ fn open_url(url: String) -> Result<(), String> {
     {
         let _ = std::process::Command::new("open").arg(u).spawn();
     }
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("xdg-open").arg(u).spawn();
+        open_in_browser(u.to_string());
     }
     Ok(())
+}
+
+/// Linux: the desktop's default browser, through xdg-open (then gio). Off the main thread, so a slow
+/// browser start never stalls the window, and without this app's LD_PRELOAD (a WebKit-only shim).
+#[cfg(target_os = "linux")]
+fn open_in_browser(url: String) {
+    use std::process::{Command, Stdio};
+    std::thread::spawn(move || {
+        let tries: [(&str, &[&str]); 2] = [("xdg-open", &[]), ("gio", &["open"])];
+        for (cmd, pre) in tries {
+            let status = Command::new(cmd)
+                .args(pre)
+                .arg(&url)
+                .env_remove("LD_PRELOAD")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .status();
+            match status {
+                Ok(s) if s.success() => return,
+                Ok(s) => eprintln!("letterbox: {cmd} {url} exited with {s}"),
+                Err(e) => eprintln!("letterbox: can't run {cmd}: {e}"),
+            }
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -235,16 +259,44 @@ fn notify(app: tauri::AppHandle, title: String, body: String, mail: Option<serde
     {
         toast(&app, t, b, mail);
     }
-    // iOS has no local notifications here yet; Android and Windows do (MainActivity, toast()).
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+    #[cfg(target_os = "linux")]
     {
-        let _ = (&app, mail);
-        let _ = std::process::Command::new("notify-send").args(["-a", "Letterbox", &t, &b]).spawn();
+        linux_notify(&app, t, b, mail);
     }
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     {
         let _ = (&app, &t, &b, mail);
     }
+}
+
+/// Linux: notify-send with a default action, so a click on the notification opens the mail like the
+/// Windows toast does. notify-send prints the chosen action's name and exits once it is closed.
+#[cfg(target_os = "linux")]
+fn linux_notify(app: &tauri::AppHandle, title: String, body: String, mail: Option<serde_json::Value>) {
+    use std::process::{Command, Stdio};
+    use tauri::Emitter;
+    let payload = mail.map(|m| m.to_string()).unwrap_or_default();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let out = Command::new("notify-send")
+            .args(["--app-name=Letterbox", "--icon=dev.marobotic.letterbox", "--hint=string:desktop-entry:dev.marobotic.letterbox"])
+            .args(["--action=default=Open", "--", &title, &body])
+            .env_remove("LD_PRELOAD")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        let Ok(out) = out else { return };
+        if String::from_utf8_lossy(&out.stdout).trim() != "default" {
+            return;
+        }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            show_main(&handle);
+            if !payload.is_empty() {
+                let _ = handle.emit("open-mail", payload);
+            }
+        });
+    });
 }
 
 #[cfg(desktop)]
@@ -281,6 +333,22 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Linux: the window is made here (tauri.linux.conf.json turns off the automatic one) so a link that asks
+/// for a new window (target=_blank, window.open) goes to the browser; WebKitGTK would otherwise drop it.
+#[cfg(target_os = "linux")]
+fn main_window(app: &tauri::App) -> tauri::Result<()> {
+    let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() else { return Ok(()) };
+    tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?
+        .on_new_window(|url, _| {
+            if matches!(url.scheme(), "http" | "https") {
+                open_in_browser(url.to_string());
+            }
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .build()?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -292,7 +360,11 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app);
         }))
-        .setup(|app| Ok(tray(app)?))
+        .setup(|app| {
+            #[cfg(target_os = "linux")]
+            main_window(app)?;
+            Ok(tray(app)?)
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();

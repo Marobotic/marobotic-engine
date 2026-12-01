@@ -15,36 +15,10 @@ export type ZohoApp = { client_id: string; client_secret: string; redirect_uri: 
 /** What it takes to open one mailbox. */
 export type ZohoLogin = { client_id: string; client_secret: string; refresh_token: string; accounts?: string; accountId?: string };
 
-export type Folder = { id: string; name: string; type: string; path: string };
-export type Summary = {
-  id: string; threadId: string | null; threadCount: number; folderId: string;
-  from: string; fromAddress: string; to: string; subject: string; summary: string;
-  time: number; unread: boolean; attachment: boolean; flagged: boolean;
-  account?: string;   // which of the person's mailboxes it is in (the server fills it in)
-};
-export type Attachment = { id: string; name: string; size: number };
-export type Message = {
-  id: string; folderId: string; from: string; fromAddress: string; to: string; cc: string;
-  subject: string; time: number; html: string; attachments: Attachment[];
-};
-export type Upload = { storeName: string; attachmentPath: string; attachmentName: string };
-export type Outgoing = { to: string; cc?: string; bcc?: string; subject: string; html: string; attachments?: Upload[]; replyTo?: string };
-export type Action = "read" | "unread" | "spam" | "notspam" | "important" | "unimportant";
-
-/** What the server needs from a mailbox; the tests stand in a fake one. */
-export interface Mailbox {
-  mailboxes(): Promise<{ id: string; email: string; name: string }[]>;
-  accountInfo(): Promise<{ id: string; email: string; name: string }>;
-  folders(): Promise<Folder[]>;
-  messages(q: { folderId?: string; unread?: boolean; flagged?: boolean; start?: number; limit?: number }): Promise<Summary[]>;
-  search(q: string, start?: number, limit?: number): Promise<Summary[]>;
-  message(folderId: string, id: string): Promise<Message>;
-  attachment(folderId: string, id: string, attachmentId: string): Promise<Response>;
-  update(action: Action, ids: string[]): Promise<void>;
-  remove(folderId: string, id: string, forever: boolean): Promise<void>;
-  upload(name: string, body: Buffer): Promise<Upload>;
-  send(m: Outgoing): Promise<void>;
-}
+import type { Folder, Summary, Message, Upload, Outgoing, Action, FolderAction, Mailbox } from "./mail.ts";
+export type { Folder, Summary, Attachment, Message, Upload, Outgoing, Action, FolderAction, Mailbox } from "./mail.ts";
+/** Zoho's own reference to an uploaded file. */
+type ZohoUpload = { storeName: string; attachmentPath: string; attachmentName: string };
 
 const ENTITIES: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": '"', "&#39;": "'", "&nbsp;": " " };
 // Zoho HTML-escapes some fields (toAddress, summary); clients get plain text.
@@ -206,7 +180,10 @@ export class Zoho implements Mailbox {
     const [details, content, info] = await Promise.all([
       this.api("GET", `${at}/details`),
       this.api("GET", `${at}/content?includeBlockContent=true`),
-      this.api("GET", `${at}/attachmentinfo?includeInline=true`).catch(() => ({ attachments: [], inline: [] })),
+      // One retry: a blip here would otherwise open the mail as if it had no attachments.
+      this.api("GET", `${at}/attachmentinfo?includeInline=true`)
+        .catch(() => this.api("GET", `${at}/attachmentinfo?includeInline=true`))
+        .catch(() => ({ attachments: [], inline: [] })),
     ]);
     let html: string = content?.content ?? "";
     // Inline images point at cid: parts the browser can't fetch; put them in the page itself.
@@ -257,10 +234,50 @@ export class Zoho implements Mailbox {
     await this.api("DELETE", `${await this.base()}/folders/${folderId}/messages/${id}${forever ? "?expunge=true" : ""}`);
   }
 
+  async countFolder(folderId: string, until = Date.now() + 10 * 60_000) {
+    if (!ID.test(folderId)) throw Object.assign(new Error("bad folder id"), { status: 400 });
+    let total = 0;
+    for (;;) {
+      if (Date.now() > until) throw new Error("Counting stopped after the safety time limit. Try again.");
+      const page = await this.messages({ folderId, start: total + 1, limit: 200 });
+      total += page.length;
+      if (page.length < 200) return total;
+    }
+  }
+
+  async folderAction(action: FolderAction, folderId: string, until = Date.now() + 40_000, onProgress?: (ids: string[]) => void | Promise<void>) {
+    if (!ID.test(folderId)) throw Object.assign(new Error("bad folder id"), { status: 400 });
+    if (action === "readall") {
+      await this.api("PUT", `${await this.base()}/folders/${folderId}`, JSON.stringify({ mode: "markAsRead" }));
+      return { deleted: 0, more: false };
+    }
+    // Zoho's own emptyFolder answers 500 "Not a Valid folder for deletion" for its Spam and Trash, so each
+    // mail is deleted for good instead, a page at a time, until the folder is empty or the deadline passes.
+    let deleted = 0;
+    for (;;) {
+      const page = await this.messages({ folderId, start: 1, limit: 200 });
+      if (!page.length) return { deleted, more: false };
+      let gone = 0, why: unknown = null;
+      for (let i = 0; i < page.length; i += 8) {
+        if (Date.now() > until) return { deleted, more: true };
+        const batch = page.slice(i, i + 8), ids: string[] = [];
+        const results = await Promise.allSettled(batch.map((m) => this.remove(folderId, m.id, true)));
+        for (const [index, r] of results.entries()) {
+          if (r.status === "fulfilled") ids.push(batch[index]!.id);
+          else why ??= r.reason;
+        }
+        gone += ids.length;
+        deleted += ids.length;
+        await onProgress?.(ids);
+      }
+      if (!gone) throw Object.assign(why instanceof Error ? why : new Error(String(why)), { deleted });
+    }
+  }
+
   async upload(name: string, body: Buffer): Promise<Upload> {
     const d = await this.api("POST", `${await this.base()}/messages/attachments?${new URLSearchParams({ fileName: name })}`, body, 120000);
     const a = Array.isArray(d) ? d[0] : d;
-    return { storeName: String(a.storeName), attachmentPath: String(a.attachmentPath), attachmentName: String(a.attachmentName) };
+    return { name: String(a.attachmentName), storeName: String(a.storeName), attachmentPath: String(a.attachmentPath), attachmentName: String(a.attachmentName) };
   }
 
   async send(m: Outgoing) {
@@ -268,7 +285,7 @@ export class Zoho implements Mailbox {
     const body: Record<string, unknown> = { fromAddress: email, toAddress: m.to, subject: m.subject, content: m.html, mailFormat: "html", encoding: "UTF-8" };
     if (m.cc) body.ccAddress = m.cc;
     if (m.bcc) body.bccAddress = m.bcc;
-    if (m.attachments?.length) body.attachments = m.attachments;
+    if (m.attachments?.length) body.attachments = m.attachments.map((x): ZohoUpload => ({ storeName: String(x.storeName), attachmentPath: String(x.attachmentPath), attachmentName: String(x.attachmentName ?? x.name) }));
     if (m.replyTo) {
       if (!ID.test(m.replyTo)) throw Object.assign(new Error("bad message id"), { status: 400 });
       body.action = "reply";

@@ -19,11 +19,12 @@ import jsQRModule from "jsqr";
 const jsQR = ((jsQRModule as unknown as { default?: unknown }).default ?? jsQRModule) as unknown as typeof import("jsqr").default;
 import * as platform from "./platform.ts";
 import * as account from "./account.ts";
+import * as captcha from "./captcha.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
 const app = $("#app");
-/** "this phone" or "this PC", for messages about the copy kept here. */
-const here = platform.isMobile ? "this phone" : "this PC";
+/** "this phone", "this PC" or (web Vault) "this browser", for messages about the copy kept here. */
+const here = platform.isWeb ? "this browser" : platform.isMobile ? "this phone" : "this PC";
 const LOCK_CHOICES = platform.isAndroid ? [0] : [0, 5, 15, 30, 60, 240, 1440];   // Android stays open until restart; 0 = never
 
 let vault: Vault | null = null;
@@ -33,7 +34,9 @@ let rev = 0;                            // the server version this vault is base
 let syncing: Promise<void> | null = null;
 let query = "";
 let lastActive = Date.now();
-let lockAfterMin = platform.isAndroid ? 0 : Number(localStorage.getItem("vault.lockAfterMin")) || 0;
+// Web Vault locks after 15 minutes unless changed (a browser tab is easily left open); the apps never by default.
+const lockSaved = localStorage.getItem("vault.lockAfterMin");
+let lockAfterMin = platform.isAndroid ? 0 : lockSaved === null && platform.isWeb ? 15 : Number(lockSaved) || 0;
 let autoXlId = localStorage.getItem("vault.autoXlId") || "";                 // the one FFXIV account auto-sent
 let xlRun: AbortController | null = null;
 let filter: "totp" | "login" = "totp";
@@ -41,7 +44,7 @@ let pendingLink: string | null = null;                                         /
 let linksOn = localStorage.getItem("vault.links") !== "off";                  // Windows: Vault opens otpauth:// links
 let fillAppsOn = localStorage.getItem("vault.fillApps") !== "off";            // Windows: fill logins in other apps
 /** Browser-only preview (?dev): a sample vault, shown with the desktop app's rows. Never in the app. */
-const devPreview = !platform.inApp && location.search.includes("dev");
+const devPreview = !platform.inApp && !platform.isWeb && location.search.includes("dev");
 declare const VAULT_VERSION: string;   // apps/vault/package.json's version, put in by build.mjs
 /** The app's version, read once: the installed app's own, else the one Vault was built as (a browser preview). */
 const version: Promise<string> = platform.appVersion().catch(() => "").then((v) => v || (typeof VAULT_VERSION === "string" ? VAULT_VERSION : ""));
@@ -170,18 +173,21 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
         ${forgot ? "" : `<label class="lab" for="pw">Password</label><input id="pw" class="m-field" type="password" autocomplete="${create ? "new-password" : "current-password"}">`}
         ${create ? `<label class="lab" for="pw2">Confirm password</label><input id="pw2" class="m-field" type="password" autocomplete="new-password">` : ""}
         ${!create && !forgot ? `<a href="#" class="forgot" id="toForgot">Forgot password?</a>` : ""}
-        ${forgot ? "" : `<div class="hint">${create ? "At least 8 characters. Your vault is sealed with it on your devices; the server only ever keeps the sealed copy." : "The same account as Hourglass and Jukebox."}</div>`}
+        ${create ? `<div class="hint">At least 8 characters. Your vault is sealed with it on your devices; the server only ever keeps the sealed copy.</div>` : ""}
         ${platform.stay.available && !create && !forgot ? `<div class="stay"><span class="m-switch ${stayOn ? "on" : ""}" id="stayIn" role="switch" aria-checked="${stayOn}" tabindex="0"></span><div><b>Stay logged in</b><span>${STAY_NOTE}</span></div></div>` : ""}
         <div class="notice" id="notice"></div>
         <div class="err" id="err">${esc(message)}</div>
         ${quick ? `<button class="m-btn primary" type="button" id="quick">Login using biometrics</button>` : ""}
         ${stayOn && mode === "signin" ? `<button class="m-btn primary" type="button" id="stayGo">Unlock</button>` : ""}
+        ${platform.isWeb ? `<div class="captcha" id="captcha" hidden><div class="cap-row"><span class="cap-status"></span><button type="button" class="m-btn subtle compact cap-retry" hidden>Retry</button></div></div>` : ""}
         <button class="m-btn ${quick ? "" : "primary"}" type="submit">${forgot ? "Send reset link" : create ? "Create account" : "Sign in"}</button>
+        ${platform.isWeb ? `<div class="hint recaptcha">Protected by reCAPTCHA: Google's <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> and <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer">Terms</a> apply. A browser Vault doesn't know yet also needs a code we email you.</div>` : ""}
       </form>
       <div class="other">${forgot ? "Remembered it? " : create ? "Already have an account? " : "New here? "}<a href="#" id="flip">${forgot || create ? "Sign in" : "Create an account"}</a></div>
       <div class="ver" data-ver hidden></div>
     </div>`));
   showVersion(app);
+  captcha.warm($("#captcha"));   // web Vault: Google's frame loads, in view, while the form is filled in
   const form = $<HTMLFormElement>("form", app);
   const err = (t: string) => { $("#err").textContent = t; $("#notice").textContent = ""; };
   app.querySelectorAll<HTMLElement>("[data-mode]").forEach((b) => (b.onclick = () => signInScreen("", b.dataset.mode as "signin" | "create")));
@@ -298,7 +304,8 @@ async function openAccount(email: string, pw: string, create = false) {
   const localFile = file && file.email === email ? file : null;
   signedInWith = { email, password: pw };
   try {
-    session = create ? await account.register(email, pw) : await account.signIn(email, pw);
+    const got = await account.start(email, pw, create);
+    session = "ticket" in got ? await codeScreen(email, got.ticket) : got.session;
   } catch (e) {
     if (e instanceof account.Offline && localFile) {
       vault = unlockOrNull(localFile, pw);
@@ -309,6 +316,7 @@ async function openAccount(email: string, pw: string, create = false) {
     }
     throw e instanceof account.Offline ? new Error(`${e.message}, and there is no copy of this vault on ${here} yet.`) : e;
   }
+  captcha.drop();   // Google's frame is gone before anything is opened
   const remote = await account.fetchVault(session);
   if (remote) {
     rev = remote.rev;
@@ -358,6 +366,48 @@ function bootUnlock(): boolean {
   homeScreen();
   if (!session) setSyncState("offline");
   return true;
+}
+
+/** Web Vault on a browser it doesn't know yet: the 6-digit code mailed to the account. Resolves with
+ *  the session; going back (or a code that expired) returns to the sign-in screen. */
+function codeScreen(email: string, ticket: string): Promise<string> {
+  captcha.drop();
+  return new Promise((done, fail) => {
+    app.replaceChildren(h(`
+      <form class="gate code-gate" novalidate>
+        <div class="brand"><span class="logo"></span> Vault</div>
+        <h1>Check your email</h1>
+        <p>This browser is new to Vault. We sent a 6-digit code to <b>${esc(email)}</b>; it works for 10 minutes. If you didn't just sign in, change your password: someone knows it.</p>
+        <input id="code" class="m-field" inputmode="numeric" autocomplete="one-time-code" maxlength="7" pattern="[0-9 ]*" placeholder="123456" aria-label="Code from the email">
+        <label class="check"><input type="checkbox" id="remember" ${platform.webRemembered() ? "checked" : ""}> Remember this browser for 90 days (keeps a sealed copy of the vault here; leave it off on a shared computer)</label>
+        <div class="err" id="err"></div>
+        <button class="m-btn primary" type="submit">Open my vault</button>
+        <button class="m-btn subtle" type="button" id="back">Back</button>
+      </form>`));
+    const input = $<HTMLInputElement>("#code");
+    input.focus();
+    const back = (message = "") => { signInScreen(message); fail(new Error(message)); };
+    $("#back").onclick = () => back();
+    $<HTMLFormElement>("form", app).onsubmit = async (ev) => {
+      ev.preventDefault();
+      const code = input.value.replace(/\D/g, "");
+      if (code.length !== 6) { $("#err").textContent = "The code has 6 digits."; return; }
+      const btn = $<HTMLButtonElement>("button[type=submit]");
+      btn.disabled = true; btn.textContent = "Checking…";
+      const remember = $<HTMLInputElement>("#remember").checked;
+      try {
+        const s = await account.confirmCode(ticket, code, remember);
+        platform.setWebRemembered(remember);
+        btn.textContent = "Opening…";
+        done(s);
+      } catch (e) {
+        if ((e as { expired?: boolean }).expired) return back((e as Error).message);
+        btn.disabled = false; btn.textContent = "Open my vault";
+        $("#err").textContent = (e as Error).message;
+        input.select();
+      }
+    };
+  });
 }
 
 function unlockOrNull(f: VaultFile, pw: string): Vault | null {
@@ -721,7 +771,7 @@ function settingsModal() {
           <div class="m-section">Security</div>
           <div class="group">
             <div class="set">
-              <div><b>Lock automatically</b><span>${platform.isAndroid ? "On Android, Vault stays unlocked until the phone restarts, or until you lock it." : `Sign out of Vault after this long without use.${platform.isMobile ? "" : " Closing the window keeps Vault open in the tray; Quit from the tray icon locks it."}`}</span></div>
+              <div><b>Lock automatically</b><span>${platform.isAndroid ? "On Android, Vault stays unlocked until the phone restarts, or until you lock it." : `Sign out of Vault after this long without use.${platform.isDesktopApp ? " Closing the window keeps Vault open in the tray; Quit from the tray icon locks it." : platform.isWeb ? " Closing the tab or reloading the page locks it too." : ""}`}</span></div>
               <select class="m-field" id="lockAfter">${LOCK_CHOICES.map((m) => `<option value="${m}" ${m === lockAfterMin ? "selected" : ""}>${lockLabel(m)}</option>`).join("")}</select>
             </div>
             ${platform.quickUnlock.state() !== "unavailable" ? `
@@ -733,6 +783,11 @@ function settingsModal() {
             <div class="set">
               <div><b>Stay logged in</b><span>${STAY_NOTE} Signing out with Lock now turns it off.</span></div>
               <span class="m-switch ${stayOn ? "on" : ""}" id="staySet" role="switch" tabindex="0"></span>
+            </div>` : ""}
+            ${platform.isWeb ? `
+            <div class="set">
+              <div><b>This browser</b><span>${platform.webRemembered() ? "Remembered: it skips the emailed code and keeps a sealed copy of your vault (it opens only with your password). Forget it on a computer that isn't yours." : "Not remembered: the next sign-in here needs a code from your email, and nothing stays here once this tab closes."}</span></div>
+              ${platform.webRemembered() ? `<button class="m-btn compact" id="forgetBrowser">Forget</button>` : ""}
             </div>` : ""}
             <div class="set">
               <div><b>Recovery kit</b><span>The only way back into your vault if your account password is reset. Making a new one stops the old one working.</span></div>
@@ -862,6 +917,15 @@ function settingsModal() {
     if (stayOn) await applyStay(false);   // signing out forgets the sealed sign-in
     signInScreen("", "signin");
   };
+  $("#forgetBrowser", back)?.addEventListener("click", async () => {
+    if (!(await ask("Forget this browser? Vault locks, the copy kept here is deleted, and the next sign-in here needs a code from your email."))) return;
+    close();
+    account.forgetDevice();
+    platform.setWebRemembered(false);
+    try { sessionStorage.clear(); } catch { /* storage off */ }
+    file = null;
+    signInScreen("This browser was forgotten.", "signin");
+  });
   const picDel = $("#picDel", back);
   const showPic = () => void showMe($("#mePic", back)).then((has) => { picDel.hidden = !has || !session; });
   showPic();

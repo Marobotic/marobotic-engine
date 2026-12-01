@@ -1,6 +1,6 @@
 {
   "name": "@marobotic/letterbox",
-  "version": "0.1.7",
+  "version": "0.1.23",
   "private": true,
   "type": "module",
   "description": "Letterbox: Marobotic's mail client on a Zoho mailbox.",
@@ -12,5 +12,13 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.1"
+  },
+  "dependencies": {
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
+    "@noble/post-quantum": "^0.7.1",
+    "bcryptjs": "^3.0.3",
+    "hash-wasm": "^4.13.0",
+    "openpgp": "^6.3.3"
   }
 }
