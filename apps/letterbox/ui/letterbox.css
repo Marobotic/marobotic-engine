@@ -329,7 +329,7 @@ a.file:hover { border-color: var(--fg); }
   /* Sideways drags open and close the drawer (main.ts); only vertical ones scroll here. */
   #listview { position: relative; }
   #listview, .side, .drawer-scrim { touch-action: pan-y; }
-  .pull { position: absolute; z-index: 4; top: 0; left: calc(50% - 18px); display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--surface2); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); color: var(--muted); font: 15px var(--mono); opacity: 0; pointer-events: none; transform: translateY(-44px); transition: transform 220ms var(--ease), opacity 220ms var(--ease); }
+  .pull { position: absolute; z-index: 4; top: 0; left: calc(50% - 18px); display: grid; place-items: center; width: 36px; height: 36px; border-radius: 0; background: var(--surface2); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); color: var(--muted); font: 15px var(--mono); opacity: 0; pointer-events: none; transform: translateY(-44px); transition: transform 220ms var(--ease), opacity 220ms var(--ease); }
   .pull.ready { color: var(--accent); }
   .pull-ico { box-sizing: border-box; display: grid; place-items: center; width: 18px; height: 18px; padding-right: 3px; line-height: 18px; } /* the glyph sits right of its box: centred, it turns in place */
   .pull.spin { color: var(--accent); opacity: 1; }

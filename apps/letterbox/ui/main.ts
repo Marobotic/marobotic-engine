@@ -1596,7 +1596,7 @@ $("refresh").onclick = () => {
 // at the top a downward drag has nothing to scroll (overscroll-behavior: none), so nothing needs stopping.
 (() => {
   const list = $("list");
-  // The circle only slides; the arrow inside it turns (one element doing both swung it round in a loop).
+  // The square only slides; the arrow inside it turns (one element doing both swung it round in a loop).
   const pull = el("div", "pull");
   const arrow = el("span", "pull-ico", "");
   pull.append(arrow);
