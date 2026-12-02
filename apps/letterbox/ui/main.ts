@@ -1792,9 +1792,11 @@ function withoutRemoteImages(html: string): { html: string; hidden: boolean } {
 }
 function letter(html: string, images = true) {
   // The message runs in a sandbox with no scripts; links open in a new tab.
+  // break-word, not anywhere: anywhere lets table cells shrink to one letter wide, so a mail's layout table
+  // wrapped "Status" a letter per line. A letter wider than the frame is shrunk to fit by fitFrame instead.
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${images ? "https: http: data:" : "data:"}; style-src 'unsafe-inline' https:; font-src https: data:; media-src https: data:">
-<base target="_blank"><style>html{touch-action:pan-x pan-y}body{margin:18px;font:15px/1.5 system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
+<base target="_blank"><style>html{touch-action:pan-x pan-y}body{margin:18px;font:15px/1.5 system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:break-word}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
 </head><body>${html}</body></html>`;
 }
 
