@@ -649,6 +649,8 @@ function setupSteps(): SetupStep[] {
   let st = "unsupported", who = "";
   try { st = platform.autofillState(); who = platform.autofillProvider(); } catch { /* shown as not done */ }
   if (st === "unsupported") return [];
+  if (platform.isIos) return [{ id: "service", title: "Vault fills your passwords", done: st === "on", button: "Turn on", act: () => platform.openAutofillSettings(),
+    text: "Turn on Vault under Settings > General > AutoFill & Passwords, and turn off Passwords (iCloud Keychain) there so only Vault offers your logins. Every password fills after Face ID." }];
   const steps: SetupStep[] = [
     { id: "service", title: "Vault fills your passwords", done: st === "on" && who === "Vault", button: "Choose Vault", act: () => platform.openAutofillSettings(),
       text: `${who && who !== "Vault" ? `${who} fills passwords now. ` : ""}Pick Vault under Passwords, passkeys & autofill (as the preferred service too, for passkeys).` },
@@ -677,7 +679,9 @@ function offerSetup() {
     });
   }
   if (localStorage.getItem("vault.setupDismissed") === "1" || document.querySelector(".setup")) return;
-  if (setupSteps().some((s) => !s.done && !s.id.startsWith("browser:"))) setupModal();
+  void platform.refreshAutofillState().then(() => {
+    if (!document.querySelector(".setup") && setupSteps().some((s) => !s.done && !s.id.startsWith("browser:"))) setupModal();
+  });
 }
 
 async function extensionSetup() {
@@ -730,11 +734,13 @@ function setupModal() {
     box.querySelectorAll<HTMLElement>("[data-step]").forEach((b) => (b.onclick = () => setupSteps().find((s) => s.id === b.dataset.step)?.act()));
   };
   paint();
-  // Back from Android's settings: show what changed.
-  const onFocus = () => paint();
+  // Back from Android's settings (or iOS's "Turn on AutoFill" question, which sends no focus): show what changed.
+  const onFocus = () => void platform.refreshAutofillState().then(paint);
+  onFocus();
+  const tick = platform.isIos ? setInterval(onFocus, 2000) : 0;
   addEventListener("focus", onFocus);
   document.addEventListener("visibilitychange", onFocus);
-  const close = () => { removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); back.remove(); };
+  const close = () => { clearInterval(tick); removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); back.remove(); };
   back.querySelectorAll<HTMLElement>("[data-close]").forEach((b) => (b.onclick = close));
   back.onclick = (e) => { if (e.target === back) close(); };
   $("#never", back).onclick = () => { localStorage.setItem("vault.setupDismissed", "1"); close(); };
@@ -896,7 +902,9 @@ function settingsModal() {
     const showAf = () => {
       let st = "unsupported", who = "", keys = false;
       try { st = platform.autofillState(); who = platform.autofillProvider(); keys = platform.passkeysOnVault(); } catch { /* keep the row usable */ }
-      af.textContent = st === "on" ? `On: Vault offers your logins, strong new passwords and 2FA codes (under the field and in the keyboard) when you sign in to apps and websites, and saves new logins.${keys ? " Passkeys too." : " Passkeys: pick Vault as the preferred service too."}`
+      af.textContent = platform.isIos ? (st === "on" ? "On: Vault offers your logins in the keyboard and under sign-in boxes in apps and Safari, and fills each password after Face ID."
+        : "Turn on Vault under Settings > General > AutoFill & Passwords so it fills your passwords in apps and Safari.")
+        : st === "on" ? `On: Vault offers your logins, strong new passwords and 2FA codes (under the field and in the keyboard) when you sign in to apps and websites, and saves new logins.${keys ? " Passkeys too." : " Passkeys: pick Vault as the preferred service too."}`
         : st === "off" ? `${who ? `${who} fills passwords now. ` : ""}Pick Vault under Passwords, passkeys & autofill so it fills logins, passkeys and 2FA codes everywhere. In Chrome, also turn on Settings > Autofill services > Autofill using another service.`
         : "This Android version has no autofill service setting.";
       $<HTMLButtonElement>("#afSet", back).textContent = st === "on" ? "Change" : "Choose Vault";
@@ -905,7 +913,8 @@ function settingsModal() {
     $("#setupOpen", back).onclick = () => { close(); setupModal(); };
     $("#ready", back)?.addEventListener("click", () => { platform.keepReady(); addEventListener("focus", () => ($("#readyRow", back).hidden = platform.keptReady()), { once: true }); });
     showAf();
-    addEventListener("focus", showAf, { once: true });
+    void platform.refreshAutofillState().then(showAf);
+    addEventListener("focus", () => void platform.refreshAutofillState().then(showAf), { once: true });
   }
   $<HTMLSelectElement>("#lockAfter", back).onchange = (e) => {
     lockAfterMin = Number((e.target as HTMLSelectElement).value) || 0;

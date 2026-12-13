@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Ad-hoc signed into the unsigned CI build so the re-signer (plumesign, PLUME_PAID_TEAM=1) turns on the
+     AutoFill Credential Provider capability for this App ID. AAAAAAAAAA is replaced by the signing team. -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.authentication-services.autofill-credential-provider</key>
+	<true/>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>AAAAAAAAAA.dev.marobotic.vault.shared</string>
+	</array>
+</dict>
+</plist>

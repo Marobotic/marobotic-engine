@@ -501,6 +501,63 @@ fn unlock_present() -> bool {
     false
 }
 
+// ------------------------------------------------------------------ iPhone: Vault as the AutoFill provider
+// The Swift side (apps/vault/ios/VaultAutofillBridge.swift, linked by Xcode) keeps the open vault's list
+// for the AutoFill extension: names and sites for its list, the rest behind Face ID in the Keychain.
+#[cfg(target_os = "ios")]
+extern "C" {
+    fn vault_autofill_set(json: *const std::os::raw::c_char) -> i32;
+    fn vault_autofill_state() -> i32;
+    fn vault_autofill_settings();
+    fn vault_autofill_forget();
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command(async)]
+fn ios_autofill_set(json: String) -> Result<(), String> {
+    let json = std::ffi::CString::new(json).map_err(|e| e.to_string())?;
+    match unsafe { vault_autofill_set(json.as_ptr()) } {
+        1 => Ok(()),
+        _ => Err("the Keychain refused the autofill list; is a passcode set on this iPhone?".into()),
+    }
+}
+
+/// "on" when Vault is picked under Settings > General > AutoFill & Passwords, else "off".
+#[cfg(target_os = "ios")]
+#[tauri::command(async)]
+fn ios_autofill_state() -> String {
+    if unsafe { vault_autofill_state() } == 1 { "on" } else { "off" }.into()
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+fn ios_autofill_settings() {
+    unsafe { vault_autofill_settings() }
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command(async)]
+fn ios_autofill_forget() {
+    unsafe { vault_autofill_forget() }
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+fn ios_autofill_set() -> Result<(), String> {
+    Err("not on this device".into())
+}
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+fn ios_autofill_state() -> String {
+    "unsupported".into()
+}
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+fn ios_autofill_settings() {}
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+fn ios_autofill_forget() {}
+
 // ------------------------------------------------------------------ stay logged in (Windows)
 /// What the unlocked window shares with the browser extension's native host (bridge.rs): memory only.
 #[derive(Default)]
@@ -796,7 +853,7 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             app_version, vault_path, load_vault, save_vault, xl_send, scan_screen, snip_shot, snip_show, snip_decode, snip_done, set_link_handler, take_launch_link, show_window, set_browser_lockdown, browser_lockdown_state, extension_browsers, open_extensions, open_extension_folder,
-            unlock_save, unlock_open, unlock_clear, unlock_present,
+            unlock_save, unlock_open, unlock_clear, unlock_present, ios_autofill_set, ios_autofill_state, ios_autofill_settings, ios_autofill_forget,
             stay_save, stay_open, stay_clear, stay_present, bridge_set, bridge_clear, set_desktop_fill, appfill_pick, appfill_code, appfill_save, appfill_hide
         ])
         .run(tauri::generate_context!())

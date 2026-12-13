@@ -10,6 +10,8 @@ export const inApp = Boolean(tauri);
 export const isAndroid = /Android/i.test(navigator.userAgent);
 export const isIos = /iPhone|iPad/i.test(navigator.userAgent);
 export const isMobile = isAndroid || isIos;
+/** The iPhone app: Vault's AutoFill extension fills passwords there (apps/vault/ios). */
+const iosFill = Boolean(tauri) && isIos;
 /** The Windows app: the screen can be scanned, the browser extension can connect. */
 export const isDesktopApp = inApp && !isMobile;
 /** Web Vault: the real site (https), not the app and not a local preview. */
@@ -144,9 +146,17 @@ type AndroidBridge = {
   bootClear(): void;
 };
 const android = (globalThis as { VaultAndroid?: AndroidBridge }).VaultAndroid;
-export const hasAutofill = Boolean(android);
+export const hasAutofill = Boolean(android) || iosFill;
+// iPhone: whether Vault is on under Settings > General > AutoFill & Passwords. iOS answers asynchronously,
+// so the rows read this copy and refreshAutofillState() asks again (on start, focus and the setup screen).
+let iosFillState = "off";
+export async function refreshAutofillState(): Promise<void> {
+  if (iosFill) iosFillState = await tauri!<string>("ios_autofill_state").catch(() => "off");
+}
 
 export function setAutofill(index: unknown | null) {
+  // iPhone: the extension keeps its own copy behind Face ID, so locking Vault leaves it (like Android's sealed copy).
+  if (iosFill) { if (index) void tauri!("ios_autofill_set", { json: JSON.stringify(index) }).catch(() => { /* no passcode: nothing kept */ }); return; }
   if (!android) return;
   if (index) android.setAutofill(JSON.stringify(index)); else android.clearAutofill();
 }
@@ -165,13 +175,14 @@ export function takeUses(): string[] {
   if (!android) return [];
   try { return JSON.parse(android.takeUses() || "[]") as string[]; } catch { return []; }
 }
-export const autofillState = () => (android ? android.autofillState() : "unsupported");
+export const autofillState = () => (android ? android.autofillState() : iosFill ? iosFillState : "unsupported");
 /** Android may pause Vault in the background (Samsung freezes it): autofill then answers late or not at all. */
 export const keptReady = () => { try { return android ? android.keptReady() : true; } catch { return true; } };
 export const keepReady = () => android?.keepReady();
-export const autofillProvider = () => (android ? android.autofillProvider() : "");
+export const autofillProvider = () => (android ? android.autofillProvider() : iosFill && iosFillState === "on" ? "Vault" : "");
 export const passkeysOnVault = () => (android ? android.passkeyProviderIsVault() : false);
-export const openAutofillSettings = () => android?.openAutofillSettings();
+/** iPhone 18+: iOS asks "Turn on AutoFill from Vault?" right here; iOS 17 opens the AutoFill settings. */
+export const openAutofillSettings = () => (iosFill ? void tauri!("ios_autofill_settings").catch(() => {}) : android?.openAutofillSettings());
 export const overlayOn = () => { try { return android ? android.overlayOn() : true; } catch { return true; } };
 export const openOverlaySettings = () => android?.openOverlaySettings();
 export type Browser = { name: string; pkg: string; how: string };

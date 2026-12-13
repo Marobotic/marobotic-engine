@@ -1,5 +1,8 @@
-# Builds Vault's iPhone app. iOS can only be built on macOS, so this runs in CI; the .ipa is
-# unsigned (signed on install with a free Apple ID, like the other marobotic apps - see mdeploy).
+# Builds Vault's iPhone app with its AutoFill extension (Vault as the iPhone's password provider). iOS
+# can only be built on macOS, so this runs in CI. The .ipa is unsigned apart from ad-hoc signatures that
+# carry the entitlements; it is signed for the iPhone with the FuzzNook LLC team on Marochy (plumesign
+# with PLUME_PAID_TEAM=1, see apps/vault/MOBILE.md). The Rust core is built with cargo and Xcode only
+# links it, so the Swift side (apps/vault/ios) can answer the Rust calls.
 name: Vault iOS
 
 on:
@@ -8,53 +11,146 @@ on:
     paths: ["apps/vault/**", "packages/**", ".github/workflows/vault-ios.yml"]
   workflow_dispatch:
 
+concurrency:
+  group: vault-ios-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   ipa:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 60
     permissions:
       contents: write
+    env:
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
-      - name: Rust + iOS targets
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/vault/src-tauri -> target
+          key: vault-ios-aarch64
+
+      - name: Tools
         run: |
-          rustup target add aarch64-apple-ios
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodebuild -version
+
       - name: Install deps
         run: npm install
+
       - name: Build the web UI
         run: node apps/vault/build.mjs
-      - name: Init and build the iOS app (unsigned)
+
+      - name: Generate the Xcode project
         working-directory: apps/vault
         run: |
-          npx tauri ios init
-          # Vault's own icon (full-bleed, from src-tauri/icons/ios) over the template's placeholder
-          cp src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
-          # Face ID unlock (src/quick_unlock.rs): iOS ends the app if this line is missing. Info.ios.plist
-          # carries it too; this makes sure the generated project has it.
-          FACE="Vault opens with Face ID instead of your password."
-          for P in $(find src-tauri/gen/apple -name Info.plist -path "*_iOS*"); do
-            /usr/libexec/PlistBuddy -c "Set :NSFaceIDUsageDescription '$FACE'" "$P" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSFaceIDUsageDescription string '$FACE'" "$P"
-            echo "$P: $(/usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' "$P")"
-          done
-          npx tauri ios build --export-method debugging --no-sign || true
-          # Fall back to a plain unsigned xcodebuild so we always get a .app to zip
-          APP=$(find src-tauri/gen/apple/build -name "*.app" -maxdepth 4 2>/dev/null | head -1)
-          if [ -z "$APP" ]; then
-            xcodebuild -project src-tauri/gen/apple/vault.xcodeproj -scheme vault_iOS \
-              -configuration release -sdk iphoneos -destination 'generic/platform=iOS' \
-              -derivedDataPath src-tauri/gen/apple/build \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
-            APP=$(find src-tauri/gen/apple/build -name "*.app" -maxdepth 6 | head -1)
-          fi
-          echo "APP=$APP"
-          mkdir -p Payload && cp -R "$APP" Payload/ && zip -qr Vault.ipa Payload
-      # Onto the latest-build release (release assets don't count against the account's
-      # Actions storage). `mdeploy ios update Marobotic/marobotic-engine --tag latest-build`.
+          npx tauri ios init --ci
+          ls -la src-tauri/gen/apple
+
+      - name: Build the Rust core for iPhone
+        working-directory: apps/vault/src-tauri
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+        # staticlib only: vault_autofill_* come from VaultAutofillBridge.swift, which only the Xcode link has
+        run: cargo rustc --release --lib --crate-type staticlib --target aarch64-apple-ios --features tauri/custom-protocol
+
+      - name: Prepare the Xcode project (app + AutoFill extension)
+        working-directory: apps/vault/src-tauri/gen/apple
+        run: |
+          set -euo pipefail
+          PROJ=$(ls -d *.xcodeproj | head -1)
+          NAME=${PROJ%.xcodeproj}
+          VER=$(node -p "require('../../tauri.conf.json').version")
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          # the Rust core is already built: Xcode's "Build Rust Code" phase would call back into the tauri CLI
+          perl -pi -e 's/npm run -- tauri ios xcode-script.*/echo Rust core prebuilt by the workflow/' project.yml
+          # the app side of autofill goes in with the app's sources
+          cp ../../../ios/VaultShared.swift ../../../ios/VaultAutofillBridge.swift "Sources/$NAME/"
+          # the extension: its own folder, with the shared store
+          mkdir -p VaultAutoFill/Sources
+          cp ../../../ios/AutoFill/Sources/*.swift ../../../ios/VaultShared.swift VaultAutoFill/Sources/
+          cp ../../../ios/AutoFill/Info.plist VaultAutoFill/Info.plist
+          ruby ../../../ios/add-autofill-target.rb project.yml "$VER"
+          xcodegen generate --spec project.yml
+          if grep -q "xcode-script" "$PROJ/project.pbxproj"; then echo "xcode-script still in the project"; exit 1; fi
+          mkdir -p Externals/arm64/release Externals/arm64/Release
+          cp ../../target/aarch64-apple-ios/release/libvault_lib.a Externals/arm64/release/libapp.a
+          cp ../../target/aarch64-apple-ios/release/libvault_lib.a Externals/arm64/Release/libapp.a
+          # Face ID line (quick unlock): iOS ends the app if it is missing
+          PLIST="${NAME}_iOS/Info.plist"
+          /usr/libexec/PlistBuddy -c "Merge ../../Info.ios.plist" "$PLIST" || true
+          /usr/libexec/PlistBuddy -c "Print :NSFaceIDUsageDescription" "$PLIST"
+          # Vault's own icon (full-bleed) over the template's placeholder
+          cp ../../icons/ios/*.png Assets.xcassets/AppIcon.appiconset/ || true
+          cat project.yml
+          xcodebuild -list -project "$PROJ"
+
+      - name: Xcode build (unsigned)
+        working-directory: apps/vault/src-tauri/gen/apple
+        run: |
+          set -o pipefail
+          xcodebuild -project "$NAME.xcodeproj" -scheme "${NAME}_iOS" -configuration release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            SWIFT_VERSION=5.0 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error|warning: unable|BUILD (SUCCEEDED|FAILED)|\*\*" || true
+          test "${PIPESTATUS[0]}" = "0"
+
+      - name: Package Vault.ipa
+        run: |
+          set -euo pipefail
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products" -maxdepth 2 -name "*.app" -type d | head -1)
+          echo "app: $APP"
+          EXT="$APP/PlugIns/VaultAutoFill.appex"
+          test -d "$EXT" || { echo "AutoFill extension not embedded"; ls -la "$APP"; exit 1; }
+          EXE=$(/usr/libexec/PlistBuddy -c "Print CFBundleExecutable" "$APP/Info.plist")
+          lipo -info "$APP/$EXE"
+          strings "$APP/$EXE" | grep -q vault_autofill_set || { echo "autofill bridge missing from the app"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$EXT/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension" "$EXT/Info.plist"
+          # ad-hoc signatures carrying the entitlements, so the re-signer enables the capabilities for each App ID
+          codesign --force --sign - --entitlements apps/vault/ios/AutoFill/VaultAutoFill.entitlements --timestamp=none "$EXT"
+          codesign --force --sign - --entitlements apps/vault/ios/Vault.entitlements --timestamp=none "$APP"
+          codesign -d --entitlements - "$EXT"
+          codesign -d --entitlements - "$APP"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          (cd out && zip -qry Vault.ipa Payload)
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vault-ipa
+          path: out/Vault.ipa
+          if-no-files-found: error
+
+      - name: Keep the logs and the generated project
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vault-ios-debug
+          path: |
+            ${{ runner.temp }}/xcodebuild.log
+            apps/vault/src-tauri/gen/apple/project.yml
+            apps/vault/src-tauri/gen/apple/*.xcodeproj/project.pbxproj
+          if-no-files-found: ignore
+
+      # main only: onto the latest-build release (release assets don't count against Actions storage)
       - name: Publish to the latest-build release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view latest-build >/dev/null 2>&1 || gh release create latest-build --prerelease --title "Latest build" --notes "The newest Vault iPhone build from main, replaced on every push."
-          gh release upload latest-build apps/vault/Vault.ipa --clobber
+          gh release upload latest-build out/Vault.ipa --clobber
