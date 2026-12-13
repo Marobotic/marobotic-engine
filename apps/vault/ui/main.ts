@@ -642,15 +642,17 @@ async function mergeCodes() {
 // Everything Vault needs from the phone is asked here, by the person, never changed behind their back:
 // Vault as the autofill service, no battery pause, its own list for apps like Discord, and browsers that
 // keep their own autofill until told to use the phone's.
-type SetupStep = { id: string; title: string; text: string; done: boolean; button: string; act: () => void };
+type SetupStep = { id: string; title: string; text: string; how?: string[]; done: boolean; button: string; act: () => void };
 
 function setupSteps(): SetupStep[] {
   if (!platform.hasAutofill) return [];
   let st = "unsupported", who = "";
   try { st = platform.autofillState(); who = platform.autofillProvider(); } catch { /* shown as not done */ }
   if (st === "unsupported") return [];
-  if (platform.isIos) return [{ id: "service", title: "Vault fills your passwords", done: st === "on", button: "Turn on", act: () => platform.openAutofillSettings(),
-    text: "Turn on Vault under Settings > General > AutoFill & Passwords, and turn off Passwords (iCloud Keychain) there so only Vault offers your logins. Every password fills after Face ID." }];
+  if (platform.isIos) return [{ id: "service", title: "Vault fills your passwords", done: st === "on", button: st === "on" ? "" : "Turn on AutoFill", act: () => platform.openAutofillSettings(),
+    text: st === "on" ? "Vault offers your logins in apps and Safari. Every fill asks for Face ID first." : "Vault offers your logins in apps and Safari, and every fill asks for Face ID first.",
+    how: st === "on" ? ["To keep only Vault: Settings > General > AutoFill & Passwords, turn off Passwords."]
+      : ["Tap Turn on AutoFill and allow Vault when iOS asks.", "Then in Settings > General > AutoFill & Passwords, turn off Passwords (iCloud Keychain), so only Vault offers your logins."] }];
   const steps: SetupStep[] = [
     { id: "service", title: "Vault fills your passwords", done: st === "on" && who === "Vault", button: "Choose Vault", act: () => platform.openAutofillSettings(),
       text: `${who && who !== "Vault" ? `${who} fills passwords now. ` : ""}Pick Vault under Passwords, passkeys & autofill (as the preferred service too, for passkeys).` },
@@ -717,20 +719,30 @@ async function extensionSetup() {
 function setupModal() {
   const back = h(`
     <div class="backdrop">
-      <div class="m-modal modal settings setup">
+      <div class="m-modal modal setup">
         <header>Set up autofill <button class="m-btn subtle compact" type="button" data-close title="Close">&#xf00d;</button></header>
-        <div class="content"><div id="steps"></div>
-          <div class="set"><div><span>You can come back to this any time: Settings, Set up autofill.</span></div>
-            <button class="m-btn subtle compact" id="never">Don't ask again</button><button class="m-btn compact" data-close>Done</button></div>
-        </div>
+        <div class="content"><ol id="steps" class="setup-steps"></ol></div>
+        <footer>
+          <p class="setup-later">Find this again in Settings, Set up autofill.</p>
+          <button class="m-btn" id="never">Don't ask again</button><button class="m-btn primary" data-close>Done</button>
+        </footer>
       </div>
     </div>`).firstElementChild as HTMLElement;
   document.body.append(back);
   const paint = () => {
     const box = $("#steps", back);
-    box.innerHTML = setupSteps().map((s) => `
-      <div class="set"><div><b>${s.done ? "&#xf00c; " : ""}${esc(s.title)}</b><span>${esc(s.text)}</span></div>
-        ${s.button ? `<button class="m-btn compact ${s.done ? "subtle" : ""}" data-step="${esc(s.id)}">${s.done ? "Change" : esc(s.button)}</button>` : ""}</div>`).join("");
+    const steps = setupSteps();
+    const next = steps.find((s) => !s.done && s.button);
+    box.innerHTML = steps.map((s, i) => `
+      <li class="setup-step${s.done ? " done" : ""}">
+        <span class="st-mark" aria-hidden="true">${s.done ? "&#xf00c;" : i + 1}</span>
+        <div class="st-body">
+          <b>${esc(s.title)}${s.done ? `<span class="m-chip st-state">On</span>` : ""}</b>
+          <p>${esc(s.text)}</p>
+          ${s.how?.length ? `<ul class="st-how">${s.how.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+          ${s.button ? `<button class="m-btn ${!s.done && s === next ? "primary" : ""} st-act" data-step="${esc(s.id)}">${s.done ? "Change" : esc(s.button)}</button>` : ""}
+        </div>
+      </li>`).join("");
     box.querySelectorAll<HTMLElement>("[data-step]").forEach((b) => (b.onclick = () => setupSteps().find((s) => s.id === b.dataset.step)?.act()));
   };
   paint();
