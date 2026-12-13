@@ -735,13 +735,10 @@ function setupModal() {
     const next = steps.find((s) => !s.done && s.button);
     box.innerHTML = steps.map((s, i) => `
       <li class="setup-step${s.done ? " done" : ""}">
-        <span class="st-mark" aria-hidden="true">${s.done ? "&#xf00c;" : i + 1}</span>
-        <div class="st-body">
-          <b>${esc(s.title)}${s.done ? `<span class="m-chip st-state">On</span>` : ""}</b>
-          <p>${esc(s.text)}</p>
-          ${s.how?.length ? `<ul class="st-how">${s.how.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
-          ${s.button ? `<button class="m-btn ${!s.done && s === next ? "primary" : ""} st-act" data-step="${esc(s.id)}">${s.done ? "Change" : esc(s.button)}</button>` : ""}
-        </div>
+        <div class="st-head"><span class="st-mark" aria-hidden="true">${s.done ? "&#xf00c;" : i + 1}</span><b>${esc(s.title)}</b>${s.done ? `<span class="m-chip st-state">On</span>` : ""}</div>
+        <p>${esc(s.text)}</p>
+        ${s.how?.length ? `<ul class="st-how">${s.how.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+        ${s.button ? `<button class="m-btn ${!s.done && s === next ? "primary" : ""} st-act" data-step="${esc(s.id)}">${s.done ? "Change" : esc(s.button)}</button>` : ""}
       </li>`).join("");
     box.querySelectorAll<HTMLElement>("[data-step]").forEach((b) => (b.onclick = () => setupSteps().find((s) => s.id === b.dataset.step)?.act()));
   };
