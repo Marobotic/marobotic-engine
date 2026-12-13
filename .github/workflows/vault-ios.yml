@@ -115,7 +115,10 @@ jobs:
           test -d "$EXT" || { echo "AutoFill extension not embedded"; ls -la "$APP"; exit 1; }
           EXE=$(/usr/libexec/PlistBuddy -c "Print CFBundleExecutable" "$APP/Info.plist")
           lipo -info "$APP/$EXE"
-          strings "$APP/$EXE" | grep -q vault_autofill_set || { echo "autofill bridge missing from the app"; exit 1; }
+          strings "$APP/$EXE" > "$RUNNER_TEMP/strings.txt"
+          grep -c dev.marobotic.vault.autofill "$RUNNER_TEMP/strings.txt" || { echo "autofill store missing from the app"; exit 1; }
+          strings "$EXT/VaultAutoFill" > "$RUNNER_TEMP/strings-ext.txt"
+          grep -c dev.marobotic.vault.autofill "$RUNNER_TEMP/strings-ext.txt" || { echo "autofill store missing from the extension"; exit 1; }
           /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$EXT/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :NSExtension" "$EXT/Info.plist"

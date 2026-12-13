@@ -1,0 +1,14 @@
+diff --git i/crates/plume_core/src/developer/v1/capabilities.rs w/crates/plume_core/src/developer/v1/capabilities.rs
+index 0b2c435..4f03d04 100644
+--- i/crates/plume_core/src/developer/v1/capabilities.rs
++++ w/crates/plume_core/src/developer/v1/capabilities.rs
+@@ -49,7 +49,8 @@ impl DeveloperSession {
+         // Collect capability IDs that match entitlement keys and are allowed for free accounts
+         let capabilities_to_enable: Vec<String> = capabilities
+             .iter()
+-            .filter(|cap| !FREE_DEVELOPER_ACCOUNT_UNALLOWED_CAPABILITIES.contains(&cap.id.as_str()))
++            // Vault patch: PLUME_PAID_TEAM=1 (a paid team such as FuzzNook LLC) may turn on AutoFill Credential Provider
++            .filter(|cap| (cap.id == "AUTOFILL_CREDENTIAL_PROVIDER" && std::env::var("PLUME_PAID_TEAM").is_ok()) || !FREE_DEVELOPER_ACCOUNT_UNALLOWED_CAPABILITIES.contains(&cap.id.as_str()))
+             .filter_map(|cap| {
+                 cap.attributes
+                     .entitlements
