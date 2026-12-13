@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- The app: the same single Keychain group as the AutoFill extension (VaultShared.swift relies on it being
-     the default group). AAAAAAAAAA is replaced by the signing team. -->
+     the default group), and the AutoFill Credential Provider capability, which ASSettingsHelper's "Turn on AutoFill
+     from Vault?" question needs in the app itself (without it iOS ignores the request). AAAAAAAAAA is replaced by the
+     signing team. -->
 <plist version="1.0">
 <dict>
+	<key>com.apple.developer.authentication-services.autofill-credential-provider</key>
+	<true/>
 	<key>keychain-access-groups</key>
 	<array>
 		<string>AAAAAAAAAA.dev.marobotic.vault.shared</string>

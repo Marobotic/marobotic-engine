@@ -213,8 +213,13 @@ details.more > .fld + .row3, details.more > .row3 + .hint { margin-top: 12px; }
 .st-how li { position: relative; padding-left: 16px; }
 .st-how li::before { content: ""; position: absolute; left: 2px; top: .7em; width: 6px; height: 1px; background: var(--faint); }
 .st-act { justify-self: start; margin-top: 4px; }
-.setup > footer { flex-wrap: wrap; }
-.setup-later { flex: 1 1 220px; margin: 0; color: var(--muted); font: 12px/1.45 var(--sans); }
+/* the way out is quiet: the back arrow (or Esc) closes, Done only appears once every step is done, and
+   "Don't show again" is a plain link in the closing line */
+.modal.setup > footer { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; justify-items: center; gap: 14px; border-top: 0; text-align: center; }
+.setup-done { width: 100%; }
+.setup-later { margin: 0; color: var(--muted); font: 13px/1.5 var(--sans); }
+.setup-never { padding: 0; border: 0; background: none; color: var(--fg); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.setup-never:hover { color: var(--accent); }
 
 /* right-click / ⋯ menu */
 .menu-backdrop { position: fixed; inset: 0; z-index: 30; }
@@ -362,9 +367,7 @@ details.more > .fld + .row3, details.more > .row3 + .hint { margin-top: 12px; }
   .setup-step { padding: 20px 0; }
   .setup-step:first-child { padding-top: 0; }
   .st-act { justify-self: stretch; width: 100%; height: 48px; font-size: 15px; }
-  .setup > footer { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .setup > footer .m-btn { width: 100%; height: 48px; font-size: 15px; }
-  .setup-later { grid-column: 1 / -1; font-size: 13px; }
+  .setup-done { height: 48px; font-size: 15px; }
   .app-version { padding: 0 12px 20px; }
   .backdrop:has(> .modal > header) { padding: 0; place-items: stretch; }
   .modal:has(> header) { width: 100%; max-width: none; height: 100dvh; max-height: none; border: 0; }

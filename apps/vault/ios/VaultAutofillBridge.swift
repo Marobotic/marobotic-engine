@@ -25,19 +25,34 @@ public func vault_autofill_state() -> Int32 {
   return on ? 1 : 0
 }
 
-/** "Choose Vault": iOS 18 asks "Turn on AutoFill from Vault?" in place; iOS 17 opens the AutoFill settings. */
+/** "Turn on AutoFill": iOS 18 asks "Turn on AutoFill from Vault?" in place. When that question can't be shown (iOS
+ *  answers at once, or the person says not now), the AutoFill & Passwords page opens instead, where Vault is switched
+ *  on and Passwords switched off; iOS 17 opens that page straight away (Maro, 2026-12-13: the button did nothing). */
 @_cdecl("vault_autofill_settings")
 public func vault_autofill_settings() {
   DispatchQueue.main.async {
     if #available(iOS 18.0, *) {
       ASSettingsHelper.requestToTurnOnCredentialProviderExtension { on in
-        if on { VaultStore.refreshIdentities() }
+        if on { VaultStore.refreshIdentities(); return }
+        DispatchQueue.main.async { openAutofillPage() }
       }
-    } else if #available(iOS 17.0, *) {
-      ASSettingsHelper.openCredentialProviderAppSettings { _ in }
-    } else if let url = URL(string: UIApplication.openSettingsURLString) {
-      UIApplication.shared.open(url)
+    } else {
+      openAutofillPage()
     }
+  }
+}
+
+/** Settings > General > AutoFill & Passwords (iOS 17+), else Vault's own page in Settings. */
+private func openAutofillPage() {
+  let appSettings = {
+    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+  }
+  if #available(iOS 17.0, *) {
+    ASSettingsHelper.openCredentialProviderAppSettings { error in
+      if error != nil { DispatchQueue.main.async(execute: appSettings) }
+    }
+  } else {
+    appSettings()
   }
 }
 

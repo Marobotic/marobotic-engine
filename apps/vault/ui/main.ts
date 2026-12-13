@@ -734,8 +734,8 @@ function setupModal() {
         <header>Set up autofill <button class="m-btn subtle compact" type="button" data-close title="Close">&#xf00d;</button></header>
         <div class="content"><ol id="steps" class="setup-steps"></ol></div>
         <footer>
-          <p class="setup-later">Find this again in Settings, Set up autofill.</p>
-          <button class="m-btn subtle" id="never">Don't ask again</button><button class="m-btn" data-close>Done</button>
+          <button class="m-btn primary setup-done" type="button" data-close hidden>Done</button>
+          <p class="setup-later">Find this later in Settings, Set up autofill. <button type="button" class="setup-never" id="never">Don't show again</button></p>
         </footer>
       </div>
     </div>`).firstElementChild as HTMLElement;
@@ -752,6 +752,8 @@ function setupModal() {
         ${s.button ? `<button class="m-btn ${!s.done && s === next ? "primary" : ""} st-act" data-step="${esc(s.id)}">${s.done ? "Change" : esc(s.button)}</button>` : ""}
       </li>`).join("");
     box.querySelectorAll<HTMLElement>("[data-step]").forEach((b) => (b.onclick = () => setupSteps().find((s) => s.id === b.dataset.step)?.act()));
+    // everything that can be done is done: one clear way out (the back arrow always closes too)
+    $<HTMLButtonElement>(".setup-done", back).hidden = !steps.filter((s) => s.button || s.done).every((s) => s.done);
   };
   paint();
   // Back from Android's settings (or iOS's "Turn on AutoFill" question, which sends no focus): show what changed.
