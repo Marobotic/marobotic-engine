@@ -143,6 +143,7 @@ function pixelLock(cell = 7): string {
 let signedInWith: { email: string; password: string } | null = null;   // only to turn on quick unlock this session
 let stayOn = false;                     // Windows: the sign-in is sealed here, so Vault unlocks by itself at start
 let quickUnlocking = false;
+const quickLabel = () => (platform.isIos ? "Sign in with Face ID" : "Login using biometrics");
 let autoUnlockAttempted = false;
 let autoUnlock: (() => void) | null = null;
 
@@ -177,7 +178,7 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
         ${platform.stay.available && !create && !forgot ? `<div class="stay"><span class="m-switch ${stayOn ? "on" : ""}" id="stayIn" role="switch" aria-checked="${stayOn}" tabindex="0"></span><div><b>Stay logged in</b><span>${STAY_NOTE}</span></div></div>` : ""}
         <div class="notice" id="notice"></div>
         <div class="err" id="err">${esc(message)}</div>
-        ${quick ? `<button class="m-btn primary" type="button" id="quick">Login using biometrics</button>` : ""}
+        ${quick ? `<button class="m-btn primary" type="button" id="quick">${quickLabel()}</button>` : ""}
         ${stayOn && mode === "signin" ? `<button class="m-btn primary" type="button" id="stayGo">Unlock</button>` : ""}
         ${platform.isWeb ? `<div class="captcha" id="captcha" hidden><div class="cap-row"><span class="cap-status"></span><button type="button" class="m-btn subtle compact cap-retry" hidden>Retry</button></div></div>` : ""}
         <button class="m-btn ${quick ? "" : "primary"}" type="submit">${forgot ? "Send reset link" : create ? "Create account" : "Sign in"}</button>
@@ -224,7 +225,7 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
     try { await openAccount(r.email, r.password); }
     catch (e) {
       if (e instanceof account.SignInError) { platform.quickUnlock.clear(); signInScreen("Your password changed. Sign in with the new one to turn quick unlock on again."); }
-      else { if (b) { b.disabled = false; b.textContent = "Login using biometrics"; } err((e as Error).message); }
+      else { if (b) { b.disabled = false; b.textContent = quickLabel(); } err((e as Error).message); }
     } finally {
       quickUnlocking = false;
     }
@@ -287,9 +288,19 @@ async function stayUnlock(err: (t: string) => void): Promise<boolean> {
   }
 }
 
-/** On a phone, once: offer to unlock with the fingerprint or screen lock from now on. */
+/** On a phone, once: offer to unlock with the fingerprint or screen lock from now on. On an iPhone Face ID
+ *  is simply how Vault opens: it is turned on after a password sign-in (no question), unless it was
+ *  turned off in Settings. */
+const QUICK_OFF = "vault.quickOff";
 async function offerQuickUnlock() {
-  if (!signedInWith || platform.quickUnlock.state() !== "ready" || localStorage.getItem("vault.quickAsked")) return;
+  if (!signedInWith || platform.quickUnlock.state() !== "ready") return;
+  if (platform.isIos) {
+    if (localStorage.getItem(QUICK_OFF) === "1") return;
+    const r = await platform.quickUnlock.save(signedInWith.email, signedInWith.password);
+    if (r.ok) toast("Face ID unlock is on: Vault opens with your face from now on");
+    return;
+  }
+  if (localStorage.getItem("vault.quickAsked")) return;
   localStorage.setItem("vault.quickAsked", "1");
   if (!(await ask(`Unlock Vault with ${platform.quickUnlock.label} from now on, instead of typing your password?`))) return;
   const r = await platform.quickUnlock.save(signedInWith.email, signedInWith.password);
@@ -619,9 +630,9 @@ let openedFor: Vault | null = null;
 /** Each time the vault opens: Android autofill gets its list, and a link Vault was opened with is offered. */
 async function unlocked() {
   await mergeCodes();
-  void offerQuickUnlock();
   refreshAutofill();
-  offerSetup();
+  // One window at a time: the setup guide opened over the quick unlock question and hid it.
+  void offerQuickUnlock().catch(() => {}).finally(offerSetup);
   const link = pendingLink ?? (await platform.takeLaunchLink());
   pendingLink = null;
   if (link) offerLink(link);
@@ -724,7 +735,7 @@ function setupModal() {
         <div class="content"><ol id="steps" class="setup-steps"></ol></div>
         <footer>
           <p class="setup-later">Find this again in Settings, Set up autofill.</p>
-          <button class="m-btn" id="never">Don't ask again</button><button class="m-btn primary" data-close>Done</button>
+          <button class="m-btn subtle" id="never">Don't ask again</button><button class="m-btn" data-close>Done</button>
         </footer>
       </div>
     </div>`).firstElementChild as HTMLElement;
@@ -852,9 +863,10 @@ function settingsModal() {
   back.querySelectorAll<HTMLElement>("[data-close]").forEach((b) => (b.onclick = close));
   const qs = $("#quickSw", back);
   if (qs) qs.onclick = async () => {
-    if (qs.classList.contains("on")) { platform.quickUnlock.clear(); qs.classList.remove("on"); return toast("Quick unlock is off"); }
+    if (qs.classList.contains("on")) { platform.quickUnlock.clear(); localStorage.setItem(QUICK_OFF, "1"); qs.classList.remove("on"); return toast("Quick unlock is off"); }
     if (!signedInWith) return toast("Lock Vault and sign in with your password once, then turn this on");
     const r = await platform.quickUnlock.save(signedInWith.email, signedInWith.password);
+    if (r.ok) localStorage.removeItem(QUICK_OFF);
     qs.classList.toggle("on", r.ok);
     toast(r.ok ? "Quick unlock is on" : r.error === "cancelled" ? "Quick unlock stays off" : `Couldn't turn it on: ${r.error}`);
   };
