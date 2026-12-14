@@ -209,11 +209,10 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
   $("#stayGo")?.addEventListener("click", () => void stayUnlock(err));
   if (!platform.isMobile) $<HTMLInputElement>(last && !forgot ? "#pw" : "#em").focus();
 
-  const quickUnlock = async (automatic = false, retry = false) => {
-    if (quickUnlocking || vault || (automatic && autoUnlockAttempted && !retry)) return;
+  const quickUnlock = async (automatic = false) => {
+    if (quickUnlocking || vault || (automatic && autoUnlockAttempted)) return;
     if (automatic) autoUnlockAttempted = true;
     quickUnlocking = true;
-    const started = Date.now();
     let r: Awaited<ReturnType<typeof platform.quickUnlock.open>>;
     try { r = await platform.quickUnlock.open(); }
     catch (e) {
@@ -222,20 +221,13 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
       return;
     }
     if (!r.email || !r.password) {
-      // iOS cancels a Face ID check the moment the app isn't fully in front yet (starting, coming back): that reads as
-      // "cancelled" though nobody pressed Cancel (Maro 2026-12-14: Face ID scanned, nothing happened). Try once more.
-      if (automatic && !retry && r.error === "cancelled" && Date.now() - started < 4000) {
-        quickUnlocking = false;
-        setTimeout(() => void quickUnlock(true, true), 700);
-        return;
-      }
       if (r.error === "changed") err("Your phone's fingerprints changed, so quick unlock was turned off. Sign in with your password to turn it on again.");
       else if (r.error && r.error !== "cancelled") err(r.error);
       quickUnlocking = false;
       return;
     }
     const b = $<HTMLButtonElement>("#quick");
-    if (b) { b.disabled = true; b.textContent = "Waiting for biometric…"; }
+    if (b) { b.disabled = true; b.textContent = "Unlocking…"; }
     try { await openAccount(r.email, r.password); }
     catch (e) {
       if (e instanceof account.SignInError) { platform.quickUnlock.clear(); signInScreen("Your password changed. Sign in with the new one to turn quick unlock on again."); }

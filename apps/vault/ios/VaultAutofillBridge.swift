@@ -2,6 +2,8 @@
 // The list itself is kept by VaultShared.swift; the AutoFill extension reads it.
 import AuthenticationServices
 import Foundation
+import LocalAuthentication
+import Security
 import UIKit
 
 /** The open vault's list (JSON from ui/main.ts refreshAutofill). 1 = kept, 0 = refused. */
@@ -72,4 +74,60 @@ public func vault_autofill_take() -> UnsafeMutablePointer<CChar>? {
 @_cdecl("vault_autofill_forget")
 public func vault_autofill_forget() {
   VaultStore.forget()
+}
+
+// ------------------------------------------------------------------ Face ID unlock of the app itself
+/** One Face ID check, then the saved sign-in (quick_unlock.rs keeps it, service dev.marobotic.vault.quick-unlock) is
+ *  read with that same check, so iOS asks once. Waits until Vault is the active app first, and tries again by itself
+ *  when iOS cuts the check short while Vault opens (it used to read as a cancel: two scans, Maro 2026-12-14).
+ *  status: 0 ok (returns the item, freed by the caller), 1 cancelled by the person, 2 nothing saved, 3 failed.
+ *  Blocks, so never on the main thread. */
+@_cdecl("vault_quick_unlock_open")
+public func vault_quick_unlock_open(_ promptC: UnsafePointer<CChar>?, _ status: UnsafeMutablePointer<Int32>?) -> UnsafeMutablePointer<CChar>? {
+  let prompt = promptC.map { String(cString: $0) } ?? "Unlock Vault"
+  for _ in 0..<40 {
+    var active = false
+    DispatchQueue.main.sync { active = UIApplication.shared.applicationState == .active }
+    if active { break }
+    Thread.sleep(forTimeInterval: 0.1)
+  }
+  for attempt in 1...3 {
+    let ctx = LAContext()
+    ctx.localizedReason = prompt
+    let done = DispatchSemaphore(value: 0)
+    var ok = false
+    var failure: LAError.Code?
+    ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: prompt) { success, error in
+      ok = success
+      failure = (error as? LAError)?.code
+      done.signal()
+    }
+    done.wait()
+    if !ok {
+      if (failure == .systemCancel || failure == .appCancel) && attempt < 3 {
+        Thread.sleep(forTimeInterval: 0.6)
+        continue
+      }
+      status?.pointee = failure == .userCancel ? 1 : 3
+      return nil
+    }
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "dev.marobotic.vault.quick-unlock",
+      kSecAttrAccount as String: "account",
+      kSecReturnData as String: true,
+      kSecMatchLimit as String: kSecMatchLimitOne,
+      kSecUseAuthenticationContext as String: ctx,
+    ]
+    var out: CFTypeRef?
+    let s = SecItemCopyMatching(query as CFDictionary, &out)
+    if s == errSecSuccess, let d = out as? Data, let text = String(data: d, encoding: .utf8) {
+      status?.pointee = 0
+      return strdup(text)
+    }
+    status?.pointee = s == errSecItemNotFound ? 2 : (s == errSecUserCanceled ? 1 : 3)
+    return nil
+  }
+  status?.pointee = 3
+  return nil
 }

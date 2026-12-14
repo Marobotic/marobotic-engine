@@ -78,6 +78,7 @@ pub fn save(secret: &[u8]) -> Result<(), String> {
 
 /// Blocks while the Face ID sheet is up, so never call it on the main thread.
 /// Errors: "cancelled", "gone" (nothing saved any more), or a message to show.
+#[allow(dead_code)]   // the app reads it through VaultAutofillBridge.swift (one Face ID check)
 pub fn open(prompt: &str) -> Result<Vec<u8>, String> {
     let mut query = item();
     unsafe {

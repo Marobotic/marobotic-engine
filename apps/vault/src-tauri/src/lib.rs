@@ -465,8 +465,26 @@ async fn unlock_save(email: String, password: String) -> Result<(), String> {
 #[cfg(target_os = "ios")]
 #[tauri::command]
 async fn unlock_open() -> Result<serde_json::Value, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(|| quick_unlock::open("Unlock Vault")).await.map_err(|e| e.to_string())??;
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    // One Face ID check in Swift (VaultAutofillBridge.swift vault_quick_unlock_open), which tells a cancel by the
+    // person from iOS cutting it short while Vault opens, and reads the item with that same check: one scan.
+    let text = tauri::async_runtime::spawn_blocking(|| unsafe {
+        let prompt = std::ffi::CString::new("Unlock Vault").unwrap();
+        let mut status: i32 = 3;
+        let p = vault_quick_unlock_open(prompt.as_ptr(), &mut status);
+        if p.is_null() {
+            return Err(match status {
+                1 => "cancelled".to_string(),
+                2 => "gone".to_string(),
+                _ => "Face ID didn't open it".to_string(),
+            });
+        }
+        let s = std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+        free(p as *mut std::os::raw::c_void);
+        Ok(s)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "ios")]
@@ -511,6 +529,7 @@ extern "C" {
     fn vault_autofill_settings();
     fn vault_autofill_forget();
     fn vault_autofill_take() -> *mut std::os::raw::c_char;
+    fn vault_quick_unlock_open(prompt: *const std::os::raw::c_char, status: *mut i32) -> *mut std::os::raw::c_char;
     fn free(p: *mut std::os::raw::c_void);
 }
 
