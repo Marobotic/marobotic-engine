@@ -221,6 +221,28 @@ details.more > .fld + .row3, details.more > .row3 + .hint { margin-top: 12px; }
 .setup-never { padding: 0; border: 0; background: none; color: var(--fg); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .setup-never:hover { color: var(--accent); }
 
+/* iPhone: the autofill setup as one screen (setupModal, Maro 2026-12-13): the Vault lock, a title, one line on what
+   AutoFill does, how Settings will look, and the buttons at the bottom; content centred in the space between */
+.modal.setup.setup-one > .content { flex: 1 1 auto; margin: 0; display: flex; padding: 24px 28px; }
+.modal.setup.setup-one > footer { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; gap: 4px; border-top: 0;
+                                  padding: 16px 20px calc(18px + env(safe-area-inset-bottom)); }
+.setup-one > footer .m-btn { width: 100%; height: 52px; font-size: 15px; }
+.setup-one > footer .m-btn.subtle { height: 44px; }
+.sx { margin: auto 0; width: 100%; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.sx > .pixel { margin-bottom: 32px; }
+.sx-on { margin: 0 0 12px; color: var(--teal); font: 600 14px var(--sans); }
+.sx-on span { margin-right: 4px; font-family: var(--mono); }
+.sx h1 { margin: 0 0 16px; font: 700 22px/1.35 var(--mono); }
+.sx-sub { margin: 0 0 40px; color: var(--muted); font: 16px/1.65 var(--sans); }
+.sx-rows { width: 100%; text-align: left; }
+.sx-cap { margin: 0 0 10px 2px; color: var(--faint); font: 13px var(--sans); }
+.sx-list { border: 1px solid var(--border); background: var(--surface); }
+.sx-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 58px; padding: 10px 16px; }
+.sx-row + .sx-row { border-top: 1px solid var(--border); }
+.sx-row b { display: block; font: 600 15px var(--sans); }
+.sx-row small { display: block; margin-top: 2px; color: var(--faint); font: 13px var(--sans); }
+.sx-row .m-switch { flex: none; cursor: default; }
+
 /* right-click / ⋯ menu */
 .menu-backdrop { position: fixed; inset: 0; z-index: 30; }
 .menu-backdrop .m-menu { position: fixed; }

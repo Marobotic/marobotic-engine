@@ -30,14 +30,19 @@ public func vault_autofill_state() -> Int32 {
  *  on and Passwords switched off; iOS 17 opens that page straight away (Maro, 2026-12-13: the button did nothing). */
 @_cdecl("vault_autofill_settings")
 public func vault_autofill_settings() {
-  DispatchQueue.main.async {
-    if #available(iOS 18.0, *) {
-      ASSettingsHelper.requestToTurnOnCredentialProviderExtension { on in
-        if on { VaultStore.refreshIdentities(); return }
-        DispatchQueue.main.async { openAutofillPage() }
+  // Already on (the setup screen's Open Settings, to turn Passwords off): straight to the AutoFill page, since iOS
+  // answers the "turn on" question at once without opening anything when Vault is already picked.
+  ASCredentialIdentityStore.shared.getState { state in
+    DispatchQueue.main.async {
+      if state.isEnabled { openAutofillPage(); return }
+      if #available(iOS 18.0, *) {
+        ASSettingsHelper.requestToTurnOnCredentialProviderExtension { on in
+          if on { VaultStore.refreshIdentities(); return }
+          DispatchQueue.main.async { openAutofillPage() }
+        }
+      } else {
+        openAutofillPage()
       }
-    } else {
-      openAutofillPage()
     }
   }
 }

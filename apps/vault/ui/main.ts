@@ -728,19 +728,44 @@ async function extensionSetup() {
 }
 
 function setupModal() {
+  const ios = platform.isIos;
+  // iPhone: one job, one screen (Apple's onboarding guidance; Maro 2026-12-13): the Vault lock, what AutoFill does, how
+  // Settings will look, and the buttons at the thumb. Android keeps the step list, since it has several settings.
   const back = h(`
     <div class="backdrop">
-      <div class="m-modal modal setup">
-        <header>Set up autofill <button class="m-btn subtle compact" type="button" data-close title="Close">&#xf00d;</button></header>
-        <div class="content"><ol id="steps" class="setup-steps"></ol></div>
-        <footer>
-          <button class="m-btn primary setup-done" type="button" data-close hidden>Done</button>
-          <p class="setup-later">Find this later in Settings, Set up autofill. <button type="button" class="setup-never" id="never">Don't show again</button></p>
+      <div class="m-modal modal setup${ios ? " setup-one" : ""}">
+        <header>${ios ? "Autofill" : "Set up autofill"} <button class="m-btn subtle compact" type="button" data-close title="Close">&#xf00d;</button></header>
+        <div class="content">${ios ? `<div class="sx" id="sx"></div>` : `<ol id="steps" class="setup-steps"></ol>`}</div>
+        <footer>${ios
+          ? `<button class="m-btn primary" type="button" id="sxGo"></button><button class="m-btn subtle" type="button" id="sxAlt"></button>`
+          : `<button class="m-btn primary setup-done" type="button" data-close hidden>Done</button>
+          <p class="setup-later">Find this later in Settings, Set up autofill. <button type="button" class="setup-never" id="never">Don't show again</button></p>`}
         </footer>
       </div>
     </div>`).firstElementChild as HTMLElement;
   document.body.append(back);
-  const paint = () => {
+  const later = () => { localStorage.setItem("vault.setupDismissed", "1"); close(); };
+  const paintIos = () => {
+    const on = setupSteps()[0]?.done ?? false;
+    const row = (name: string, note: string, sw: boolean) =>
+      `<div class="sx-row"><div><b>${name}</b><small>${note}</small></div><span class="m-switch${sw ? " on" : ""}" aria-hidden="true"></span></div>`;
+    $("#sx", back).innerHTML = `
+      ${pixelLock(8)}
+      ${on ? `<p class="sx-on"><span aria-hidden="true">&#xf00c;</span> AutoFill is on</p>` : ""}
+      <h1>${on ? "Vault fills your passwords" : "Let Vault fill your passwords"}</h1>
+      <p class="sx-sub">${on ? "One more step if you want only Vault to offer logins: turn off Passwords in Settings."
+        : "Your logins show above the keyboard in apps and Safari. Every fill asks for Face ID first."}</p>
+      <div class="sx-rows">
+        <p class="sx-cap">${on ? "Settings, General, AutoFill &amp; Passwords" : "How it will look in Settings"}</p>
+        <div class="sx-list">${row("Vault", "Fills logins and 2FA codes", true)}${row("Passwords", "Apple's iCloud Keychain", false)}</div>
+      </div>`;
+    const go = $<HTMLButtonElement>("#sxGo", back), alt = $<HTMLButtonElement>("#sxAlt", back);
+    go.textContent = on ? "Done" : "Turn on AutoFill";
+    alt.textContent = on ? "Open Settings" : "Not now";
+    go.onclick = on ? () => close() : () => platform.openAutofillSettings();
+    alt.onclick = on ? () => platform.openAutofillSettings() : later;
+  };
+  const paintSteps = () => {
     const box = $("#steps", back);
     const steps = setupSteps();
     const next = steps.find((s) => !s.done && s.button);
@@ -755,17 +780,18 @@ function setupModal() {
     // everything that can be done is done: one clear way out (the back arrow always closes too)
     $<HTMLButtonElement>(".setup-done", back).hidden = !steps.filter((s) => s.button || s.done).every((s) => s.done);
   };
+  const paint = ios ? paintIos : paintSteps;
   paint();
   // Back from Android's settings (or iOS's "Turn on AutoFill" question, which sends no focus): show what changed.
   const onFocus = () => void platform.refreshAutofillState().then(paint);
   onFocus();
-  const tick = platform.isIos ? setInterval(onFocus, 2000) : 0;
+  const tick = ios ? setInterval(onFocus, 2000) : 0;
   addEventListener("focus", onFocus);
   document.addEventListener("visibilitychange", onFocus);
   const close = () => { clearInterval(tick); removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); back.remove(); };
   back.querySelectorAll<HTMLElement>("[data-close]").forEach((b) => (b.onclick = close));
   back.onclick = (e) => { if (e.target === back) close(); };
-  $("#never", back).onclick = () => { localStorage.setItem("vault.setupDismissed", "1"); close(); };
+  $("#never", back)?.addEventListener("click", later);
 }
 
 // ------------------------------------------------------------------ settings
