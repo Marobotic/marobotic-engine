@@ -61,6 +61,13 @@ private func openAutofillPage() {
   }
 }
 
+/** Passkeys the AutoFill extension made for sites, as JSON, taken once (the app adds them to the vault).
+ *  The caller frees the string (lib.rs ios_autofill_take). */
+@_cdecl("vault_autofill_take")
+public func vault_autofill_take() -> UnsafeMutablePointer<CChar>? {
+  strdup(VaultStore.takePending())
+}
+
 /** Signed out on this iPhone. */
 @_cdecl("vault_autofill_forget")
 public func vault_autofill_forget() {

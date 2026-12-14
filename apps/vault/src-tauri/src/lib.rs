@@ -510,6 +510,23 @@ extern "C" {
     fn vault_autofill_state() -> i32;
     fn vault_autofill_settings();
     fn vault_autofill_forget();
+    fn vault_autofill_take() -> *mut std::os::raw::c_char;
+    fn free(p: *mut std::os::raw::c_void);
+}
+
+/// Passkeys the AutoFill extension made for sites since the app last looked (JSON array), taken once.
+#[cfg(target_os = "ios")]
+#[tauri::command(async)]
+fn ios_autofill_take() -> String {
+    unsafe {
+        let p = vault_autofill_take();
+        if p.is_null() {
+            return "[]".into();
+        }
+        let s = std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+        free(p as *mut std::os::raw::c_void);
+        s
+    }
 }
 
 #[cfg(target_os = "ios")]
@@ -554,6 +571,11 @@ fn ios_autofill_state() -> String {
 #[cfg(not(target_os = "ios"))]
 #[tauri::command]
 fn ios_autofill_settings() {}
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+fn ios_autofill_take() -> String {
+    "[]".into()
+}
 #[cfg(not(target_os = "ios"))]
 #[tauri::command]
 fn ios_autofill_forget() {}
@@ -853,9 +875,22 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             app_version, vault_path, load_vault, save_vault, xl_send, scan_screen, snip_shot, snip_show, snip_decode, snip_done, set_link_handler, take_launch_link, show_window, set_browser_lockdown, browser_lockdown_state, extension_browsers, open_extensions, open_extension_folder,
-            unlock_save, unlock_open, unlock_clear, unlock_present, ios_autofill_set, ios_autofill_state, ios_autofill_settings, ios_autofill_forget,
+            unlock_save, unlock_open, unlock_clear, unlock_present, ios_autofill_set, ios_autofill_state, ios_autofill_settings, ios_autofill_forget, ios_autofill_take,
             stay_save, stay_open, stay_clear, stay_present, bridge_set, bridge_clear, set_desktop_fill, appfill_pick, appfill_code, appfill_save, appfill_hide
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Vault");
+        .build(tauri::generate_context!())
+        .expect("error while running Vault")
+        .run(|_app, _event| {
+            // iPhone: an otpauth:// link (a site's "add to authenticator" link, or Vault picked under Settings >
+            // AutoFill & Passwords > Set Up Codes In) opens Vault: kept for a cold start, sent to a running window.
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = &_event {
+                for u in urls.iter().filter(|u| u.scheme().eq_ignore_ascii_case("otpauth")) {
+                    if let Ok(mut l) = _app.state::<LaunchLink>().0.lock() {
+                        *l = Some(u.to_string());
+                    }
+                    let _ = _app.emit_to("main", "link", u.to_string());
+                }
+            }
+        });
 }

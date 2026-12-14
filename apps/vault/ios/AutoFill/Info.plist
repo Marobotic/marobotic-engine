@@ -30,6 +30,10 @@
 			<dict>
 				<key>ProvidesPasswords</key>
 				<true/>
+				<key>ProvidesPasskeys</key>
+				<true/>
+				<key>ProvidesOneTimeCodes</key>
+				<true/>
 			</dict>
 			<key>ASCredentialProviderExtensionShowsConfigurationUI</key>
 			<false/>

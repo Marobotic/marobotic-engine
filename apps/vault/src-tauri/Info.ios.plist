@@ -4,5 +4,18 @@
 <dict>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Vault opens with Face ID instead of your password.</string>
+	<!-- otpauth:// links open Vault, which also lists it under Settings > AutoFill & Passwords > Set Up Codes In -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.marobotic.vault.otpauth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>otpauth</string>
+				<string>otpauth-migration</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

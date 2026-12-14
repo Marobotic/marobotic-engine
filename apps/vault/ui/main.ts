@@ -145,6 +145,12 @@ let stayOn = false;                     // Windows: the sign-in is sealed here, 
 let quickUnlocking = false;
 const quickLabel = () => (platform.isIos ? "Sign in with Face ID" : "Login using biometrics");
 let autoUnlockAttempted = false;
+/** Runs `f` once the page is visible and has had a moment to become the active app (iOS). */
+function whenInFront(f: () => void) {
+  const go = () => setTimeout(() => { if (document.visibilityState === "visible") f(); }, 500);
+  if (document.visibilityState === "visible") go();
+  else document.addEventListener("visibilitychange", function on() { if (document.visibilityState !== "visible") return; document.removeEventListener("visibilitychange", on); go(); });
+}
 let autoUnlock: (() => void) | null = null;
 
 /** Signed out (or locked): sign in, create an account, or get a reset link - the same screen as
@@ -203,10 +209,11 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
   $("#stayGo")?.addEventListener("click", () => void stayUnlock(err));
   if (!platform.isMobile) $<HTMLInputElement>(last && !forgot ? "#pw" : "#em").focus();
 
-  const quickUnlock = async (automatic = false) => {
-    if (quickUnlocking || vault || (automatic && autoUnlockAttempted)) return;
+  const quickUnlock = async (automatic = false, retry = false) => {
+    if (quickUnlocking || vault || (automatic && autoUnlockAttempted && !retry)) return;
     if (automatic) autoUnlockAttempted = true;
     quickUnlocking = true;
+    const started = Date.now();
     let r: Awaited<ReturnType<typeof platform.quickUnlock.open>>;
     try { r = await platform.quickUnlock.open(); }
     catch (e) {
@@ -215,6 +222,13 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
       return;
     }
     if (!r.email || !r.password) {
+      // iOS cancels a Face ID check the moment the app isn't fully in front yet (starting, coming back): that reads as
+      // "cancelled" though nobody pressed Cancel (Maro 2026-12-14: Face ID scanned, nothing happened). Try once more.
+      if (automatic && !retry && r.error === "cancelled" && Date.now() - started < 4000) {
+        quickUnlocking = false;
+        setTimeout(() => void quickUnlock(true, true), 700);
+        return;
+      }
       if (r.error === "changed") err("Your phone's fingerprints changed, so quick unlock was turned off. Sign in with your password to turn it on again.");
       else if (r.error && r.error !== "cancelled") err(r.error);
       quickUnlocking = false;
@@ -232,7 +246,11 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
   };
   $("#quick")?.addEventListener("click", () => void quickUnlock());
   autoUnlock = (platform.isAndroid || platform.isIos) && quick ? () => void quickUnlock(true) : null;
-  if (autoUnlock) queueMicrotask(() => autoUnlock?.());
+  if (autoUnlock) {
+    // iPhone: only once Vault is really in front (a Face ID check started while it opens is cancelled by iOS)
+    if (platform.isIos) whenInFront(() => autoUnlock?.());
+    else queueMicrotask(() => autoUnlock?.());
+  }
 
   form.onsubmit = async (ev) => {
     ev.preventDefault();
@@ -754,10 +772,10 @@ function setupModal() {
       ${on ? `<p class="sx-on"><span aria-hidden="true">&#xf00c;</span> AutoFill is on</p>` : ""}
       <h1>${on ? "Vault fills your passwords" : "Let Vault fill your passwords"}</h1>
       <p class="sx-sub">${on ? "One more step if you want only Vault to offer logins: turn off Passwords in Settings."
-        : "Your logins show above the keyboard in apps and Safari. Every fill asks for Face ID first."}</p>
+        : "Your passwords, passkeys and 2FA codes show above the keyboard in apps and Safari. Every fill asks for Face ID first."}</p>
       <div class="sx-rows">
         <p class="sx-cap">${on ? "Settings, General, AutoFill &amp; Passwords" : "How it will look in Settings"}</p>
-        <div class="sx-list">${row("Vault", "Fills logins and 2FA codes", true)}${row("Passwords", "Apple's iCloud Keychain", false)}</div>
+        <div class="sx-list">${row("Vault", "Passwords, passkeys and codes", true)}${row("Passwords", "Apple's iCloud Keychain", false)}</div>
       </div>`;
     const go = $<HTMLButtonElement>("#sxGo", back), alt = $<HTMLButtonElement>("#sxAlt", back);
     go.textContent = on ? "Done" : "Turn on AutoFill";
@@ -1843,7 +1861,7 @@ function refreshAutofill() {
         uses: counts.get(l.id) ?? 0,
       };
     }),
-    codes: cs.map((c) => ({ id: c.id, issuer: nameOf(c), account: c.data.otp.account, words: [word(c.data.otp.issuer), word(nameOf(c))].filter((w) => w.length > 2), otp: otpOf(c.data.otp) })),
+    codes: cs.map((c) => ({ id: c.id, issuer: nameOf(c), account: c.data.otp.account, hosts: [namedSite(c.data.otp.issuer || nameOf(c))].filter(Boolean), words: [word(c.data.otp.issuer), word(nameOf(c))].filter((w) => w.length > 2), otp: otpOf(c.data.otp) })),
     passkeys: platform.isDesktopApp ? [] : passkeys().map((p) => ({ id: p.id, rpId: p.data.rpId, credentialId: p.data.credentialId, userHandle: p.data.userHandle, username: p.data.username, displayName: p.data.displayName ?? "", privateKeyPkcs8: p.data.privateKeyPkcs8 })),
   };
   if (platform.hasAutofill) platform.setAutofill(payload);
@@ -1853,7 +1871,7 @@ function refreshAutofill() {
 /** Logins Android asked to save ("Save to Vault?") while signing in somewhere: kept when the vault is open. */
 async function takeAndroidSaves() {
   if (!vault) return;
-  const made = platform.takePasskeys();
+  const made = platform.isIos ? await platform.takeIosPasskeys() : platform.takePasskeys();
   for (const p of made) {
     const item = p as unknown as PasskeyItem;
     if (item.type !== "passkey" || passkeys().some((x) => x.data.credentialId === item.credentialId)) continue;
@@ -1889,7 +1907,7 @@ async function takeAndroidSaves() {
 
 // ------------------------------------------------------------------ start
 // An otpauth:// link opened while Vault runs (Windows: a second start; Android: MainActivity).
-platform.on("link", (p) => { void platform.showWindow(); offerLink(String(p)); });
+platform.on("link", (p) => { void platform.showWindow(); void platform.takeLaunchLink(); offerLink(String(p)); });   // iPhone keeps a copy for a cold start: taken so it isn't offered twice
 // Windows: a login Vault filled in an app was picked: count it, so the most used comes first.
 platform.on("fill-used", (id) => { void used([String(id)]); });
 // Windows: a login typed into an app's sign-in screen (Discord, XIVLauncher, ...): offer to keep it.
@@ -1946,9 +1964,9 @@ addEventListener("keydown", (e) => {
 
 for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => (lastActive = Date.now()));
 document.addEventListener("visibilitychange", () => {
-  if (!platform.isAndroid) return;
+  if (!platform.isAndroid && !platform.isIos) return;
   if (document.visibilityState === "hidden") autoUnlockAttempted = false;
-  else if (!vault) autoUnlock?.();
+  else if (!vault) { if (platform.isIos) whenInFront(() => autoUnlock?.()); else autoUnlock?.(); }
 });
 addEventListener("vault-resume", () => { if (platform.isAndroid && !vault) autoUnlock?.(); });
 // Desktop inactivity locks; Android uses the system prompt once per foreground while still locked.

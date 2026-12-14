@@ -170,6 +170,11 @@ export function takePasskeys(): Record<string, unknown>[] {
   if (!android) return [];
   try { return JSON.parse(android.takePasskeys() || "[]") as Record<string, unknown>[]; } catch { return []; }
 }
+/** iPhone: passkeys the AutoFill extension made for sites (VaultShared.swift "pending"), taken once. */
+export async function takeIosPasskeys(): Promise<Record<string, unknown>[]> {
+  if (!iosFill) return [];
+  try { return JSON.parse((await tauri!<string>("ios_autofill_take")) || "[]") as Record<string, unknown>[]; } catch { return []; }
+}
 /** Logins picked in Android autofill (one id per pick), for the usage counts (src/usage.ts). */
 export function takeUses(): string[] {
   if (!android) return [];
