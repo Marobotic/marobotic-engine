@@ -428,7 +428,11 @@ export function watchMail(opts: {
   const last = new Map<string, Map<string, MailNote>>();
   let busy = false;
 
-  const toIos = (d: Device, push: ApnsPush) => (apns ? sendIos(store, apns, d, push) : Promise.resolve("error" as Sent));
+  const toIos = async (d: Device, push: ApnsPush) => {
+    const r: Sent = apns ? await sendIos(store, apns, d, push) : "error";
+    console.log(`push: ${d.email} ios ${push.type} ${push.collapseId ?? ""} -> ${r}`);   // one line per send, to follow up reports
+    return r;
+  };
 
   async function forPerson(email: string) {
     const list = await unread(email);
@@ -446,7 +450,9 @@ export function watchMail(opts: {
 
     for (const d of store.devicesOf(email)) {
       if (d.platform === "android" && fcm) {
-        if ((await fcm.send(d.token, androidData(fresh, read))) === "gone") store.remove(d.token);
+        const r = await fcm.send(d.token, androidData(fresh, read));
+        console.log(`push: ${email} android fresh=${fresh.length} read=${read.length} -> ${r}`);
+        if (r === "gone") store.remove(d.token);
       } else if (d.platform === "ios" && apns) {
         const s = d.settings ?? DEFAULT_SETTINGS;
         if (!s.notify) continue;
