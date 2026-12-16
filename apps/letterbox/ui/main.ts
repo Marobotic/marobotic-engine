@@ -38,6 +38,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string | null, 
 }
 
 const phoneLayout = window.matchMedia("(max-width: 720px)");
+const finePointer = window.matchMedia("(pointer: fine)");
 function placeMeButton() {
   const me = $("me");
   (phoneLayout.matches ? $("mobile-me-slot") : document.querySelector(".brand")!).append(me);
@@ -1213,7 +1214,7 @@ ${new Date(m.time).toLocaleString()}${state.accounts.length > 1 ? `\nTo ${accoun
   r.append(box, env, from, text, info);
   r.onclick = () => openMessage(m);
   r.oncontextmenu = (e) => openContextMenu(e, m, r);
-  r.draggable = true;
+  r.draggable = finePointer.matches; // on a touch screen a held row opens its menu instead of lifting
   r.ondragstart = (e) => startDrag(e, m, r);
   r.ondragend = endDrag;
   return r;
@@ -1505,6 +1506,45 @@ document.addEventListener("contextmenu", (e) => {
   closeContextMenu();
   e.preventDefault();
 });
+// Press and hold = right-click. iOS Safari never sends contextmenu for a held finger, so after 450 ms without
+// moving, whatever row has a menu (oncontextmenu) gets one at the finger, and lifting the finger doesn't also
+// click it. Where the browser sends its own (Android), the first one wins and the other is swallowed.
+(() => {
+  const HOLD = 450, SLOP = 10;
+  let timer = 0, x = 0, y = 0, fired = 0;
+  const cancel = () => { clearTimeout(timer); timer = 0; };
+  const owner = (n: EventTarget | null) => {
+    for (let e = n instanceof HTMLElement ? n : null; e; e = e.parentElement) if (e.oncontextmenu) return e;
+    return null;
+  };
+  document.addEventListener("touchstart", (e) => {
+    cancel();
+    fired = 0;
+    const target = owner(e.target);
+    if (!target || e.touches.length !== 1) return;
+    const t = e.touches[0]!;
+    x = t.clientX; y = t.clientY;
+    timer = window.setTimeout(() => {
+      timer = 0;
+      fired = Date.now();
+      target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+    }, HOLD);
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    const t = e.touches[0];
+    if (timer && t && Math.hypot(t.clientX - x, t.clientY - y) > SLOP) cancel();
+  }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    cancel();
+    if (fired) e.preventDefault(); // no click on the row underneath
+  });
+  document.addEventListener("touchcancel", cancel);
+  document.addEventListener("contextmenu", (e) => {
+    if (!e.isTrusted) return;
+    if (timer) cancel(); // the browser's own came first
+    else if (fired && Date.now() - fired < 1500) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+})();
 $("list").addEventListener("scroll", closeContextMenu, { passive: true });
 window.addEventListener("resize", closeContextMenu);
 window.addEventListener("blur", closeContextMenu);
@@ -1794,9 +1834,11 @@ function letter(html: string, images = true) {
   // The message runs in a sandbox with no scripts; links open in a new tab.
   // break-word, not anywhere: anywhere lets table cells shrink to one letter wide, so a mail's layout table
   // wrapped "Status" a letter per line. A letter wider than the frame is shrunk to fit by fitFrame instead.
+  // text-size-adjust off: iOS Safari's text autosizing blew a mail's small text up past its fixed px
+  // line-height, so the lines piled on each other (a Steam sale mail).
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${images ? "https: http: data:" : "data:"}; style-src 'unsafe-inline' https:; font-src https: data:; media-src https: data:">
-<base target="_blank"><style>html{touch-action:pan-x pan-y}body{margin:18px;font:15px/1.5 system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:break-word}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
+<base target="_blank"><style>html{touch-action:pan-x pan-y}*{-webkit-text-size-adjust:100%!important;text-size-adjust:100%!important}body{margin:18px;font:15px/1.5 system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:break-word}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
 </head><body>${html}</body></html>`;
 }
 
