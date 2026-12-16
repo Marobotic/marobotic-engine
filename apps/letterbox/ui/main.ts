@@ -2559,6 +2559,8 @@ function takeAndroidMail() {
 }
 window.addEventListener("letterbox-mail-ready", takeAndroidMail);
 void events?.listen?.<string>("ios-mail", () => takeAndroidMail());
+// iPhone: a mail alert arrived while Letterbox is open: the list and badges catch up now, not at the next timer.
+void events?.listen?.<null>("ios-mail-new", () => void countUnread());
 // A click on a browser notification opens its mail too.
 platform.onNotificationClick((m) => openFromToast(m));
 

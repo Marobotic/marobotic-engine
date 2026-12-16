@@ -6,13 +6,15 @@
 // - a tap on an alert: the mail it carries is kept until the page takes it (letterbox_push_take), and Rust is told
 //   (letterbox_ios_mail_ready) so a running page opens it at once;
 // - mail read elsewhere: a quiet push names the alerts to take away;
-// - while Letterbox is open in front, mail alerts don't show (the list refreshes by itself), like on Android.
+// - while Letterbox is open in front, the alert shows too and the page refreshes its list at once.
 import Foundation
 import UIKit
 import UserNotifications
 
 @_silgen_name("letterbox_ios_mail_ready")
 func letterbox_ios_mail_ready()
+@_silgen_name("letterbox_ios_mail_arrived")
+func letterbox_ios_mail_arrived()
 
 private let tokenKey = "letterbox.pushToken"
 private let askedKey = "letterbox.pushAsked"
@@ -99,11 +101,12 @@ final class LetterboxPush: NSObject, UNUserNotificationCenterDelegate {
     completionHandler()
   }
 
-  // In front: a mail alert stays quiet (the open list shows it); anything else (the test) shows.
+  // In front too: the banner shows (Maro, 2026-12-16: with Letterbox open a new mail gave no sign at all, since the
+  // list only refreshes on its timer). The page is also told to look for new mail right away.
   func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                               withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-    if notification.request.content.userInfo["mail"] != nil { completionHandler([]) }
-    else if #available(iOS 14.0, *) { completionHandler([.banner, .list, .sound]) }
+    if notification.request.content.userInfo["mail"] != nil { letterbox_ios_mail_arrived() }
+    if #available(iOS 14.0, *) { completionHandler([.banner, .list, .sound]) }
     else { completionHandler([.alert, .sound]) }
   }
 

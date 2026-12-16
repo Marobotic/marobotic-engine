@@ -387,6 +387,14 @@ mod ios_push {
         }
     }
 
+    /// Swift: a mail alert came in while Letterbox is in front; the page looks for new mail at once.
+    #[no_mangle]
+    pub extern "C" fn letterbox_ios_mail_arrived() {
+        if let Some(app) = APP.get() {
+            let _ = app.emit("ios-mail-new", ());
+        }
+    }
+
     pub fn boot() {
         unsafe { letterbox_push_boot() }
     }
