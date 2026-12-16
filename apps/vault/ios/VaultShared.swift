@@ -388,17 +388,49 @@ enum VaultStore {
     return VaultIndex(json: j, secrets: false)
   }
 
-  enum Opened { case ok(VaultIndex), cancelled, missing, failed(OSStatus) }
+  enum Opened { case ok(VaultIndex), cancelled, missing, failed(String) }
 
-  /** The full list: brings up Face ID. Blocks, so never on the main thread. */
+  /** The full list: one Face ID check, then the item read with that same check (like vault_quick_unlock_open).
+   *  iOS cuts the check short while the AutoFill sheet is still coming up (systemCancel / appCancel /
+   *  notInteractive): that is tried again here, so only the person's own Cancel counts as cancelled
+   *  (Maro 2026-12-16: a QuickType suggestion gave a black sheet for a second, then nothing).
+   *  Blocks, so never on the main thread. */
   static func open(prompt: String) -> Opened {
-    let (data, status) = read(indexAccount, prompt: prompt)
-    switch status {
-    case errSecSuccess: return json(data).map { .ok(VaultIndex(json: $0, secrets: true)) } ?? .missing
-    case errSecUserCanceled, errSecAuthFailed: return .cancelled
-    case errSecItemNotFound: return .missing
-    default: return .failed(status)
+    for attempt in 1...4 {
+      let ctx = LAContext()
+      ctx.localizedReason = prompt
+      let done = DispatchSemaphore(value: 0)
+      var ok = false
+      var err: NSError?
+      ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: prompt) { success, error in
+        ok = success
+        err = error as NSError?
+        done.signal()
+      }
+      done.wait()
+      if !ok {
+        let code = LAError.Code(rawValue: err?.code ?? 0)
+        if (code == .systemCancel || code == .appCancel || code == .notInteractive) && attempt < 4 {
+          Thread.sleep(forTimeInterval: 0.5)
+          continue
+        }
+        if code == .userCancel || code == .userFallback { return .cancelled }
+        return .failed("Face ID \(err?.code ?? 0)")
+      }
+      var q = item(indexAccount)
+      q[kSecReturnData as String] = true
+      q[kSecMatchLimit as String] = kSecMatchLimitOne
+      q[kSecUseAuthenticationContext as String] = ctx
+      var out: CFTypeRef?
+      let status = SecItemCopyMatching(q as CFDictionary, &out)
+      switch status {
+      case errSecSuccess: return json(out as? Data).map { .ok(VaultIndex(json: $0, secrets: true)) } ?? .missing
+      case errSecUserCanceled: return .cancelled
+      case errSecItemNotFound: return .missing
+      default: return .failed("Keychain \(status)")
+      }
     }
+    return .failed("Face ID kept being stopped by iOS")
   }
 
   // ---------------------------------------------------------------- passkeys made in the extension

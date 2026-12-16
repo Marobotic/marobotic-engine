@@ -29,6 +29,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
   private let note = UILabel()
   private var busy = false
   private var direct = false   // opened for one QuickType suggestion: no list behind it
+  private var shown = false    // the sheet is on screen: Face ID only works from then on
+  private var whenShown: (() -> Void)?
+  private var retry: (() -> Void)?
+  private let status = UILabel()
+  private let again = UIButton(type: .system)
 
   private static let purple = UIColor(red: 0x98 / 255, green: 0x68 / 255, blue: 0xb4 / 255, alpha: 1)
 
@@ -200,22 +205,104 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: code.rawValue))
   }
 
-  /** Face ID opens the full list (off the main thread), then `use` runs on the main thread with it. */
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    shown = true
+    let run = whenShown
+    whenShown = nil
+    run?()
+  }
+
+  /** Face ID started before the sheet is on screen gets cut short by iOS: wait for viewDidAppear. */
+  private func afterShown(_ run: @escaping () -> Void) {
+    if shown { run() } else { whenShown = run }
+  }
+
+  /** Face ID opens the full list (off the main thread), then `use` runs on the main thread with it.
+   *  Nothing closes without a word: a failure stays on screen with its reason and Try again. */
   private func opened(_ prompt: String, _ use: @escaping (VaultIndex) -> Void) {
     if busy { return }
     busy = true
-    DispatchQueue.global(qos: .userInitiated).async {
-      let opened = VaultStore.open(prompt: prompt)
-      DispatchQueue.main.async {
-        self.busy = false
-        switch opened {
-        case .ok(let index): use(index)
-        case .cancelled: if self.direct { self.fail(.userCanceled) }   // straight from QuickType: nothing else to show
-        case .missing: self.fail(.credentialIdentityNotFound)
-        case .failed: self.fail(.failed)
+    let tryOpen = { [weak self] () -> Void in self?.opened(prompt, use) }
+    afterShown {
+      self.say("Waiting for Face ID", retry: nil)
+      DispatchQueue.global(qos: .userInitiated).async {
+        let opened = VaultStore.open(prompt: prompt)
+        DispatchQueue.main.async {
+          self.busy = false
+          switch opened {
+          case .ok(let index): use(index)
+          case .cancelled:
+            if self.direct { self.fail(.userCanceled) } else { self.say("", retry: nil) }
+          case .missing:
+            self.say("Vault's AutoFill list is out of date. Open Vault, sign in, then try again.", retry: tryOpen)
+          case .failed(let why):
+            self.say("Vault couldn't open your passwords (\(why)).", retry: tryOpen)
+          }
         }
       }
     }
+  }
+
+  /** The screen behind a QuickType suggestion: the lock, what is happening, Try again and Cancel. */
+  private func buildDirect() {
+    view.backgroundColor = .systemGroupedBackground
+    view.tintColor = Self.purple
+    let lock = UIImageView(image: UIImage(systemName: "lock.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .semibold)))
+    lock.tintColor = Self.purple
+    lock.contentMode = .scaleAspectFit
+    let title = UILabel()
+    title.text = "Vault"
+    title.font = .preferredFont(forTextStyle: .title2)
+    title.adjustsFontForContentSizeCategory = true
+    status.numberOfLines = 0
+    status.textAlignment = .center
+    status.textColor = .secondaryLabel
+    status.font = .preferredFont(forTextStyle: .body)
+    status.adjustsFontForContentSizeCategory = true
+    var filled = UIButton.Configuration.filled()
+    filled.title = "Try again"
+    filled.baseBackgroundColor = Self.purple
+    again.configuration = filled
+    again.isHidden = true
+    again.addTarget(self, action: #selector(tryAgain), for: .touchUpInside)
+    let cancelButton = UIButton(type: .system)
+    cancelButton.setTitle("Cancel", for: .normal)
+    cancelButton.addTarget(self, action: #selector(cancel), for: .touchUpInside)
+    let stack = UIStackView(arrangedSubviews: [lock, title, status, again, cancelButton])
+    stack.axis = .vertical
+    stack.alignment = .center
+    stack.spacing = 14
+    stack.setCustomSpacing(24, after: status)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(stack)
+    let g = view.safeAreaLayoutGuide
+    NSLayoutConstraint.activate([
+      stack.centerYAnchor.constraint(equalTo: g.centerYAnchor),
+      stack.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 32),
+      stack.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -32),
+      again.widthAnchor.constraint(greaterThanOrEqualToConstant: 180),
+    ])
+  }
+
+  /** What the sheet says now; `retry` shows Try again. Over the list it is an alert. */
+  private func say(_ text: String, retry: (() -> Void)?) {
+    self.retry = retry
+    if direct {
+      status.text = text
+      again.isHidden = retry == nil
+    } else if !text.isEmpty && retry != nil {
+      let alert = UIAlertController(title: "Vault", message: text, preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+      alert.addAction(UIAlertAction(title: "Try again", style: .default) { _ in self.tryAgain() })
+      present(alert, animated: true)
+    }
+  }
+
+  @objc private func tryAgain() {
+    let run = retry
+    retry = nil
+    run?()
   }
 
   // ---------------------------------------------------------------- passwords
@@ -263,8 +350,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
   /** After that: Face ID, then the picked login, passkey or code. */
   override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
-    view.backgroundColor = .systemGroupedBackground
     direct = true
+    buildDirect()
     let record = credentialRequest.credentialIdentity.recordIdentifier ?? ""
     switch credentialRequest.type {
     case .passkeyAssertion:
@@ -281,19 +368,42 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
   // ---------------------------------------------------------------- passkeys: a site making one
   /** "Save a passkey in Vault": Face ID, then a new ES256 passkey; the app takes it into the vault next time it opens. */
   override func prepareInterface(forPasskeyRegistration registrationRequest: ASCredentialRequest) {
-    view.backgroundColor = .systemGroupedBackground
+    direct = true
+    buildDirect()
     guard let r = registrationRequest as? ASPasskeyCredentialRequest, let id = r.credentialIdentity as? ASPasskeyCredentialIdentity else { return fail(.failed) }
     if !r.supportedAlgorithms.isEmpty && !r.supportedAlgorithms.contains(ASCOSEAlgorithmIdentifier.ES256) { return fail(.failed) }
-    let ctx = LAContext()
-    ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Save a passkey for \(id.relyingPartyIdentifier) in Vault") { ok, _ in
-      DispatchQueue.main.async {
-        guard ok else { return self.fail(.userCanceled) }
+    register(r, id)
+  }
+
+  private func register(_ r: ASPasskeyCredentialRequest, _ id: ASPasskeyCredentialIdentity) {
+    afterShown {
+      self.say("Waiting for Face ID", retry: nil)
+      self.check("Save a passkey for \(id.relyingPartyIdentifier) in Vault") { problem in
+        if let problem {
+          if problem == "cancel" { return self.fail(.userCanceled) }
+          return self.say("Face ID didn't go through (\(problem)).", retry: { [weak self] in self?.register(r, id) })
+        }
         let made = VaultPasskeys.create(rpId: id.relyingPartyIdentifier, userName: id.userName, userHandle: id.userHandle)
         VaultStore.addPending(made.item)
         VaultStore.refreshIdentities()
         let answer = ASPasskeyRegistrationCredential(relyingParty: id.relyingPartyIdentifier, clientDataHash: r.clientDataHash,
                                                      credentialID: made.credentialID, attestationObject: made.attestationObject)
         self.extensionContext.completeRegistrationRequest(using: answer, completionHandler: nil)
+      }
+    }
+  }
+
+  /** One Face ID check on its own, iOS's early cuts tried again; nil = passed, "cancel" = the person said no. */
+  private func check(_ reason: String, attempt: Int = 1, _ done: @escaping (String?) -> Void) {
+    LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, error in
+      DispatchQueue.main.async {
+        if ok { return done(nil) }
+        let code = (error as? LAError)?.code
+        if (code == .systemCancel || code == .appCancel || code == .notInteractive) && attempt < 4 {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.check(reason, attempt: attempt + 1, done) }
+          return
+        }
+        done(code == .userCancel || code == .userFallback ? "cancel" : "Face ID \((error as NSError?)?.code ?? 0)")
       }
     }
   }
