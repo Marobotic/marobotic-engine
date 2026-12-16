@@ -349,12 +349,84 @@ fn main_window(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// iPhone notifications: the Swift side is ios/LetterboxPush.swift (linked in by letterbox-ios.yml). The server
+/// sends one alert per new mail; these hand the push token and settings page to the page and give back the mail a
+/// tapped alert was about.
+#[cfg(target_os = "ios")]
+mod ios_push {
+    use std::ffi::{c_char, c_void, CStr};
+    use std::sync::OnceLock;
+    use tauri::Emitter;
+
+    extern "C" {
+        fn letterbox_push_boot();
+        fn letterbox_push_request();
+        fn letterbox_push_state() -> *mut c_char;
+        fn letterbox_push_take() -> *mut c_char;
+        fn letterbox_push_badge(count: i32);
+        fn letterbox_push_settings();
+        fn free(p: *mut c_void);
+    }
+
+    pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+    fn owned(p: *mut c_char) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        unsafe { free(p as *mut c_void) };
+        s
+    }
+
+    /// Swift: an alert was tapped; the page takes its mail with ios_push_take.
+    #[no_mangle]
+    pub extern "C" fn letterbox_ios_mail_ready() {
+        if let Some(app) = APP.get() {
+            let _ = app.emit("ios-mail", ());
+        }
+    }
+
+    pub fn boot() {
+        unsafe { letterbox_push_boot() }
+    }
+
+    /// iOS asks to allow notifications (once), then registers with Apple. Waits for the answer off the main thread.
+    #[tauri::command]
+    pub async fn ios_push_request() {
+        let _ = tauri::async_runtime::spawn_blocking(|| unsafe { letterbox_push_request() }).await;
+    }
+    #[tauri::command]
+    pub fn ios_push_state() -> String {
+        owned(unsafe { letterbox_push_state() })
+    }
+    #[tauri::command]
+    pub fn ios_push_take() -> String {
+        owned(unsafe { letterbox_push_take() })
+    }
+    #[tauri::command]
+    pub fn ios_push_badge(count: i32) {
+        unsafe { letterbox_push_badge(count) }
+    }
+    #[tauri::command]
+    pub fn ios_push_settings() {
+        unsafe { letterbox_push_settings() }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before UIKit launches: a tap on an alert that starts the app reaches the notification delegate.
+    #[cfg(target_os = "ios")]
+    ios_push::boot();
     let builder = tauri::Builder::default();
     // Open http(s) links in Safari (open_url above).
     #[cfg(target_os = "ios")]
-    let builder = builder.plugin(tauri_plugin_opener::init());
+    let builder = builder.plugin(tauri_plugin_opener::init()).setup(|app| {
+        let _ = ios_push::APP.set(app.handle().clone());
+        ios_push::boot();
+        Ok(())
+    });
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -371,8 +443,15 @@ pub fn run() {
                 let _ = window.hide();
             }
         });
+    #[cfg(target_os = "ios")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        load_session, save_session, save_attachment, open_url, notify,
+        ios_push::ios_push_request, ios_push::ios_push_state, ios_push::ios_push_take,
+        ios_push::ios_push_badge, ios_push::ios_push_settings
+    ]);
+    #[cfg(not(target_os = "ios"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![load_session, save_session, save_attachment, open_url, notify]);
     builder
-        .invoke_handler(tauri::generate_handler![load_session, save_session, save_attachment, open_url, notify])
         .run(tauri::generate_context!())
         .expect("error while running Letterbox");
 }

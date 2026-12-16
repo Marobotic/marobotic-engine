@@ -131,9 +131,9 @@ export class NotifiedStore {
   constructor(file: string) {
     this.file = file;
     if (existsSync(file)) {
-      const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, [string, number][]>;
-      for (const [email, list] of Object.entries(raw.people ?? {})) this.map.set(email, new Map(list as [string, number][]));
-      for (const [email, at] of Object.entries((raw as { looked?: Record<string, number> }).looked ?? {})) this.looked.set(email, at);
+      const raw = JSON.parse(readFileSync(file, "utf8")) as { people?: Record<string, [string, number][]>; looked?: Record<string, number> };
+      for (const [email, list] of Object.entries(raw.people ?? {})) this.map.set(email, new Map(list));
+      for (const [email, at] of Object.entries(raw.looked ?? {})) this.looked.set(email, at);
     }
   }
 
@@ -392,6 +392,22 @@ export function androidData(fresh: MailNote[], read: MailNote[]): Record<string,
   };
 }
 
+/** One push to an iPhone: to the topic it was signed with; a token Apple doesn't know in one environment is
+ *  tried in the other (and remembered), and a dead one is dropped. */
+export async function sendIos(store: PushStore, apns: { send(token: string, env: ApnsEnv, push: ApnsPush): Promise<Sent> }, d: Device, push: ApnsPush): Promise<Sent> {
+  const env = d.env ?? "sandbox";
+  const p = d.topic ? { ...push, topic: d.topic } : push;
+  let r = await apns.send(d.token, env, p);
+  if (r === "badtoken") {
+    const other: ApnsEnv = env === "sandbox" ? "production" : "sandbox";
+    r = await apns.send(d.token, other, p);
+    if (r === "ok") store.setEnv(d.token, other);
+    else if (r === "badtoken") r = "gone";
+  }
+  if (r === "gone") store.remove(d.token);
+  return r;
+}
+
 const IOS_PER_PASS = 6;   // more new mail than this at once: the newest ones, then one "N more" alert
 
 /**
@@ -412,19 +428,7 @@ export function watchMail(opts: {
   const last = new Map<string, Map<string, MailNote>>();
   let busy = false;
 
-  async function toIos(d: Device, push: ApnsPush) {
-    if (!apns) return;
-    const env = d.env ?? "sandbox";
-    const p = d.topic ? { ...push, topic: d.topic } : push;
-    let r = await apns.send(d.token, env, p);
-    if (r === "badtoken") {
-      const other: ApnsEnv = env === "sandbox" ? "production" : "sandbox";
-      r = await apns.send(d.token, other, p);
-      if (r === "ok") store.setEnv(d.token, other);
-      else if (r === "badtoken") r = "gone";
-    }
-    if (r === "gone") store.remove(d.token);
-  }
+  const toIos = (d: Device, push: ApnsPush) => (apns ? sendIos(store, apns, d, push) : Promise.resolve("error" as Sent));
 
   async function forPerson(email: string) {
     const list = await unread(email);

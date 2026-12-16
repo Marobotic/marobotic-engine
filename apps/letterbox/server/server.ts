@@ -43,7 +43,7 @@ import { Zoho, accountsServer, exchange, revoke, authorizeUrl, type ZohoApp, typ
 import { Outlook, PUBLIC_APP, pkce, pasteBack, exchange as msExchange, authorizeUrl as msAuthorizeUrl, type MicrosoftApp } from "./outlook.ts";
 import { SAFE_ID, PROVIDER_NAMES, type Mailbox, type Action, type FolderAction, type Folder, type Upload, type Summary, type LoginStep, type PasswordProvider, type ProviderId } from "./mail.ts";
 import { AccountStore, publicAccount, providerOf, type Account } from "./accounts.ts";
-import { Apns, cleanSettings, Fcm, NotifiedStore, PushStore, watchMail, type MailNote } from "./push.ts";
+import { Apns, cleanSettings, Fcm, NotifiedStore, PushStore, sendIos, watchMail, type MailNote } from "./push.ts";
 
 const MAX_JSON = 1024 * 1024;
 const MAX_FILE = 20 * 1024 * 1024;
@@ -560,6 +560,17 @@ export function createLetterboxServer(opts: {
           });
         } else push.remove(token, email);
         return send(200, { ok: true });
+      }
+      // Settings' "Send test notification" on the iPhone: a real alert through Apple, so the whole path is tested.
+      if (path === "/api/push/test" && req.method === "POST") {
+        const { token } = await json<{ token?: unknown }>(req);
+        const d = push?.devicesOf(email).find((x) => x.token === token);
+        if (!d || !push) return send(404, { error: "This phone isn't registered" });
+        if (d.platform !== "ios" || !opts.apns) return send(400, { error: "Test pushes are for iPhones" });
+        const r = await sendIos(push, opts.apns, d, { type: "alert", collapseId: `test-${Date.now()}`, payload: {
+          aps: { alert: { title: "Letterbox", body: "Test notification: new mail will reach this iPhone." }, sound: "default" }, test: true,
+        } });
+        return send(r === "ok" ? 200 : 502, r === "ok" ? { ok: true } : { error: `Apple refused it (${r})` });
       }
 
       if (path === "/api/folders" && req.method === "GET") {

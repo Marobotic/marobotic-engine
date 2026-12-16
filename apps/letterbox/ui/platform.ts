@@ -103,9 +103,120 @@ type AndroidBridge = {
   setAccounts?: (json: string) => void;
 };
 const android = (): AndroidBridge | undefined =>
-  (globalThis as { LetterboxAndroid?: AndroidBridge }).LetterboxAndroid;
+  (globalThis as { LetterboxAndroid?: AndroidBridge }).LetterboxAndroid ?? iosBridge();
 
+/** The phone apps (Android, iPhone): there the server pushes new mail and the phone shows it, so the page doesn't. */
 export const onAndroid = (): boolean => Boolean(android());
+export const onIos = (): boolean => Boolean(iosBridge());
+
+// ---------- iPhone ----------
+// Apple shows the alerts itself (the server sends one per new mail, push.ts), so the phone's settings live on the
+// server with its push token. Swift (ios/LetterboxPush.swift) gets the token and hands back the mail a tapped
+// alert was about; the commands are in src-tauri/src/lib.rs (ios_push_*).
+const isIos = Boolean(tauri) && /iPhone|iPad|iPod/.test(navigator.userAgent);
+type IosState = { token: string; env: "sandbox" | "production"; topic: string; allowed: boolean; asked: boolean };
+const IOS_SETTINGS = "letterbox.iosNotify";
+let iosState: IosState | null = null;
+let iosRegistered = "";       // "<session>|<token>|<settings>" last sent to the server
+let iosLastError = "";
+let iosLastSent = 0;
+let iosBridgeObj: AndroidBridge | undefined;
+
+function iosSettings(): AndroidSettings {
+  try {
+    const raw = JSON.parse(localStorage.getItem(IOS_SETTINGS) || "null") as Partial<AndroidSettings> | null;
+    if (raw) return { ...NO_SETTINGS, ...raw, muted: Array.isArray(raw.muted) ? raw.muted : [] };
+  } catch { /* the defaults */ }
+  return { ...NO_SETTINGS };
+}
+
+async function iosRefresh(): Promise<IosState | null> {
+  try { iosState = JSON.parse(await tauri!<string>("ios_push_state")) as IosState; }
+  catch { /* an app build without push */ }
+  return iosState;
+}
+
+/** Hands this iPhone's token, with its settings, to the server (again whenever either changes). */
+async function iosRegister(force = false): Promise<void> {
+  if (!sessionToken) return;
+  let s = await iosRefresh();
+  for (let i = 0; i < 20 && s && s.allowed && !s.token; i++) {   // Apple takes a moment to hand out a token
+    await new Promise((r) => setTimeout(r, 500));
+    s = await iosRefresh();
+  }
+  if (!s?.token) return;
+  const settings = { ...iosSettings(), tz: new Date().getTimezoneOffset() };
+  const key = `${sessionToken}|${s.token}|${JSON.stringify(settings)}`;
+  if (!force && key === iosRegistered) return;
+  try {
+    const r = await fetch(apiUrl("api/push/register"), {
+      method: "POST", credentials: "omit",
+      headers: { authorization: `Bearer ${sessionToken}`, "content-type": "application/json", "x-letterbox": "1" },
+      body: JSON.stringify({ token: s.token, platform: "ios", env: s.env, topic: s.topic, settings }),
+    });
+    if (!r.ok) throw new Error(`The server answered ${r.status}`);
+    iosRegistered = key;
+    iosLastError = "";
+    iosLastSent = Date.now();
+  } catch (e) {
+    iosLastError = (e as Error).message || "No connection to the server";
+  }
+}
+
+/** Signing out: the server stops sending to this iPhone (while the old session still works). */
+export async function pushSignOut(): Promise<void> {
+  if (!isIos || !sessionToken || !iosState?.token) return;
+  await fetch(apiUrl("api/push/unregister"), {
+    method: "POST", credentials: "omit",
+    headers: { authorization: `Bearer ${sessionToken}`, "content-type": "application/json", "x-letterbox": "1" },
+    body: JSON.stringify({ token: iosState.token }),
+  }).catch(() => {});
+  iosRegistered = "";
+}
+
+/** The mail the tapped alert was about (JSON), once; null when the app wasn't opened from one. */
+export async function takeOpenedMail(): Promise<string | null> {
+  if (!isIos) return null;
+  try { return (await tauri!<string>("ios_push_take")) || null; } catch { return null; }
+}
+
+/** The app icon's badge: the unread count, as the page knows it. */
+export function setBadge(n: number): void {
+  if (isIos) void tauri!<void>("ios_push_badge", { count: Math.max(0, Math.min(99999, n)) }).catch(() => {});
+}
+
+function iosBridge(): AndroidBridge | undefined {
+  if (!isIos) return undefined;
+  if (iosBridgeObj) return iosBridgeObj;
+  const call = (cmd: string, args?: Record<string, unknown>) => void tauri!<unknown>(cmd, args).catch(() => {});
+  iosBridgeObj = {
+    notify: () => {},                    // the server's push shows it
+    requestNotifications: () => { void tauri!<void>("ios_push_request").then(() => iosRegister()).catch(() => {}); },
+    takeMail: () => "",                  // async on iPhone: takeOpenedMail()
+    saveSession: () => { void iosRegister(); },
+    getSettings: () => JSON.stringify(iosSettings()),
+    setSettings: (json: string) => { localStorage.setItem(IOS_SETTINGS, json); void iosRegister(); },
+    status: () => {
+      void iosRefresh();
+      return JSON.stringify({
+        push: Boolean(sessionToken && iosState?.token) && iosRegistered.startsWith(`${sessionToken}|${iosState!.token}|`),
+        notificationsAllowed: iosState ? iosState.allowed || !iosState.asked : true,
+        lastCheck: iosLastSent, lastError: iosLastError, phone: "ios",
+      });
+    },
+    openNotificationSettings: () => call("ios_push_settings"),
+    testNotification: () => {
+      if (!iosState?.token || !sessionToken) return;
+      void fetch(apiUrl("api/push/test"), {
+        method: "POST", credentials: "omit",
+        headers: { authorization: `Bearer ${sessionToken}`, "content-type": "application/json", "x-letterbox": "1" },
+        body: JSON.stringify({ token: iosState.token }),
+      }).catch(() => {});
+    },
+    setAccounts: () => {},
+  };
+  return iosBridgeObj;
+}
 
 /** What the Android app does with new mail; the page shows it in Settings and sends the whole object back. */
 export type AndroidSettings = {
@@ -182,9 +293,13 @@ export async function notify(title: string, body: string, mail?: NotifyMail): Pr
   }
   if (typeof Notification !== "undefined" && Notification.permission === "granted") {
     try {
-      const n = new Notification(title, { body, tag: `letterbox-${Date.now()}` });
-      n.onclick = () => { window.focus(); n.close(); };
+      // The mail's own tag: the same mail never shows twice.
+      const n = new Notification(title, { body, tag: mail ? `letterbox-${mail.account}-${mail.id}` : `letterbox-${Date.now()}` });
+      n.onclick = () => { window.focus(); n.close(); if (mail) clicked?.(mail); };
     } catch { /* ignore */ }
   }
 }
+let clicked: ((m: NotifyMail) => void) | undefined;
+/** What a click on a browser notification does with its mail (opens it). */
+export function onNotificationClick(cb: (m: NotifyMail) => void): void { clicked = cb; }
 
