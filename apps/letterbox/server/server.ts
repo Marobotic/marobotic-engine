@@ -556,7 +556,7 @@ export function createLetterboxServer(opts: {
             settings: cleanSettings(settings),
             env: env === "production" || env === "sandbox" ? env : undefined,
             // the bundle id the phone was signed with (it carries the team's suffix): the topic its alerts go to
-            topic: typeof topic === "string" && /^[w.-]{3,155}$/.test(topic) ? topic : undefined,
+            topic: typeof topic === "string" && /^[\w.-]{3,155}$/.test(topic) ? topic : undefined,
           });
         } else push.remove(token, email);
         return send(200, { ok: true });
