@@ -19,7 +19,8 @@
 //     -> done{marked|deleted,failed} or error{marked|deleted,error}; marked counts confirmed readall batch ids.
 //   POST /api/upload?account=&name=  (raw file)          -> an attachment reference for /api/send
 //   POST /api/send {account, to, cc, bcc, subject, text, attachments, replyTo}
-//   POST /api/push/register {token, platform} | /api/push/unregister {token}   (the Android app's FCM token)
+//   POST /api/push/register {token, platform, settings?, env?, topic?} | /api/push/unregister {token}
+//        (Android: its FCM token; iPhone: its APNs token, notification settings, sandbox/production, bundle id)
 //   GET  /health
 // Writes need the header x-letterbox: 1, which a page on another site can't send without CORS.
 // A list over several mailboxes takes the newest mail of each and hands back a cursor: where each mailbox
@@ -30,7 +31,8 @@
 //     LETTERBOX_USERS (comma separated; empty lets every marobotic account in), LETTERBOX_PORT (8970),
 //     LETTERBOX_HOST (127.0.0.1), LETTERBOX_COOKIE_PATH (/), MARO_ACCOUNT_URL (http://127.0.0.1:8900),
 //     LETTERBOX_ZOHO + LETTERBOX_CARRY_OVER: the old Self Client mailbox and the account it is carried over to,
-//     LETTERBOX_FCM (the Firebase service-account JSON, /etc/marobotic/letterbox-fcm.json): new-mail pushes.
+//     LETTERBOX_FCM (the Firebase service-account JSON, /etc/marobotic/letterbox-fcm.json): Android new-mail pushes.
+//     LETTERBOX_APNS (/etc/marobotic/letterbox-apns.json: {key_id, team_id, topic, key_file}): iPhone new-mail pushes.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -41,7 +43,7 @@ import { Zoho, accountsServer, exchange, revoke, authorizeUrl, type ZohoApp, typ
 import { Outlook, PUBLIC_APP, pkce, pasteBack, exchange as msExchange, authorizeUrl as msAuthorizeUrl, type MicrosoftApp } from "./outlook.ts";
 import { SAFE_ID, PROVIDER_NAMES, type Mailbox, type Action, type FolderAction, type Folder, type Upload, type Summary, type LoginStep, type PasswordProvider, type ProviderId } from "./mail.ts";
 import { AccountStore, publicAccount, providerOf, type Account } from "./accounts.ts";
-import { Fcm, PushStore, watchMail } from "./push.ts";
+import { Apns, cleanSettings, Fcm, NotifiedStore, PushStore, watchMail, type MailNote } from "./push.ts";
 
 const MAX_JSON = 1024 * 1024;
 const MAX_FILE = 20 * 1024 * 1024;
@@ -145,7 +147,7 @@ export function createLetterboxServer(opts: {
   /** Providers signed in to with an email and password typed into Letterbox (Proton, Tuta), when loaded. */
   passwordProviders?: Partial<Record<"proton" | "tuta", PasswordProvider>>;
   accountUrl: string; users?: string[]; webDir: string; cookiePath?: string; secure?: boolean;
-  push?: PushStore; fcm?: Fcm | null;
+  push?: PushStore; fcm?: Fcm | null; apns?: Apns | null; notified?: NotifiedStore;
 }) {
   const { store, zoho, accountUrl, webDir, cookiePath = "/", secure = true } = opts;
   const zohoApi: ZohoApi = opts.zohoApi ?? {
@@ -207,17 +209,21 @@ export function createLetterboxServer(opts: {
   }
   const forget = (id: string) => { boxes.delete(id); folderCache.delete(id); };
 
-  // New mail wakes the phones (push.ts): every unread id across someone's mailboxes, or null if one failed.
+  // New mail reaches the phones (push.ts): everything unread across someone's mailboxes, or null if one failed.
   const push = opts.push;
-  if (push && opts.fcm) watchMail({
-    store: push, sender: opts.fcm,
+  if (push && opts.notified && (opts.fcm || opts.apns)) watchMail({
+    store: push, notified: opts.notified, fcm: opts.fcm, apns: opts.apns,
     unread: async (email) => {
-      const ids: string[] = [];
+      const out: MailNote[] = [];
       for (const a of store.of(email)) {
-        try { for (const m of await box(a).messages({ unread: true, start: 1, limit: 100 })) ids.push(`${a.id}:${m.id}`); }
-        catch { return null; }
+        try {
+          for (const m of await box(a).messages({ unread: true, start: 1, limit: 100 })) {
+            out.push({ key: `${a.id}:${m.id}`, account: a.id, folderId: m.folderId, id: m.id, from: m.from, fromAddress: m.fromAddress,
+              subject: m.subject, summary: m.summary, time: m.time, to: a.email });
+          }
+        } catch { return null; }
       }
-      return ids;
+      return out;
     },
   });
 
@@ -541,11 +547,18 @@ export function createLetterboxServer(opts: {
       }
 
       if ((path === "/api/push/register" || path === "/api/push/unregister") && req.method === "POST") {
-        const { token, platform } = await json<{ token?: unknown; platform?: unknown }>(req);
+        const { token, platform, settings, env, topic } = await json<{ token?: unknown; platform?: unknown; settings?: unknown; env?: unknown; topic?: unknown }>(req);
         if (!PushStore.valid(token)) return send(400, { error: "bad token" });
         if (!push) return send(503, { error: "Push isn't set up on this server" });
-        if (path === "/api/push/register") push.add(email, token, platform === "android" ? "android" : "other");
-        else push.remove(token, email);
+        if (path === "/api/push/register") {
+          const kind = platform === "android" || platform === "ios" ? platform : "other";
+          push.add(email, token, kind, {
+            settings: cleanSettings(settings),
+            env: env === "production" || env === "sandbox" ? env : undefined,
+            // the bundle id the phone was signed with (it carries the team's suffix): the topic its alerts go to
+            topic: typeof topic === "string" && /^[w.-]{3,155}$/.test(topic) ? topic : undefined,
+          });
+        } else push.remove(token, email);
         return send(200, { ok: true });
       }
 
@@ -784,12 +797,18 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "
   const old = env.LETTERBOX_ZOHO, owner = env.LETTERBOX_CARRY_OVER?.trim().toLowerCase();
   if (old && owner && existsSync(old)) carryOver(store, old, owner).catch((e) => console.error("carry over:", (e as Error).message));
   const fcm = Fcm.fromFile(env.LETTERBOX_FCM || "/etc/marobotic/letterbox-fcm.json");
-  if (!fcm) console.warn("No LETTERBOX_FCM key: phones won't get new-mail pushes");
+  if (!fcm) console.warn("No LETTERBOX_FCM key: Android phones won't get new-mail pushes");
+  let apns: Apns | null = null;
+  try { apns = Apns.fromFile(env.LETTERBOX_APNS || "/etc/marobotic/letterbox-apns.json"); }
+  catch (e) { console.error("APNs config:", (e as Error).message); }
+  if (!apns) console.warn("No LETTERBOX_APNS config: iPhones won't get new-mail pushes");
+  const dataDir = env.LETTERBOX_DATA || "/var/lib/marobotic-letterbox";
   const port = Number(env.LETTERBOX_PORT || 8970);
   const host = env.LETTERBOX_HOST || "127.0.0.1";
   createLetterboxServer({
-    store, zoho, fcm, microsoft, passwordProviders,
-    push: new PushStore(join(env.LETTERBOX_DATA || "/var/lib/marobotic-letterbox", "push.json")),
+    store, zoho, fcm, apns, microsoft, passwordProviders,
+    push: new PushStore(join(dataDir, "push.json")),
+    notified: new NotifiedStore(join(dataDir, "notified.json")),
     accountUrl: (env.MARO_ACCOUNT_URL || "http://127.0.0.1:8900").replace(/\/+$/, ""),
     users: (env.LETTERBOX_USERS || "").split(","),
     webDir: env.LETTERBOX_WEB || fileURLToPath(new URL("../dist/", import.meta.url)),
