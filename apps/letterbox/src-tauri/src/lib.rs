@@ -123,16 +123,19 @@ fn clip(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// On the iPhone the only browser is Safari; tauri-plugin-opener hands the URL to UIKit.
+/// On the iPhone the only browser is Safari; ios/LetterboxPush.swift (letterbox_open_url) hands the URL to UIKit.
 #[cfg(target_os = "ios")]
 #[tauri::command]
-fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+fn open_url(url: String) -> Result<(), String> {
     let u = url.trim();
     if !(u.starts_with("https://") || u.starts_with("http://")) {
         return Err("only http and https links can be opened".into());
     }
-    use tauri_plugin_opener::OpenerExt;
-    app.opener().open_url(u, None::<&str>).map_err(|e| e.to_string())
+    extern "C" {
+        fn letterbox_open_url(url: *const std::ffi::c_char) -> bool;
+    }
+    let c = std::ffi::CString::new(u).map_err(|_| "bad link".to_string())?;
+    if unsafe { letterbox_open_url(c.as_ptr()) } { Ok(()) } else { Err("iOS could not read that link".into()) }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -428,9 +431,8 @@ pub fn run() {
     #[cfg(target_os = "ios")]
     ios_push::boot();
     let builder = tauri::Builder::default();
-    // Open http(s) links in Safari (open_url above).
     #[cfg(target_os = "ios")]
-    let builder = builder.plugin(tauri_plugin_opener::init()).setup(|app| {
+    let builder = builder.setup(|app| {
         let _ = ios_push::APP.set(app.handle().clone());
         ios_push::boot();
         Ok(())

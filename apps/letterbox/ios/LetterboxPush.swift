@@ -176,6 +176,16 @@ public func letterbox_push_badge(_ count: Int32) {
   }
 }
 
+/** Opens an http(s) link in Safari. Called straight from Rust (open_url): the Tauri opener plugin's Swift half
+    is never built into this app (the Rust core is prebuilt with cargo), so links went nowhere through it. */
+@_cdecl("letterbox_open_url")
+public func letterbox_open_url(_ raw: UnsafePointer<CChar>?) -> Bool {
+  guard let raw = raw, let url = URL(string: String(cString: raw)),
+        let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
+  DispatchQueue.main.async { UIApplication.shared.open(url, options: [:], completionHandler: nil) }
+  return true
+}
+
 /** Letterbox's page in iOS Settings (notifications, where the OS has one). */
 @_cdecl("letterbox_push_settings")
 public func letterbox_push_settings() {
