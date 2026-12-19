@@ -1856,7 +1856,7 @@ function refreshAutofill() {
     codes: cs.map((c) => ({ id: c.id, issuer: nameOf(c), account: c.data.otp.account, hosts: [namedSite(c.data.otp.issuer || nameOf(c))].filter(Boolean), words: [word(c.data.otp.issuer), word(nameOf(c))].filter((w) => w.length > 2), otp: otpOf(c.data.otp) })),
     passkeys: platform.isDesktopApp ? [] : passkeys().map((p) => ({ id: p.id, rpId: p.data.rpId, credentialId: p.data.credentialId, userHandle: p.data.userHandle, username: p.data.username, displayName: p.data.displayName ?? "", privateKeyPkcs8: p.data.privateKeyPkcs8 })),
   };
-  if (platform.hasAutofill) platform.setAutofill(payload);
+  if (platform.hasAutofill) platform.setAutofill(payload, session);
   if (platform.isDesktopApp) void platform.setDesktopFill(fillAppsOn ? payload : null).catch(() => { /* helper off: nothing to fill */ });
 }
 

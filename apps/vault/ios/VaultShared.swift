@@ -293,6 +293,7 @@ enum VaultStore {
   static let hintsAccount = "hints"
   static let indexAccount = "index"
   static let pendingAccount = "pending"
+  static let mailAccount = "mail"   // the marobotic session, for Letterbox's emailed codes (readable without Face ID, this device only)
 
   private static func item(_ account: String) -> [String: Any] {
     [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
@@ -336,6 +337,7 @@ enum VaultStore {
    *  code), codes and passkeys. Rewritten only when it changed, then the QuickType bar's list is refreshed. */
   static func save(payload: Data) -> Bool {
     guard let full = json(payload) else { return false }
+    if let s = full["mailSession"] as? String, !s.isEmpty, mailSession() != s { write(mailAccount, Data(s.utf8), sealed: false) }
     let logins = (full["logins"] as? [[String: Any]] ?? []).map { l -> [String: Any] in
       var o: [String: Any] = ["id": l["id"] ?? "", "name": l["name"] ?? "", "username": l["username"] ?? "", "email": l["email"] ?? "",
                               "password": l["password"] ?? "", "hosts": l["hosts"] ?? [], "uses": l["uses"] ?? 0]
@@ -458,10 +460,16 @@ enum VaultStore {
     return String(data: d, encoding: .utf8) ?? "[]"
   }
 
+  static func mailSession() -> String? {
+    guard let d = read(mailAccount, prompt: nil).0, let s = String(data: d, encoding: .utf8), !s.isEmpty else { return nil }
+    return s
+  }
+
   /** Signed out of Vault on this iPhone: nothing is kept for autofill any more. */
   static func forget() {
     SecItemDelete(item(indexAccount) as CFDictionary)
     SecItemDelete(item(hintsAccount) as CFDictionary)
+    SecItemDelete(item(mailAccount) as CFDictionary)
     ASCredentialIdentityStore.shared.removeAllCredentialIdentities(nil)
   }
 
@@ -498,8 +506,71 @@ enum VaultStore {
                                                        label: c.account.isEmpty ? c.title : "\(c.title) (\(c.account))", recordIdentifier: c.record))
           }
         }
+        // Every site Vault has a login for: "Code from your email" over its code fields (VaultMail, Letterbox).
+        if mailSession() != nil {
+          for s in index.sites(index.logins.flatMap(\.hosts)) {
+            all.append(ASOneTimeCodeCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: s, type: .domain),
+                                                       label: "Code from your email", recordIdentifier: VaultMail.record))
+          }
+        }
       }
       store.replaceCredentialIdentities(all, completion: nil)
     }
+  }
+}
+
+// ------------------------------------------------------------------ codes from the person's email (Letterbox)
+/** One emailed sign-in code (Letterbox's GET /api/codes, read from the last 15 minutes of Inbox mail). */
+struct VaultMailCode {
+  let key: String
+  let domain: String   // the sender's host
+  let code: String
+  let time: Date
+}
+
+/** Sign-in codes from new mail, for the site being filled: Letterbox finds them in any site's mail; a code
+ *  belongs to a site when its sender is that site (siteKey, the same as logins). Same as vault/src/mailcodes.ts. */
+enum VaultMail {
+  static let record = "mail:"
+  static let base = "https://marobotic.dev/letterbox/api/codes"
+
+  static func fetch(_ done: @escaping ([VaultMailCode]) -> Void) {
+    guard let session = VaultStore.mailSession(), let url = URL(string: base) else { return done([]) }
+    var req = URLRequest(url: url, timeoutInterval: 8)
+    req.setValue("Bearer \(session)", forHTTPHeaderField: "Authorization")
+    URLSession.shared.dataTask(with: req) { data, res, _ in
+      var out: [VaultMailCode] = []
+      if (res as? HTTPURLResponse)?.statusCode == 200, let data,
+         let list = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["codes"] as? [[String: Any]] {
+        for c in list {
+          guard let key = c["key"] as? String, let code = c["code"] as? String, !code.isEmpty else { continue }
+          out.append(VaultMailCode(key: key, domain: c["domain"] as? String ?? "", code: code,
+                                   time: Date(timeIntervalSince1970: (c["time"] as? Double ?? 0) / 1000)))
+        }
+      }
+      DispatchQueue.main.async { done(out.sorted { $0.time > $1.time }) }
+    }.resume()
+  }
+
+  /** Letterbox stops offering it; `done` runs when it answered or after a few seconds, whichever is first. */
+  static func used(_ key: String, _ done: @escaping () -> Void) {
+    guard let session = VaultStore.mailSession(), let url = URL(string: base + "/used"),
+          let body = try? JSONSerialization.data(withJSONObject: ["key": key]) else { return done() }
+    var req = URLRequest(url: url, timeoutInterval: 3)
+    req.httpMethod = "POST"
+    req.httpBody = body
+    req.setValue("Bearer \(session)", forHTTPHeaderField: "Authorization")
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.setValue("1", forHTTPHeaderField: "x-letterbox")
+    var once = false
+    let finish = { DispatchQueue.main.async { if !once { once = true; done() } } }
+    URLSession.shared.dataTask(with: req) { _, _, _ in finish() }.resume()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { finish() }
+  }
+
+  static func spaced(_ c: String) -> String { c.count == 6 ? "\(c.prefix(3)) \(c.suffix(3))" : c }
+  static func ago(_ t: Date) -> String {
+    let m = max(0, Int(Date().timeIntervalSince(t) / 60))
+    return m < 1 ? "just now" : "\(m) min ago"
   }
 }

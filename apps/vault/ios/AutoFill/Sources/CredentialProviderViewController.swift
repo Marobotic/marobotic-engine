@@ -12,6 +12,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     case login(VaultLogin)
     case passkey(VaultPasskey)
     case code(VaultCode)
+    case mail(VaultMailCode, Bool)   // an emailed code (Letterbox); true = its sender is this site
   }
 
   private enum Mode { case passwords, passkeys, codes }
@@ -34,6 +35,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
   private var retry: (() -> Void)?
   private let status = UILabel()
   private let again = UIButton(type: .system)
+  private var mail: [Row] = []           // emailed codes, this site's first
+  private var mailUntil = Date.distantPast
+  private var mailWait = 0
+  private var serviceIds: [ASCredentialServiceIdentifier] = []
 
   private static let purple = UIColor(red: 0x98 / 255, green: 0x68 / 255, blue: 0xb4 / 255, alpha: 1)
 
@@ -75,7 +80,69 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         all = h.codes.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }.map(Row.code)
       }
     }
+    serviceIds = ids
     buildList()
+    if mode == .codes { watchMail() }
+  }
+
+  // ---------------------------------------------------------------- codes from the person's email (Letterbox)
+  /** Whether an emailed code's sender is the site being filled (its siteKey, like a login's). */
+  private func ownSite(_ m: VaultMailCode) -> Bool {
+    let rules = hints ?? VaultIndex(json: [:], secrets: false)
+    let sender = rules.siteKey(m.domain)
+    return !sender.isEmpty && ([domain] + serviceIds.map(vaultDomain)).contains { !$0.isEmpty && rules.siteKey($0) == sender }
+  }
+
+  /** Asks Letterbox every few seconds while the sheet is open (up to 3 minutes): a code can still be on its way. */
+  private func watchMail(_ onChange: (() -> Void)? = nil) {
+    mailUntil = Date().addingTimeInterval(180)
+    pollMail(onChange)
+  }
+
+  private func pollMail(_ onChange: (() -> Void)?) {
+    guard Date() < mailUntil, VaultStore.mailSession() != nil else { return }
+    VaultMail.fetch { [weak self] list in
+      guard let self else { return }
+      let rows = list.map { Row.mail($0, self.ownSite($0)) }.sorted { a, b in
+        if case .mail(_, let x) = a, case .mail(_, let y) = b { return x && !y }
+        return false
+      }
+      if rows.map(self.key) != self.mail.map(self.key) {
+        self.mail = rows
+        if self.direct { onChange?() } else { self.table.reloadData() }
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.pollMail(onChange) }
+    }
+  }
+
+  /** An emailed code: straight into the field (it is already in the mail, so no Face ID), then Letterbox stops offering it. */
+  private func fillMailCode(_ m: VaultMailCode) {
+    mailUntil = .distantPast
+    VaultMail.used(m.key) {
+      if #available(iOS 18.0, *) {
+        self.extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: m.code), completionHandler: nil)
+      } else {
+        self.fail(.failed)
+      }
+    }
+  }
+
+  /** "Code from your email" in the QuickType bar: this site's newest emailed code, waited for if it hasn't come yet. */
+  private func waitForMailCode() {
+    say("Looking for the code \(domain.isEmpty ? "" : "from \(domain) ")in your email", retry: nil)
+    let pick = { [weak self] () -> Void in
+      guard let self else { return }
+      for r in self.mail { if case .mail(let m, true) = r { return self.fillMailCode(m) } }
+    }
+    mailWait += 1
+    let wait = mailWait
+    watchMail {
+      pick()
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 181) { [weak self] in
+      guard let self, self.mailWait == wait, self.mailUntil != .distantPast else { return }
+      self.say("No code from \(self.domain.isEmpty ? "this site" : self.domain) came to your email.", retry: { [weak self] in self?.waitForMailCode() })
+    }
   }
 
   /** The vault's passkeys plus the ones made here that the app hasn't taken in yet. */
@@ -124,6 +191,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     case .login(let l): return "l:" + l.id
     case .passkey(let p): return p.record
     case .code(let c): return c.record
+    case .mail(let m, _): return "m:" + m.key
     }
   }
 
@@ -132,6 +200,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     case .login(let l): return [l.name, l.username, l.email].contains { $0.lowercased().contains(q) } || l.hosts.contains { $0.lowercased().contains(q) }
     case .passkey(let p): return p.username.lowercased().contains(q) || p.rpId.contains(q)
     case .code(let c): return c.title.lowercased().contains(q) || c.account.lowercased().contains(q) || c.hosts.contains { $0.lowercased().contains(q) }
+    case .mail(let m, _): return m.domain.contains(q)
     }
   }
 
@@ -144,21 +213,22 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
   private var showSite: Bool { query.isEmpty && !forSite.isEmpty }
 
-  func numberOfSections(in tableView: UITableView) -> Int { showSite ? 2 : 1 }
-
-  func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-    if showSite && section == 0 { return domain.isEmpty ? "For this site" : "For \(domain)" }
-    if !query.isEmpty { return "Found" }
-    return mode == .codes ? "All codes" : "All logins"
+  /** Emailed codes (while not searching), then this site's, then the rest. */
+  private var sections: [(title: String, rows: [Row])] {
+    var out: [(title: String, rows: [Row])] = []
+    if query.isEmpty && !mail.isEmpty { out.append(("From your email", mail)) }
+    if showSite { out.append((domain.isEmpty ? "For this site" : "For \(domain)", forSite)) }
+    out.append((!query.isEmpty ? "Found" : mode == .codes ? "All codes" : "All logins", shownAll))
+    return out
   }
 
-  func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-    showSite && section == 0 ? forSite.count : shownAll.count
-  }
+  func numberOfSections(in tableView: UITableView) -> Int { sections.count }
 
-  private func row(at path: IndexPath) -> Row {
-    showSite && path.section == 0 ? forSite[path.row] : shownAll[path.row]
-  }
+  func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { sections[section].title }
+
+  func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { sections[section].rows.count }
+
+  private func row(at path: IndexPath) -> Row { sections[path.section].rows[path.row] }
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
     let cell = tableView.dequeueReusableCell(withIdentifier: "row") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "row")
@@ -176,6 +246,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
       cell.textLabel?.text = c.title.isEmpty ? c.account : c.title
       cell.detailTextLabel?.text = c.title.isEmpty ? "" : c.account
       symbol = "clock.badge.checkmark"
+    case .mail(let m, let own):
+      cell.textLabel?.text = VaultMail.spaced(m.code)
+      cell.detailTextLabel?.text = [m.domain, own ? "" : "another site", VaultMail.ago(m.time)].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+      symbol = "envelope.fill"
     }
     cell.detailTextLabel?.textColor = .secondaryLabel
     cell.imageView?.image = UIImage(systemName: symbol)
@@ -189,6 +263,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     case .login(let l): fill(l.id)
     case .passkey(let p): signIn(p.record, credentialId: p.credentialId)
     case .code(let c): fillCode(c.record)
+    case .mail(let m, _): fillMailCode(m)
     }
   }
 
@@ -361,7 +436,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     case .password:
       fill(record)
     default:
-      if record.hasPrefix("code:") || record.hasPrefix("otp:") { fillCode(record) } else { fail(.failed) }
+      if record == VaultMail.record {
+        domain = vaultDomain(credentialRequest.credentialIdentity.serviceIdentifier)
+        hints = VaultStore.hints()
+        waitForMailCode()
+      } else if record.hasPrefix("code:") || record.hasPrefix("otp:") { fillCode(record) } else { fail(.failed) }
     }
   }
 

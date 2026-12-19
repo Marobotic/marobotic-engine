@@ -154,9 +154,10 @@ export async function refreshAutofillState(): Promise<void> {
   if (iosFill) iosFillState = await tauri!<string>("ios_autofill_state").catch(() => "off");
 }
 
-export function setAutofill(index: unknown | null) {
+export function setAutofill(index: unknown | null, session: string | null = null) {
   // iPhone: the extension keeps its own copy behind Face ID, so locking Vault leaves it (like Android's sealed copy).
-  if (iosFill) { if (index) void tauri!("ios_autofill_set", { json: JSON.stringify(index) }).catch(() => { /* no passcode: nothing kept */ }); return; }
+  // The session goes along for "Code from your email" (Letterbox, VaultShared.swift VaultMail).
+  if (iosFill) { if (index) void tauri!("ios_autofill_set", { json: JSON.stringify({ ...(index as object), mailSession: session ?? "" }) }).catch(() => { /* no passcode: nothing kept */ }); return; }
   if (!android) return;
   if (index) android.setAutofill(JSON.stringify(index)); else android.clearAutofill();
 }
