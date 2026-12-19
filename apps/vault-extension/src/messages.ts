@@ -1,6 +1,7 @@
 // What the pages, the popup and the background say to each other.
 export type LoginHit = { id: string; name: string; username: string; email: string; site: string };
 export type CodeHit = { id: string; issuer: string; account: string; code: string; remaining: number; period: number };
+export type { MailHit } from "../../vault/src/mailcodes.ts";
 export type PasskeyHit = { id: string; rpId: string; username: string; displayName: string };
 export type Matches = { logins?: LoginHit[]; codes?: CodeHit[]; passkeys?: PasskeyHit[]; locked?: boolean; error?: string; site?: string };
 export type Offer = { id: string; site: string; username: string; state: "new" | "changed"; name?: string; until?: number };
@@ -8,6 +9,7 @@ export type Offer = { id: string; site: string; username: string; state: "new" |
 export type Settings = {
   suggest: boolean;        // logins under sign-in fields
   suggestCodes: boolean;   // 2FA codes under code fields
+  mailCodes: boolean;      // codes and links from new mail (Letterbox)
   suggestPasswords: boolean; // a strong password under new-password fields
   offerSave: boolean;      // "Save this login?" after signing in
   passkeys: boolean;       // make and use passkeys in Vault
@@ -15,7 +17,7 @@ export type Settings = {
   lockAfter: number;       // minutes without use; 0 = never by itself
   stayUnlocked: boolean;   // open again by itself after the browser restarts (no password)
 };
-export const DEFAULTS: Settings = { suggest: true, suggestCodes: true, suggestPasswords: true, offerSave: true, passkeys: true, takeover: true, lockAfter: 0, stayUnlocked: true };
+export const DEFAULTS: Settings = { suggest: true, suggestCodes: true, mailCodes: true, suggestPasswords: true, offerSave: true, passkeys: true, takeover: true, lockAfter: 0, stayUnlocked: true };
 
 /** One entry in the popup's lists. */
 export type Summary = {
@@ -42,6 +44,7 @@ export type PkGet = { rpId?: string; challenge: string; allowCredentials?: { id:
 export type Msg =
   // pages
   | { t: "match" } | { t: "fill"; id: string } | { t: "code"; id: string }
+  | { t: "mailCodes" } | { t: "mailUse"; key: string; what: "code" | "link" }
   | { t: "submitted"; username: string; password: string } | { t: "lastUser"; username: string }
   | { t: "pending" } | { t: "save"; id: string; decision: "save" | "never" | "dismiss" } | { t: "autoLogin" } | { t: "openPopup" } | { t: "settings" }
   | { t: "pkCheck"; kind: "create" | "get"; options: PkCreate | PkGet }

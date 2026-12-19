@@ -19,6 +19,7 @@ import { allCodes, mergeCodesIntoLogins } from "../../vault/src/merge.ts";
 import { recordUse, useCounts } from "../../vault/src/usage.ts";
 import { editCode } from "../../vault/src/codes.ts";
 import * as account from "../../vault/ui/account.ts";
+import { fetchMailCodes, learn, mailFor, markMailUsed, matchedFor, ownMail, type MailCode, type Pairs } from "../../vault/src/mailcodes.ts";
 import { classify, pendingStore, PENDING_TTL, type PendingSave } from "./pending.ts";
 import { askApp, decide as decideBridge, type AppState } from "./bridge.ts";
 import { DEFAULTS, type CodeHit, type Detail, type LoginInput, type Msg, type PkCreate, type PkGet, type Settings, type State, type Summary } from "./messages.ts";
@@ -338,6 +339,31 @@ async function matches(url: string) {
   };
 }
 
+// ------------------------------------------------------------------ codes and links from new mail (Letterbox)
+// Asked for only while a page waits for one (a code field, or "check your email"), at most every few seconds.
+let mailList: { at: number; list: MailCode[] } | null = null;
+let mailAsk: Promise<MailCode[]> | null = null;
+async function recentMail(): Promise<MailCode[]> {
+  if (!vault || !session) return [];
+  if (mailList && Date.now() - mailList.at < 3000) return mailList.list;
+  const s = session;
+  mailAsk ??= fetchMailCodes(s).then((list) => { mailList = { at: Date.now(), list }; return list; }).finally(() => { mailAsk = null; });
+  return mailAsk;
+}
+async function mailUse(url: string, tab: chrome.tabs.Tab | undefined, key: string, what: "code" | "link") {
+  const m = (await recentMail()).find((x) => x.key === key);
+  if (!m || !session) return { error: "gone" };
+  const pairs = await local.get<Pairs>("mailPairs", {});
+  if (what === "link") {
+    if (!m.link || !ownMail(url, m) || !m.link.startsWith("https://")) return { error: "not for this site" };
+    await chrome.tabs.create({ url: m.link, ...(tab?.id !== undefined ? { openerTabId: tab.id, index: tab.index + 1, windowId: tab.windowId } : {}) });
+  } else if (!m.code) return { error: "no code" };
+  else if (!matchedFor(url, m, pairs)) await local.set({ mailPairs: learn(pairs, url, m) });
+  void markMailUsed(session, key);
+  if (mailList) mailList.list = mailList.list.filter((x) => x.key !== key);
+  return what === "code" ? { code: m.code } : { ok: true };
+}
+
 async function summaries(q: string, siteUrl: string | null): Promise<Summary[]> {
   const needle = q.trim().toLowerCase();
   const hit = (s: string) => !needle || s.toLowerCase().includes(needle);
@@ -558,6 +584,11 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
       const c = vault && fillableUrl(url) ? codesFor(url, codes(), logins()).find((x) => x.id === m.id) : undefined;
       return c ? { code: (await fresh(c.data.otp)).code } : { error: "not for this site" };
     }
+    case "mailCodes": {
+      if (!vault || !fillableUrl(url) || !(await settings()).mailCodes) return { codes: [] };
+      return { codes: mailFor(url, await recentMail(), await local.get<Pairs>("mailPairs", {})) };
+    }
+    case "mailUse": return vault && fillableUrl(url) ? mailUse(url, s.tab, m.key, m.what) : { error: "locked" };
     case "submitted": return saveInOrder(() => submitted(tabId, url, m.username, m.password));
     case "lastUser": return saveInOrder(() => mem.set({ [`user:${tabId}`]: { username: m.username.trim(), site: siteKey(url), at: Date.now() } }));
     case "pending": { const p = s.frameId === 0 && url ? await saveInOrder(() => currentPending(tabId, url)) : undefined; return p ? offerOf(p) : null; }

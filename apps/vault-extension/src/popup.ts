@@ -463,6 +463,7 @@ async function settingsScreen() {
       <div class="group">Autofill</div>
       ${sw("suggest", "Suggest logins", "Under username and password fields on sites you have logins for.")}
       ${sw("suggestCodes", "Suggest 2FA codes", "Under 2FA code fields, with the code for that site.")}
+      ${sw("mailCodes", "Codes and links from your email", "When a site emails you a sign-in code or a verification link, Vault offers it on that site. Reads the last 15 minutes of your Letterbox inbox.")}
       ${sw("suggestPasswords", "Suggest strong passwords", "Under new-password fields when you sign up or change a password.")}
       ${sw("offerSave", "Offer to save logins", "After you sign in with a login Vault doesn't have yet, or a changed password.")}
       ${sw("passkeys", "Passkeys in Vault", "Save new passkeys in Vault and sign in with them, on every device. Off: the browser handles passkeys.")}
