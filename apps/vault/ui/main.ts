@@ -5,6 +5,7 @@ import { totp, normalizeEntry, base32Decode, type OtpEntry, type Algorithm } fro
 import { importText, importPasswordCsv, type ImportResult } from "@marobotic/importers";
 import { Vault, type VaultFile, type Item, type TotpItem, type LoginItem, type PasskeyItem } from "../src/vault.ts";
 import { ffxivEntries, sendWhenAsked } from "../src/xivlauncher.ts";
+import { ago, fetchMailCodes, markMailUsed, type MailCode } from "../src/mailcodes.ts";
 import { generatePassword, hostOf, matchTotp } from "../src/passwords.ts";
 import { siteOf } from "../src/icons.ts";
 import { MULTI, SAME_SIGN_IN, loginsFor, namedSite, siteKey } from "../src/domains.ts";
@@ -608,6 +609,7 @@ function homeScreen() {
     if (!typed) typed = requestAnimationFrame(() => { typed = 0; renderList(); });
   };
   renderList();
+  wakeMail();
   if (autoXlId) startAutoXl();
   if (session) void sync();
   // homeScreen() runs again for every 2FA codes / Passwords switch; the once-per-unlock work does not.
@@ -983,12 +985,13 @@ function renderList() {
     (i.data.favorite ? pinned : isFf ? ffRows : rest).push(cached("c" + i.id, `${i.updated}|${isFf}|${isFf && autoXlId === i.id}`, () => codeRow(i, isFf)));
   }
 
+  const mailRows = filter === "totp" && !query.trim() ? mailList.map(mailRow) : [];
   const total = { totp: ts.length, login: ls.length + ps.length };
   for (const [k, n] of Object.entries(total)) { const el = document.querySelector(`#filter [data-n=${k}]`); if (el) el.textContent = String(n); }
   const shown = pinned.length + ffRows.length + rest.length + keys.length;
   const count = $("#libraryCount");
   if (count) count.textContent = query.trim() ? `${shown} of ${total[filter]}` : String(total[filter]);
-  if (!shown) {
+  if (!shown && !mailRows.length) {
     const has = total[filter];
     const msg = has ? "Nothing matches your search." : filter === "totp" ? "No 2FA codes yet." : "No passwords yet.";
     const hint = has ? "" : filter === "totp" ? `Scan a QR code${platform.isDesktopApp ? " on your screen" : platform.isMobile ? " with the camera" : ""}, type a setup key, or import from Google Authenticator.` : "Add a login, or import passwords from your browser or another app.";
@@ -1000,7 +1003,7 @@ function renderList() {
   }
   closeMenu();
   // A section header over each group, once there is more than one.
-  const groups = ([["Pinned", pinned], ["FFXIV", ffRows], [filter === "totp" ? "Codes" : "Logins", rest], ["Passkeys", keys]] as const).filter(([, r]) => r.length);
+  const groups = ([["From your email", mailRows], ["Pinned", pinned], ["FFXIV", ffRows], [filter === "totp" ? "Codes" : "Logins", rest], ["Passkeys", keys]] as const).filter(([, r]) => r.length);
   const out: Node[] = [];
   for (const [title, rows] of groups) {
     if (groups.length > 1) out.push(h(`<div class="m-section grp">${title}<span class="detail">${rows.length}</span></div>`));
@@ -1008,6 +1011,49 @@ function renderList() {
   }
   list.replaceChildren(...out);
   tick();
+}
+
+// ------------------------------------------------------------------ codes from your email (Letterbox)
+// The desktop app's 2FA list shows sign-in codes that just came by email (any site: the app has no page to
+// match them to), for apps and launchers that ask for one. Asked for every 5 s for 3 minutes after the
+// window comes forward, so a window left open doesn't keep reading the mailbox.
+let mailList: MailCode[] = [];
+let mailUntil = 0, mailTimer = 0;
+function wakeMail() {
+  if (!platform.isDesktopApp) return;
+  mailUntil = Date.now() + 180_000;
+  if (!mailTimer) void mailTick();
+}
+async function mailTick() {
+  mailTimer = 0;
+  if (Date.now() > mailUntil || !vault || !session) return;
+  if (!document.hidden && filter === "totp") {
+    const list = (await fetchMailCodes(session)).filter((m) => m.code);
+    if (list.map((m) => m.key).join() !== mailList.map((m) => m.key).join()) { mailList = list; renderList(); }
+  }
+  mailTimer = window.setTimeout(() => void mailTick(), 5000);
+}
+addEventListener("focus", wakeMail);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) wakeMail(); });
+
+function mailRow(m: MailCode): HTMLElement {
+  const code = m.code ?? "";
+  const row = h(`
+    <div class="code-row card mail" title="Click to copy the code">
+      <div class="head">
+        <span class="tileslot"></span>
+        ${whoLines(m.domain, `From your email · ${ago(m.time)}`, false)}
+      </div>
+      <div class="now"><div class="code">${esc(code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code)}</div></div>
+    </div>`).firstElementChild as HTMLElement;
+  row.querySelector(".tileslot")!.replaceWith(entryIcon(m.domain, siteKey(m.domain)));
+  row.onclick = async () => {
+    if (!(await copy(code, `Code copied · ${m.domain}`))) return;
+    if (session) void markMailUsed(session, m.key);
+    mailList = mailList.filter((x) => x.key !== m.key);
+    renderList();
+  };
+  return row;
 }
 
 /** A passkey made by the Vault browser extension (or on the phone): the site's name, the account, delete. */
