@@ -21,6 +21,9 @@
 //   POST /api/send {account, to, cc, bcc, subject, text, attachments, replyTo}
 //   POST /api/push/register {token, platform, settings?, env?, topic?} | /api/push/unregister {token}
 //        (Android: its FCM token; iPhone: its APNs token, notification settings, sandbox/production, bundle id)
+//   GET  /api/codes                                      -> { codes: [{key, account, from, fromAddress, domain, subject, time, code?, link?, linkText?}] }
+//        sign-in codes and verification links in the last 15 minutes of Inbox mail (codes.ts), for Vault
+//   POST /api/codes/used {key}                           -> that one isn't offered again
 //   GET  /health
 // Writes need the header x-letterbox: 1, which a page on another site can't send without CORS.
 // A list over several mailboxes takes the newest mail of each and hands back a cursor: where each mailbox
@@ -43,6 +46,7 @@ import { Zoho, accountsServer, exchange, revoke, authorizeUrl, type ZohoApp, typ
 import { Outlook, PUBLIC_APP, pkce, pasteBack, exchange as msExchange, authorizeUrl as msAuthorizeUrl, type MicrosoftApp } from "./outlook.ts";
 import { SAFE_ID, PROVIDER_NAMES, type Mailbox, type Action, type FolderAction, type Folder, type Upload, type Summary, type LoginStep, type PasswordProvider, type ProviderId } from "./mail.ts";
 import { AccountStore, publicAccount, providerOf, type Account } from "./accounts.ts";
+import { RecentCodes } from "./codes.ts";
 import { Apns, cleanSettings, Fcm, NotifiedStore, PushStore, sendIos, watchMail, type MailNote } from "./push.ts";
 
 const MAX_JSON = 1024 * 1024;
@@ -208,6 +212,11 @@ export function createLetterboxServer(opts: {
     return list;
   }
   const forget = (id: string) => { boxes.delete(id); folderCache.delete(id); };
+  // Sign-in codes and verification links for Vault (codes.ts): read from recent Inbox mail, kept in memory only.
+  const recentCodes = new RecentCodes();
+  const codeBoxes = (email: string) => store.of(email).map((a) => ({
+    id: a.id, mailbox: box(a), inbox: async () => (await folders(a)).find((f) => f.type === "Inbox")?.id,
+  }));
 
   // New mail reaches the phones (push.ts): everything unread across someone's mailboxes, or null if one failed.
   const push = opts.push;
@@ -573,6 +582,13 @@ export function createLetterboxServer(opts: {
         return send(r === "ok" ? 200 : 502, r === "ok" ? { ok: true } : { error: `Apple refused it (${r})` });
       }
 
+      if (path === "/api/codes" && req.method === "GET") return send(200, { codes: await recentCodes.list(email, codeBoxes(email)) });
+      if (path === "/api/codes/used" && req.method === "POST") {
+        const { key } = await json<{ key?: unknown }>(req);
+        if (typeof key !== "string" || key.length > 1100) return send(400, { error: "bad key" });
+        recentCodes.markUsed(email, key);
+        return send(200, { ok: true });
+      }
       if (path === "/api/folders" && req.method === "GET") {
         return send(200, await Promise.all(mine().map((a) => folders(a).then(
           (list) => ({ account: a.id, folders: list }),

@@ -241,6 +241,17 @@ test("someone else's mailbox stays theirs", async () => {
   assert.deepEqual(await get("/api/messages?account=all&folder=inbox", friend), { messages: [], next: null, errors: [] });
 });
 
+test("codes for Vault: a session is needed, only recent Inbox mail is read, used needs the write header", async () => {
+  assert.equal((await fetch(base + "/api/codes")).status, 401);
+  calls.length = 0;
+  assert.deepEqual(await get("/api/codes", { authorization: "Bearer s-mi" }), { codes: [] }, "the fake mail is from 1970: nothing fresh");
+  assert.ok(calls.includes("a list 10 1") && calls.includes("b list 20 1"), "each mailbox's Inbox");
+  assert.deepEqual(await get("/api/codes", friend), { codes: [] });
+  assert.equal((await post("/api/codes/used", { key: "x:1" }, { "content-type": "application/json", ...me })).status, 403);
+  assert.equal((await post("/api/codes/used", { key: 5 })).status, 400);
+  assert.equal((await post("/api/codes/used", { key: `${A}:1000` })).status, 200);
+});
+
 test("opens and downloads from the right mailbox", async () => {
   assert.equal((await get(`/api/message?account=${B}&folder=20&id=5`)).html, "<p>b</p>");
   const f = await fetch(`${base}/api/attachment?account=${A}&folder=10&id=5&att=7&name=r%C3%A9sum%C3%A9.pdf`, { headers: me });
