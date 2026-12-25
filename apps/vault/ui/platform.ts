@@ -48,6 +48,13 @@ export async function saveVault(json: string): Promise<void> {
   localStorage.setItem("vault.dev.file", json);
 }
 
+/** Deletes the vault on this device (one without an account, whose password and recovery kit are both lost). */
+export async function removeVault(): Promise<void> {
+  if (tauri) return tauri<void>("remove_vault");
+  if (isWeb) { webStore().removeItem(WEB_FILE); return; }
+  localStorage.removeItem("vault.dev.file");
+}
+
 /** One attempt at XIVLauncher's OTP endpoint. */
 export async function xlSend(code: string, host: string): Promise<boolean> {
   if (tauri) return tauri<boolean>("xl_send", { code, host });

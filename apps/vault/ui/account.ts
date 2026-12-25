@@ -1,5 +1,6 @@
 // The marobotic account and the vault's copy on the server (marobotic.dev/vault). Sign-in is the same
 // account as Hourglass and Jukebox; the vault travels sealed, the server can't open it.
+import { deriveKeys, toBase64 } from "@marobotic/crypto";
 import type { VaultFile } from "../src/vault.ts";
 import { isWeb } from "./platform.ts";
 import { token as captcha } from "./captcha.ts";
@@ -9,6 +10,8 @@ export const SERVER = isWeb ? location.origin : "https://marobotic.dev/vault";
 
 export class Offline extends Error {}
 export class SignInError extends Error {}
+/** The account has not signed in with its key yet: the password goes along this one time. */
+class NeedPassword extends SignInError {}
 
 // ---------------------------------------------------------------- web Vault: this browser's device token
 // Given once the mailed code was typed in here; it skips the code next time and is needed to fetch the
@@ -42,7 +45,7 @@ async function call(method: string, path: string, session?: string, body?: unkno
 
 /** Signed in: the session. Web Vault on a browser it doesn't know yet: a ticket for the mailed code. */
 export type SignedIn = { session: string } | { ticket: string };
-type AuthAnswer = { session?: string; ticket?: string; needCode?: boolean; error?: string; retryIn?: number };
+type AuthAnswer = { session?: string; ticket?: string; needCode?: boolean; error?: string; retryIn?: number; needPassword?: boolean };
 
 const wait = (j: AuthAnswer) => (j.retryIn ? ` Try again in ${j.retryIn < 90 ? `${j.retryIn} seconds` : `${Math.ceil(j.retryIn / 60)} minutes`}.` : "");
 
@@ -60,15 +63,23 @@ async function auth(path: "/auth/login" | "/auth/register", body: Record<string,
   const j = (await r.json().catch(() => ({}))) as AuthAnswer;
   if (r.status >= 500 && r.status !== 503) throw new Offline("marobotic.dev is not answering");
   if (r.ok && j.needCode && j.ticket) return { ticket: j.ticket };
+  if (j.needPassword) throw new NeedPassword(fallback);
   if (!r.ok || !j.session) throw new SignInError((j.error || fallback) + wait(j));
   return { session: j.session };
 }
 
 /** Sign in, or (`create`) make a new marobotic account, the same one Hourglass and Jukebox use: the
  *  session, on the web perhaps a ticket for the mailed code, or a SignInError in the account server's own words. */
-export const start = (email: string, password: string, create = false): Promise<SignedIn> => create
-  ? auth("/auth/register", { email, password }, "That account couldn't be created.")
-  : auth("/auth/login", { email, password }, "That email and password don't match a marobotic account.");
+export async function start(email: string, password: string, create = false): Promise<SignedIn> {
+  // The password stays here: the account knows a key made from it (one way, Argon2id). Accounts from before that
+  // send the password once more, with the key, and never again.
+  const key = toBase64(deriveKeys(email, password).authKey);
+  if (create) return auth("/auth/register", { email, auth: key }, "That account couldn't be created.");
+  const wrong = "That email and password don't match a marobotic account.";
+  try { return await auth("/auth/login", { email, auth: key }, wrong); }
+  catch (e) { if (!(e instanceof NeedPassword)) throw e; }
+  return auth("/auth/login", { email, password, auth: key }, wrong);
+}
 
 const sessionOf = (r: SignedIn) => {
   if ("ticket" in r) throw new SignInError("This sign-in needs the code mailed to you. Open vault.marobotic.dev to finish it.");

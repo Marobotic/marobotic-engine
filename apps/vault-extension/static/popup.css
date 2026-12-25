@@ -113,6 +113,7 @@ form.edit input, form.edit textarea { width: 100%; }
 .gate h1 { margin: 0; font-size: 18px; }
 .gate p { margin: 0 0 6px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .gate input { width: 100%; }
+.gate .kit { padding: 12px; border: 1px solid var(--border); background: var(--surface2); font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; user-select: all; }
 
 /* bottom line */
 .foot { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--border); color: var(--faint); font-size: 11px; }

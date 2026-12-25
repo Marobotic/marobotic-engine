@@ -10,7 +10,7 @@
 import { init, fromBase64, toBase64 } from "@marobotic/crypto";
 import { totp, normalizeEntry, base32Decode, type OtpEntry } from "@marobotic/otp";
 import { importText } from "@marobotic/importers";
-import { Vault, type VaultFile, type Item, type LoginItem, type TotpItem, type PasskeyItem } from "../../vault/src/vault.ts";
+import { LOCAL, OtherKey, Vault, type VaultFile, type Item, type LoginItem, type TotpItem, type PasskeyItem } from "../../vault/src/vault.ts";
 import { codesFor, fillableUrl, loginsFor, siteKey } from "../../vault/src/domains.ts";
 import { generatePassword, hostOf, matchTotp } from "../../vault/src/passwords.ts";
 import { siteOf } from "../../vault/src/icons.ts";
@@ -115,31 +115,71 @@ async function tellTabs(t: "unlocked" | "locked") {
   for (const tab of await chrome.tabs.query({})) if (tab.id !== undefined) chrome.tabs.sendMessage(tab.id, { t }).catch(() => {});
 }
 
-async function signIn(email: string, password: string): Promise<void> {
+/** The vault has a master password of its own, and it wasn't given (or it is wrong). */
+class NeedMaster extends Error {}
+function openFile(f: VaultFile, password: string, master: string | undefined, changed: string): Vault {
+  if (!f.master) { try { return Vault.unlock(f, password); } catch { throw new Error(changed); } }
+  if (!master) throw new NeedMaster("");
+  try { return Vault.unlock(f, master); } catch { throw new NeedMaster("That isn't this vault's master password."); }
+}
+const tryOpen = (f: VaultFile, ...passwords: (string | undefined)[]) => {
+  for (const p of passwords) if (p) { try { return Vault.unlock(f, p); } catch { /* the next one */ } }
+  return null;
+};
+
+async function signIn(email: string, password: string, master?: string): Promise<void> {
   email = email.trim().toLowerCase();
   const file = await local.get<VaultFile | null>("file", null);
+  // A vault that is only in this browser is never replaced: it has to be open, and joins the account.
+  const joining = file?.email === LOCAL ? vault : null;
+  if (file?.email === LOCAL && !joining) throw new Error("Unlock the vault in this browser first, then sync it with an account in Settings.");
   const mine = file && file.email === email ? file : null;
+  let got: string;
   try {
-    session = await account.signIn(email, password);
+    got = await account.signIn(email, password);
   } catch (e) {
     if (e instanceof account.Offline && mine) {
-      try { vault = Vault.unlock(mine, password); } catch { throw new Error("That password doesn't open the copy in this browser."); }
+      vault = openFile(mine, password, master, "That password doesn't open the copy in this browser.");
       session = null; synced = "offline";
       return void (await opened(email));
     }
     throw e instanceof account.Offline ? new Error(`${e.message}. Vault needs to sign in once while online.`) : e;
   }
-  const remote = await account.fetchVault(session);
-  if (!remote) throw new Error("This account has no vault yet. Set it up in the Vault app first (it shows your recovery kit).");
-  try { vault = Vault.unlock(remote.file, password); }
-  catch { throw new Error("Your password changed since the vault was sealed. Open it once in the Vault app with your recovery kit."); }
-  rev = remote.rev;
-  if (mine) { try { vault.merge(Vault.unlock(mine, password).toFile().items); } catch { /* an old copy for another password: the server's wins */ } }
+  const remote = await account.fetchVault(got);
+  if (remote) {
+    const v = openFile(remote.file, password, master, "Your password changed since the vault was sealed. Open it once in the Vault app with your recovery kit.");
+    const here = mine && tryOpen(mine, master, password);   // changes made here, also from before the master password
+    if (here) v.takeFrom(here);
+    if (joining) v.takeFrom(joining);
+    vault = v;
+    rev = remote.rev;
+  } else if (joining) {
+    joining.joinAccount(email);
+    rev = 0;
+  } else throw new Error("This account has no vault yet. Set it up in the Vault app first (it shows your recovery kit).");
+  session = got;
   synced = "synced";
   await opened(email);
-  if (mine) void sync();
+  if (mine || joining) void sync();
 }
 
+
+/** A vault without an account, only in this browser. Returns its recovery code, to show once. */
+async function createLocal(password: string): Promise<string> {
+  if (await local.get<VaultFile | null>("file", null)) throw new Error("There is already a vault in this browser.");   // never over another one
+  if (password.length < 10) throw new Error("The master password needs at least 10 characters.");
+  const made = Vault.create(LOCAL, password, { master: true });
+  vault = made.vault; session = null; rev = 0; synced = "offline";
+  await opened(LOCAL);
+  return made.recoveryCode;
+}
+async function unlockLocal(open: (file: VaultFile) => Vault | null) {
+  const file = await local.get<VaultFile | null>("file", null);
+  const v = file?.email === LOCAL ? open(file) : null;
+  if (!v) throw new Error("That password doesn't open this vault.");
+  vault = v; session = null; rev = 0; synced = "offline";
+  await opened(LOCAL);
+}
 
 async function opened(email: string) {
   if (mergeCodesIntoLogins(vault!).size) void sync();   // one entry per account: codes join their logins
@@ -179,6 +219,7 @@ function followApp(force = false) { return bridgeTask(async () => {
   if (!force && Date.now() - lastFollow < 4000) return;
   lastFollow = Date.now();
   const app = await readApp();
+  if ((await local.get<VaultFile | null>("file", null))?.email === LOCAL) return;   // this browser's own vault: the app's never replaces it
   let suppressed = (await mem.get<boolean>("handLocked")) ?? false;
   // The app locked since: its next unlock opens the extension again, as before.
   if (suppressed && app && !app.error && !app.unlocked) { await mem.del("handLocked"); suppressed = false; }
@@ -198,6 +239,7 @@ async function adopt(app: AppState | null): Promise<{ ok: true } | { error: stri
   if (key.length !== 32) return { error: "The Vault app provided an invalid key. Lock and unlock it, then try again." };
   const email = app.email!.trim().toLowerCase();
   const saved = await local.get<VaultFile | null>("file", null);
+  if (saved?.email === LOCAL) return { error: "This browser has a vault of its own. Open it, then sync it with your account in Settings." };
   const mine = saved && saved.email === email ? saved : null;
   let from: VaultFile | null = mine;
   let adoptedSession: string | null = null;
@@ -235,15 +277,17 @@ function sync(): Promise<void> {
   return (syncing ??= (async () => {
     try {
       const remote = await account.fetchVault(session!);
-      if (remote && remote.rev !== rev && vault) { vault.merge(remote.file.items); rev = remote.rev; mergeCodesIntoLogins(vault); }
+      if (remote && remote.rev !== rev && vault) { vault.absorb(remote.file); rev = remote.rev; mergeCodesIntoLogins(vault); }
       for (let i = 0; i < 3 && vault && session; i++) {
-        const r = await account.pushVault(session, rev, vault.toFile());
-        if ("rev" in r) { rev = r.rev; synced = "synced"; break; }
+        const sent = vault.toFile();
+        const r = await account.pushVault(session, rev, sent);
+        if ("rev" in r) { rev = r.rev; vault?.sent(sent); synced = "synced"; break; }
+        vault.absorb(r.conflict.file);
         rev = r.conflict.rev;
-        vault.merge(r.conflict.file.items);
       }
       if (vault) { await local.set({ file: vault.toFile() }); await remember(); }
     } catch (e) {
+      if (e instanceof OtherKey) { await lock(); return; }   // a master password was set elsewhere: sign in again (this copy's changes join then)
       synced = e instanceof account.SignInError ? "signedOut" : "offline";
       if (e instanceof account.SignInError) { session = null; await remember(); }
     } finally {
@@ -604,13 +648,30 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
     case "state": {
       if (vault && session && Date.now() - ((await mem.get<number>("pulled")) ?? 0) > 30_000) { await mem.set({ pulled: Date.now() }); void sync(); }
       const email = vault?.email ?? (await local.get("email", ""));
-      return { state: vault ? "open" : email ? "locked" : "signedOut", email, synced, settings: await settings(), app: appStatus } satisfies State;
+      const file = await local.get<VaultFile | null>("file", null);
+      return { state: vault ? "open" : email ? "locked" : "signedOut", email, local: file?.email === LOCAL, master: !!file?.master, synced, settings: await settings(), app: appStatus } satisfies State;
     }
     case "fromApp": return bridgeTask(async () => {
       await mem.del("handLocked");   // Opening the popup is intent to unlock; page requests never clear this.
       return adopt(await readApp());
     });
-    case "signIn": return bridgeTask(async () => { try { await signIn(m.email, m.password); await chrome.storage.local.remove("viaApp"); return { ok: true }; } catch (e) { return { error: (e as Error).message }; } });
+    case "signIn": return bridgeTask(async () => { try { await signIn(m.email, m.password, m.master); await chrome.storage.local.remove("viaApp"); return { ok: true }; } catch (e) { return { error: (e as Error).message, needMaster: e instanceof NeedMaster }; } });
+    case "createLocal": return bridgeTask(async () => { try { return { ok: true, recovery: await createLocal(m.password) }; } catch (e) { return { error: (e as Error).message }; } });
+    case "unlockLocal": return bridgeTask(async () => { try { await unlockLocal((f) => tryOpen(f, m.password)); return { ok: true }; } catch (e) { return { error: (e as Error).message }; } });
+    case "recoverLocal": return bridgeTask(async () => { try {
+      if (m.next.length < 10) throw new Error("The master password needs at least 10 characters.");
+      await unlockLocal((f) => { const v = Vault.unlockWithRecovery(f, m.code); v.changeMaster(m.next); return v; });
+      return { ok: true };
+    } catch (e) { return { error: (e as Error).message }; } });
+    case "setMaster": {   // set in the app (it needs every device ready); here it can only be changed
+      if (!vault) return { locked: true };
+      if (!vault.hasMaster) return { error: "Set a master password in the Vault app." };
+      if (m.next.length < 10) return { error: "The master password needs at least 10 characters." };
+      if (!vault.opensWith(m.current)) return { error: "The current master password is wrong." };
+      vault.changeMaster(m.next);
+      await save();
+      return { ok: true };
+    }
     case "lock": return bridgeTask(async () => { await mem.set({ handLocked: true }); await lock(); return { ok: true }; });
     case "signOut": return bridgeTask(async () => { await mem.set({ handLocked: true }); await lock(); await chrome.storage.local.remove(["file", "email"]); return { ok: true }; });
     case "sync": await sync(); return { synced };

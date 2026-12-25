@@ -89,41 +89,142 @@ async function start() {
 }
 
 // ------------------------------------------------------------------ sign in
-function signInScreen(error = "") {
+function signInScreen(error = "", mode: "" | "new" | "join" = "", again: { email: string; password: string } | null = null) {
   clearInterval(ticker);
+  if (mode !== "join" && (mode === "new" || st.local)) return ownVaultScreen(error, mode === "new");
   screen++; dirty = () => false; codeRefresh = null; selected = "";
-  const locked = st.state === "locked";
+  const locked = st.state === "locked" && mode !== "join";
+  const master = !!again || (locked && st.master);
   app.replaceChildren(h(`
     <div class="bar"><span class="title">Vault</span>${tabButton()}</div>`), h(`<form class="gate">
       <div class="logo">&#xf023;</div>
-      <h1>${locked ? "Unlock Vault" : "Sign in to Vault"}</h1>
-      <p>${locked ? `Your vault (${esc(st.email ?? "")}) is locked.` : "Your marobotic account, the same one as the Vault app. Your vault opens here in the browser; the server only ever has the sealed copy."}</p>
-      <input id="em" type="email" placeholder="Email" autocomplete="username" required value="${esc(st.email ?? "")}" ${locked ? "hidden" : ""}>
-      <input id="pw" type="password" placeholder="Password" autocomplete="current-password" required>
+      <h1>${mode === "join" ? "Sync with an account" : locked ? "Unlock Vault" : "Sign in to Vault"}</h1>
+      <p>${again ? "This vault has a master password of its own. It stays in this browser." : mode === "join" ? "Sign in with your marobotic account to have this vault on your other devices too. It keeps its master password." : locked ? `Your vault (${esc(st.email ?? "")}) is locked.` : "Your marobotic account, the same one as the Vault app. Your vault opens here in the browser; the server only ever has the sealed copy."}</p>
+      <input id="em" type="email" placeholder="Email" autocomplete="username" required value="${esc(again?.email ?? (mode === "join" ? "" : st.email ?? ""))}" ${locked || again ? "hidden" : ""}>
+      <input id="pw" type="password" placeholder="Password" autocomplete="current-password" required ${again ? `hidden value="${esc(again.password)}"` : ""}>
+      ${master ? `<input id="mp" type="password" placeholder="Master password" autocomplete="off" required>` : ""}
       <div class="err">${esc(error)}</div>
-      ${st.app?.unlocked ? `<button class="primary app-open" type="button" id="fromApp">Open with the Vault app${st.app.email ? ` (${esc(st.app.email)})` : ""}</button>` : ""}
+      ${st.app?.unlocked && mode !== "join" ? `<button class="primary app-open" type="button" id="fromApp">Open with the Vault app${st.app.email ? ` (${esc(st.app.email)})` : ""}</button>` : ""}
       <button class="${st.app?.unlocked ? "" : "primary"}" type="submit">${locked ? "Unlock" : "Sign in"}</button>
       ${locked ? `<button type="button" id="other">Use another account</button>` : ""}
+      ${mode === "join" || again ? `<button type="button" id="cancel">Back</button>` : ""}
+      ${st.state === "signedOut" && !again ? `<button type="button" id="own">Use Vault without an account</button>` : ""}
     </form>`));
   wireTab();
   $("#fromApp")?.addEventListener("click", () => void appOpen());
-  $<HTMLInputElement>(locked || st.email ? "#pw" : "#em").focus();
+  $("#own")?.addEventListener("click", () => signInScreen("", "new"));
+  $("#cancel")?.addEventListener("click", () => void start());
+  $<HTMLInputElement>(again ? "#mp" : mode !== "join" && (locked || st.email) ? "#pw" : "#em").focus();
   $("#other")?.addEventListener("click", async () => { await send({ t: "signOut" }); void start(); });
   $<HTMLFormElement>("form").onsubmit = async (e) => {
     e.preventDefault();
     const b = $<HTMLButtonElement>("button[type=submit]");
     b.disabled = true; b.textContent = "Opening…";
-    const r = await send<{ ok?: boolean; error?: string }>({ t: "signIn", email: $<HTMLInputElement>("#em").value, password: $<HTMLInputElement>("#pw").value });
+    const login = { email: $<HTMLInputElement>("#em").value, password: $<HTMLInputElement>("#pw").value };
+    const mp = $<HTMLInputElement>("#mp")?.value;
+    const r = await send<{ ok?: boolean; error?: string; needMaster?: boolean }>({ t: "signIn", ...login, ...(mp ? { master: mp } : {}) });
     if (r.ok) return void start();
-    signInScreen(r.error ?? "Couldn't sign in.");
+    signInScreen(r.error ?? "Couldn't sign in.", mode, r.needMaster ? login : null);
+  };
+}
+
+/** This browser's own vault, without an account: opened with its master password, or made. */
+function ownVaultScreen(error: string, create: boolean) {
+  screen++; dirty = () => false; codeRefresh = null; selected = "";
+  app.replaceChildren(h(`<div class="bar"><span class="title">Vault</span>${tabButton()}</div>`), h(`<form class="gate">
+      <div class="logo">&#xf023;</div>
+      <h1>${create ? "Vault without an account" : "Unlock Vault"}</h1>
+      <p>${create ? "Your vault stays in this browser and is sent nowhere. If you remove the extension or lose this browser, it is gone, unless you sync it with an account later in Settings." : "This vault is only in this browser."}</p>
+      <input id="pw" type="password" placeholder="Master password" autocomplete="off" required ${create ? 'minlength="10"' : ""}>
+      ${create ? `<input id="pw2" type="password" placeholder="Master password again" autocomplete="off" required>` : ""}
+      <div class="err">${esc(error)}</div>
+      <button class="primary" type="submit">${create ? "Create vault" : "Unlock"}</button>
+      ${create ? `<button type="button" id="cancel">Back</button>` : `<button type="button" id="kitOpen">Use my recovery kit</button>`}
+    </form>`));
+  wireTab();
+  $<HTMLInputElement>("#pw").focus();
+  $("#cancel")?.addEventListener("click", () => signInScreen());
+  $("#kitOpen")?.addEventListener("click", () => kitScreen());
+  $<HTMLFormElement>("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const password = $<HTMLInputElement>("#pw").value;
+    if (create && password !== $<HTMLInputElement>("#pw2").value) { $(".err").textContent = "The passwords do not match."; return; }
+    const b = $<HTMLButtonElement>("button[type=submit]");
+    b.disabled = true; b.textContent = create ? "Creating…" : "Opening…";
+    const r = await send<{ ok?: boolean; error?: string; recovery?: string }>(create ? { t: "createLocal", password } : { t: "unlockLocal", password });
+    if (!r.ok) return ownVaultScreen(r.error ?? "Couldn't open the vault.", create);
+    if (r.recovery) return recoveryScreen(r.recovery);
+    void start();
+  };
+}
+const DELETE_OWN = "Delete the vault in this browser? Every password, code and passkey in it is gone for good.";
+
+function recoveryScreen(code: string) {
+  app.replaceChildren(h(`<div class="bar"><span class="title">Vault</span></div>`), h(`<form class="gate">
+      <h1>Your recovery kit</h1>
+      <p>Write this down and keep it somewhere safe. It is the only way back into this vault if you forget the master password. It is shown once.</p>
+      <div class="kit">${esc(code)}</div>
+      <button type="button" id="copyKit">Copy</button>
+      <button class="primary" type="submit">I have written it down</button>
+    </form>`));
+  $("#copyKit").onclick = () => void copy(code, "Recovery kit");
+  $<HTMLFormElement>("form").onsubmit = (e) => { e.preventDefault(); void start(); };
+}
+
+/** The master password of this browser's own vault is forgotten: the recovery kit, or starting again. */
+function kitScreen(error = "", code = "") {
+  screen++; dirty = () => false;
+  app.replaceChildren(h(`<div class="bar"><span class="title">Vault</span>${tabButton()}</div>`), h(`<form class="gate">
+      <h1>Use your recovery kit</h1>
+      <p>Type the 52 letters from your recovery kit and choose a new master password. Nobody else can open this vault for you.</p>
+      <input id="code" placeholder="Recovery kit" autocomplete="off" required value="${esc(code)}">
+      <input id="mp" type="password" placeholder="New master password" autocomplete="off" minlength="10" required>
+      <div class="err">${esc(error)}</div>
+      <button class="primary" type="submit">Open my vault</button>
+      <button type="button" id="cancel">Back</button>
+      <button type="button" class="danger" id="wipe">Delete this vault and start again</button>
+    </form>`));
+  wireTab();
+  $("#cancel").onclick = () => signInScreen();
+  $("#wipe").onclick = async () => { if (confirm(DELETE_OWN)) { await send({ t: "signOut" }); void start(); } };
+  $<HTMLFormElement>("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const typed = $<HTMLInputElement>("#code").value;
+    const r = await send<{ ok?: boolean; error?: string }>({ t: "recoverLocal", code: typed, next: $<HTMLInputElement>("#mp").value });
+    if (r.ok) return void start();
+    kitScreen(r.error ?? "Couldn't open the vault.", typed);
+  };
+}
+
+function changeMasterScreen(error = "") {
+  screen++; dirty = () => false; codeRefresh = null;
+  app.classList.remove("detail-open");
+  app.replaceChildren(h(`<div class="bar">${backButton()}<span class="title">Master password</span></div>`), h(`<form class="gate">
+      <p>Your other devices ask for the new one the next time they open the vault.</p>
+      <input id="cur" type="password" placeholder="Current master password" autocomplete="off" required>
+      <input id="mp" type="password" placeholder="New master password" autocomplete="off" minlength="10" required>
+      <input id="mp2" type="password" placeholder="Again" autocomplete="off" required>
+      <div class="err">${esc(error)}</div>
+      <button class="primary" type="submit">Change it</button>
+    </form>`));
+  $("#back").onclick = () => void settingsScreen();
+  $<HTMLInputElement>("#cur").focus();
+  $<HTMLFormElement>("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const next = $<HTMLInputElement>("#mp").value;
+    if (next !== $<HTMLInputElement>("#mp2").value) { $(".err").textContent = "The passwords do not match."; return; }
+    const r = await send<{ ok?: boolean; error?: string; locked?: boolean }>({ t: "setMaster", current: $<HTMLInputElement>("#cur").value, next });
+    if (r.locked) return void start();
+    if (!r.ok) return changeMasterScreen(r.error ?? "Couldn't change it.");
+    toast("Master password changed"); void settingsScreen();
   };
 }
 
 // ------------------------------------------------------------------ the lists
 function foot(): HTMLElement {
-  const color = st.synced === "synced" ? "var(--teal)" : "var(--orange)";
-  const label = st.synced === "synced" ? "Synced" : st.synced === "signedOut" ? "Sign in again to sync" : "Offline";
-  const f = h(`<div class="foot"><span class="dot" style="--st:${color}">●</span><span class="who">${esc(st.email ?? "")} · ${label}</span>
+  const color = st.local || st.synced === "synced" ? "var(--teal)" : "var(--orange)";
+  const label = st.local ? "" : st.synced === "synced" ? "Synced" : st.synced === "signedOut" ? "Sign in again to sync" : "Offline";
+  const f = h(`<div class="foot"><span class="dot" style="--st:${color}">●</span><span class="who">${st.local ? "Only in this browser" : `${esc(st.email ?? "")} · ${label}`}</span>
     <button class="icon" id="lock" title="Lock">&#xf023;</button></div>`);
   $("#lock", f).onclick = async () => { await send({ t: "lock" }); void start(); };
   return f;
@@ -455,11 +556,14 @@ async function settingsScreen() {
     h(`<div class="bar">${backButton()}<span class="title">Settings</span>${tabButton()}</div>`),
     h(`<div class="scroll">
       <div class="group">Account</div>
-      <div class="set"><div><b>${esc(st.email ?? "")}</b><span>${st.synced === "synced" ? "Synced with marobotic.dev, on its own: the Vault app doesn't need to be open." : st.synced === "signedOut" ? "Signed out of the server: lock and sign in again to sync." : "Offline: changes sync when you're back online."}</span></div><button id="sync">&#xf021; Sync</button></div>
+      ${st.local ? `<div class="set"><div><b>Only in this browser</b><span>This vault has no account and is sent nowhere. Sign in to have it on your other devices too.</span></div><button id="join">Sync with an account</button></div>`
+        : `<div class="set"><div><b>${esc(st.email ?? "")}</b><span>${st.synced === "synced" ? "Synced with marobotic.dev, on its own: the Vault app doesn't need to be open." : st.synced === "signedOut" ? "Signed out of the server: lock and sign in again to sync." : "Offline: changes sync when you're back online."}</span></div><button id="sync">&#xf021; Sync</button></div>`}
+      ${st.master ? `<div class="set"><div><b>Master password</b><span>This vault opens only with its own password, which never leaves your devices.</span></div><button id="master">Change</button></div>` : ""}
       ${sw("stayUnlocked", "Stay unlocked", "Vault opens by itself when the browser starts again. After Lock, use your password or reopen the popup with the Vault app unlocked.")}
       <div class="set"><div><b>Lock automatically</b><span>After this long without using Vault in this browser.</span></div>
         <select id="lockAfter">${locks.map(([v, l]) => `<option value="${v}" ${s.lockAfter === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-      <div class="set"><div><b>Lock or sign out</b><span>Signing out also removes the sealed copy from this browser.</span></div><button id="lockNow">Lock</button><button class="danger" id="out">Sign out</button></div>
+      ${st.local ? `<div class="set"><div><b>Lock or delete</b><span>Deleting removes this vault for good.</span></div><button id="lockNow">Lock</button><button class="danger" id="out">Delete</button></div>`
+        : `<div class="set"><div><b>Lock or sign out</b><span>Signing out also removes the sealed copy from this browser.</span></div><button id="lockNow">Lock</button><button class="danger" id="out">Sign out</button></div>`}
       <div class="group">Autofill</div>
       ${sw("suggest", "Suggest logins", "Under username and password fields on sites you have logins for.")}
       ${sw("suggestCodes", "Suggest 2FA codes", "Under 2FA code fields, with the code for that site.")}
@@ -481,9 +585,11 @@ async function settingsScreen() {
     await send({ t: "setSettings", settings: { [el.dataset.key as keyof Settings]: el.classList.contains("on") } });
   }));
   $<HTMLSelectElement>("#lockAfter").onchange = (e) => void send({ t: "setSettings", settings: { lockAfter: Number((e.target as HTMLSelectElement).value) } });
-  $("#sync").onclick = async () => { const r = await send<{ synced: string }>({ t: "sync" }); toast(r.synced === "synced" ? "Synced" : "Couldn't sync"); void settingsScreen(); };
+  $("#join")?.addEventListener("click", () => signInScreen("", "join"));
+  $("#master")?.addEventListener("click", () => changeMasterScreen());
+  if ($("#sync")) $("#sync").onclick = async () => { const r = await send<{ synced: string }>({ t: "sync" }); toast(r.synced === "synced" ? "Synced" : "Couldn't sync"); void settingsScreen(); };
   $("#lockNow").onclick = async () => { await send({ t: "lock" }); void start(); };
-  $("#out").onclick = async () => { if (!confirm("Sign out of Vault in this browser?")) return; await send({ t: "signOut" }); void start(); };
+  $("#out").onclick = async () => { if (!confirm(st.local ? DELETE_OWN : "Sign out of Vault in this browser?")) return; await send({ t: "signOut" }); void start(); };
   $("#keys").onclick = () => void chrome.tabs.create({ url: "chrome://extensions/shortcuts" });
   app.querySelectorAll<HTMLElement>("[data-unnever]").forEach((b) => (b.onclick = async () => { await send({ t: "unnever", site: b.dataset.unnever! }); void settingsScreen(); }));
 }

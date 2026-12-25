@@ -32,7 +32,8 @@ export type Detail =
 /** An edited 2FA code (vault/src/codes.ts); an empty `secret` keeps the key. */
 export type CodeInput = { id: string; name: string; issuer: string; account: string; secret: string; digits: number; period: number; algorithm: "SHA1" | "SHA256" | "SHA512"; notes: string };
 export type LoginInput = { id?: string; name: string; username: string; email: string; password: string; urls: string[]; notes: string; otpKey?: string; removeOtp?: boolean; autoSignIn?: boolean };
-export type State = { state: "signedOut" | "locked" | "open"; email?: string; synced?: "synced" | "offline" | "signedOut"; settings: Settings; app?: { unlocked: boolean; email?: string } };
+/** `local`: a vault without an account, only in this browser. `master`: it opens with a password of its own. */
+export type State = { state: "signedOut" | "locked" | "open"; email?: string; local?: boolean; master?: boolean; synced?: "synced" | "offline" | "signedOut"; settings: Settings; app?: { unlocked: boolean; email?: string } };
 
 /** A WebAuthn call from a page, with every binary field as base64url. */
 export type PkCreate = {
@@ -50,7 +51,8 @@ export type Msg =
   | { t: "pkCheck"; kind: "create" | "get"; options: PkCreate | PkGet }
   | { t: "pkCreate"; options: PkCreate } | { t: "pkGet"; options: PkGet; id: string }
   // the popup
-  | { t: "state" } | { t: "fromApp" } | { t: "signIn"; email: string; password: string } | { t: "lock" } | { t: "signOut" } | { t: "sync" }
+  | { t: "state" } | { t: "fromApp" } | { t: "signIn"; email: string; password: string; master?: string } | { t: "createLocal"; password: string } | { t: "unlockLocal"; password: string } | { t: "recoverLocal"; code: string; next: string }
+  | { t: "setMaster"; current: string; next: string } | { t: "lock" } | { t: "signOut" } | { t: "sync" }
   | { t: "list"; q: string; site: boolean } | { t: "item"; id: string } | { t: "saveLogin"; login: LoginInput } | { t: "saveCode"; code: CodeInput } | { t: "delete"; id: string }
   | { t: "pin"; id: string } | { t: "fillTab"; id: string } | { t: "setSettings"; settings: Partial<Settings> }
   | { t: "never" } | { t: "unnever"; site: string } | { t: "generate" };

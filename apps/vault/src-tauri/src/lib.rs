@@ -68,6 +68,19 @@ fn save_vault(app: tauri::AppHandle, json: String) -> Result<(), String> {
     fs::rename(&tmp, &path).map_err(|e| e.to_string())
 }
 
+/// A vault without an account whose password and recovery kit are both lost: deleted, with its older copy.
+#[tauri::command(async)]
+fn remove_vault(app: tauri::AppHandle) -> Result<(), String> {
+    let path = vault_file(&app)?;
+    for p in [path.with_extension("json.bak"), path] {
+        match fs::remove_file(&p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// One attempt at XIVLauncher's OTP endpoint (https://goatcorp.github.io/faq/mobile_otp):
 /// GET http://<host>:4646/ffxivlauncher/<code>. True when it answered 200.
 #[tauri::command(async)]
@@ -794,7 +807,7 @@ pub fn run() {
         });
     builder
         .invoke_handler(tauri::generate_handler![
-            app_version, vault_path, load_vault, save_vault, xl_send, scan_screen, snip_shot, snip_show, snip_decode, snip_done, set_link_handler, take_launch_link, show_window, set_browser_lockdown, browser_lockdown_state, extension_browsers, open_extensions, open_extension_folder,
+            app_version, vault_path, load_vault, save_vault, remove_vault, xl_send, scan_screen, snip_shot, snip_show, snip_decode, snip_done, set_link_handler, take_launch_link, show_window, set_browser_lockdown, browser_lockdown_state, extension_browsers, open_extensions, open_extension_folder,
             unlock_save, unlock_open, unlock_clear, unlock_present,
             stay_save, stay_open, stay_clear, stay_present, bridge_set, bridge_clear, set_desktop_fill, appfill_pick, appfill_code, appfill_save, appfill_hide
         ])

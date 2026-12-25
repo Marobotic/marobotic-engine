@@ -33,7 +33,16 @@ export async function fetchVault(_session: string): Promise<{ rev: number; file:
   return { rev, file };
 }
 
-export async function pushVault(_session: string, _base: number, f: VaultFile): Promise<{ rev: number }> {
+/** Another device sets a master password. */
+(globalThis as { __mockSetMaster?: (pw: string) => void }).__mockSetMaster = (pw) => {
+  const v = Vault.unlock(file!, "test-pass");
+  v.setMaster(pw);
+  file = v.toFile();
+  rev++;
+};
+
+export async function pushVault(_session: string, base: number, f: VaultFile): Promise<{ rev: number } | { conflict: { rev: number; file: VaultFile } }> {
+  if (file && base !== rev) return { conflict: { rev, file } };
   file = f;
   pushes++;
   (globalThis as { __mockPushes?: number }).__mockPushes = pushes;
