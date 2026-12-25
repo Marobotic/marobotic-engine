@@ -10,7 +10,8 @@
 import { init, fromBase64, toBase64 } from "@marobotic/crypto";
 import { totp, normalizeEntry, base32Decode, type OtpEntry } from "@marobotic/otp";
 import { importText } from "@marobotic/importers";
-import { LOCAL, OtherKey, Vault, type VaultFile, type Item, type LoginItem, type TotpItem, type PasskeyItem } from "../../vault/src/vault.ts";
+import { LOCAL, OtherKey, Vault, type VaultFile, type Item, type LoginItem, type TotpItem, type PasskeyItem, type CardItem, type AddressItem } from "../../vault/src/vault.ts";
+import { addressLine, cardExpired, digits, expiryOf, fullName, maskCard, validCard } from "../../vault/src/forms.ts";
 import { codesFor, fillableUrl, loginsFor, siteKey } from "../../vault/src/domains.ts";
 import { generatePassword, hostOf, matchTotp } from "../../vault/src/passwords.ts";
 import { siteOf } from "../../vault/src/icons.ts";
@@ -373,6 +374,96 @@ async function used(id: string) {
   await save();
 }
 
+// ------------------------------------------------------------------ cards and addresses
+type FormRow = Item & { data: CardItem | AddressItem };
+const formItems = (kind: "card" | "address") => (vault?.list(kind) ?? []) as FormRow[];
+/** Cards only on an encrypted page (or this computer's own); addresses wherever Vault fills. */
+const formUrl = (kind: "card" | "address", url: string) => fillableUrl(url) && (kind === "address" || /^(https:|http:\/\/(localhost|127\.0\.0\.1)[:/])/.test(url));
+const formTitle = (d: CardItem | AddressItem) => (d.type === "card" ? maskCard(d) : fullName(d) || d.name);
+const formSub = (d: CardItem | AddressItem) => (d.type === "card" ? [d.name, expiryOf(d) && `expires ${expiryOf(d)}`] : [d.name, addressLine(d)]).filter(Boolean).join(" · ");
+async function formHits(kind: "card" | "address", url: string) {
+  if (!formUrl(kind, url) || !(await settings()).forms) return { hits: [] };
+  if (!vault) return { locked: true, hits: [] };
+  const n = uses(), late = (d: CardItem | AddressItem) => d.type === "card" && cardExpired(d);
+  return { hits: formItems(kind).sort((a, b) => Number(late(a.data)) - Number(late(b.data)) || Number(!!b.data.favorite) - Number(!!a.data.favorite) || (n.get(b.id) ?? 0) - (n.get(a.id) ?? 0))
+    .map((i) => ({ id: i.id, title: formTitle(i.data), sub: formSub(i.data), ...(late(i.data) ? { expired: true } : {}) })) };
+}
+/** Picked on a page: the whole card or address, for that frame, and for the frames beside it from the same site (Stripe
+ *  draws the number, the date and the code each in a frame of its own). */
+async function formPick(id: string, s: chrome.runtime.MessageSender, asked?: number) {
+  const it = vault?.get(id), tab = s.tab?.id, away = asked !== undefined && s.frameId === 0;   // picked in the page's list for one of its frames
+  if (!it || (it.data.type !== "card" && it.data.type !== "address")) return { error: "not for this page" };
+  const frameId = away ? asked : s.frameId ?? 0;
+  const frames = frameId && tab !== undefined ? await chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, func: () => location.href }).catch(() => []) : [];
+  const url = away ? String(frames.find((f) => f.frameId === frameId)?.result ?? "") : s.url ?? "";
+  if (!formUrl(it.data.type, url)) return { error: "not for this page" };
+  void used(id);
+  const data = it.data.type === "card" ? { card: it.data } : { address: it.data }, origin = new URL(url).origin;
+  for (const f of frames) if (f.frameId !== 0 && (away || f.frameId !== frameId) && URL.canParse(String(f.result)) && new URL(String(f.result)).origin === origin) void chrome.tabs.sendMessage(tab!, { t: "formFill", ...data }, { frameId: f.frameId }).catch(() => {});
+  return away ? {} : data;   // the page around the frame gets nothing
+}
+/** A card box in a frame is too low to hold a list (Stripe's is 40 px): the page around it shows it, masked as always. */
+async function formList(s: chrome.runtime.MessageSender, list: { kind: "card" | "address"; hits: unknown[]; locked?: boolean } | null) {
+  if (s.tab?.id === undefined || !s.frameId) return {};
+  await chrome.tabs.sendMessage(s.tab.id, { t: "formListAt", frame: s.frameId, site: new URL(s.url ?? "about:blank").hostname, ...(list ? { kind: list.kind, hits: list.hits, locked: !!list.locked } : { close: true }) }, { frameId: 0 }).catch(() => {});
+  return {};
+}
+const same = (a = "", b = "") => a.replace(/\W+/g, "").toLowerCase() === b.replace(/\W+/g, "").toLowerCase();
+/** What a sent form means for what is saved: nothing to ask, something new, or a card with a new date. */
+function formNews(d: CardItem | AddressItem): { state: "new" | "changed"; row?: FormRow } | null {
+  if (d.type === "card") {
+    if (!validCard(d.number)) return null;
+    const row = formItems("card").find((c) => c.data.type === "card" && digits(c.data.number) === digits(d.number));
+    if (!row) return { state: "new" };
+    const old = row.data as CardItem;
+    return d.month && d.year && (old.month !== d.month || old.year !== d.year) && !cardExpired(d) ? { state: "changed", row } : null;
+  }
+  return formItems("address").some((a) => a.data.type === "address" && same(a.data.line1, d.line1) && (same(a.data.city, d.city) || same(a.data.zip, d.zip))) ? null : { state: "new" };
+}
+type PendingForm = { id: string; url: string; data: CardItem | AddressItem; at: number };
+const formKeyOf = (tabId: number) => `form:${tabId}`;
+async function formSent(tabId: number, url: string, data: CardItem | AddressItem | undefined) {
+  if (!vault || !data || tabId < 0 || !formUrl(data.type, url) || !(await settings()).forms || !(await settings()).offerSave || !formNews(data)) return;
+  if ((await local.get<string[]>("never", [])).includes(siteOfUrl(url))) return;
+  const old = await mem.get<PendingForm>(formKeyOf(tabId));
+  if (old && JSON.stringify(old.data) === JSON.stringify(data)) return;
+  await mem.set({ [formKeyOf(tabId)]: { id: crypto.randomUUID(), url, data, at: Date.now() } satisfies PendingForm });   // memory only, like the vault's key
+  setTimeout(async () => { const o = await pendingForm(tabId); if (o) await chrome.tabs.sendMessage(tabId, { t: "offerSave", ...o }, { frameId: 0 }).catch(() => {}); }, 1200);
+}
+/** What to ask in this tab, on whatever page the shop went on to. */
+async function pendingForm(tabId: number) {
+  const p = await mem.get<PendingForm>(formKeyOf(tabId));
+  if (!p) return null;
+  const news = vault && Date.now() - p.at < PENDING_TTL ? formNews(p.data) : null;
+  if (!news) { await mem.del(formKeyOf(tabId)); return null; }
+  return { id: p.id, site: siteOfUrl(p.url), username: formTitle(p.data), sub: p.data.type === "card" ? "The security code isn't saved" : addressLine(p.data), form: p.data.type, state: news.state, until: p.at + PENDING_TTL };
+}
+async function decideForm(tabId: number, id: string, decision: "save" | "never" | "dismiss") {
+  const p = await mem.get<PendingForm>(formKeyOf(tabId));
+  if (!p || p.id !== id) return null;
+  if (decision === "save" && !vault) return { locked: true };
+  await mem.del(formKeyOf(tabId));
+  if (decision === "never") await local.set({ never: [...new Set([...(await local.get<string[]>("never", [])), siteOfUrl(p.url)])] });
+  if (decision !== "save") return { ok: true };
+  const news = formNews(p.data);
+  if (news?.row && p.data.type === "card") vault!.update(news.row.id, { ...(news.row.data as CardItem), month: p.data.month, year: p.data.year });
+  else if (news) vault!.add(p.data);
+  await save();
+  return { saved: "ok" };
+}
+/** From the popup's editor. */
+async function saveForm(id: string | undefined, item: CardItem | AddressItem) {
+  if (item.type === "card") {
+    if (!validCard(item.number)) return { error: "That card number isn't right: check the digits." };
+    item = { ...item, number: digits(item.number), cvc: digits(item.cvc ?? "") || undefined };
+  } else if (!item.line1.trim() && !item.first.trim() && !item.last.trim()) return { error: "Give it a name or a street." };
+  const old = id ? vault!.get(id) : undefined;
+  if (id && old?.data.type !== item.type) return { error: "It's gone from the vault." };
+  const kept = old ? vault!.update(old.id, { ...old.data, ...item } as typeof item) : vault!.add(item);
+  await save();
+  return { ok: true, id: kept.id };
+}
+
 async function matches(url: string) {
   if (!fillableUrl(url)) return { logins: [], codes: [], passkeys: [] };
   const s = await settings();
@@ -427,6 +518,8 @@ async function summaries(q: string, siteUrl: string | null): Promise<Summary[]> 
   }
   for (const p of ps) if (hit(`${p.data.rpName ?? ""} ${p.data.rpId} ${p.data.username}`))
     out.push({ id: p.id, kind: "passkey", title: p.data.rpName || p.data.rpId, sub: p.data.username, site: siteKey(p.data.rpId), favorite: p.data.favorite });
+  if (!siteUrl) for (const kind of ["card", "address"] as const) for (const i of formItems(kind)) if (hit(`${formTitle(i.data)} ${formSub(i.data)} ${i.data.type === "card" ? i.data.holder : ""}`))
+    out.push({ id: i.id, kind, title: i.data.name || formTitle(i.data), sub: i.data.type === "card" ? [i.data.name && i.data.name !== maskCard(i.data) ? maskCard(i.data) : i.data.holder, expiryOf(i.data)].filter(Boolean).join(" · ") : `${fullName(i.data)} · ${addressLine(i.data)}`, site: "", favorite: i.data.favorite });
   // This site: the most picked first. All items: by name, the most picked first among the same name.
   const n = (x: Summary) => counts.get(x.id) ?? 0;
   return out.sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || (siteUrl ? n(b) - n(a) : 0) || a.title.localeCompare(b.title) || n(b) - n(a));
@@ -445,6 +538,8 @@ async function detail(id: string): Promise<Detail | { error: string }> {
       name: c.data.label ?? "", service: o.issuer, digits: o.digits, period: o.period, algorithm: o.algorithm, notes: c.data.notes ?? "" };
   }
   if (it.data.type === "passkey") { const p = it.data; return { kind: "passkey", id, rpId: p.rpId, rpName: p.rpName || p.rpId, username: p.username, displayName: p.displayName ?? "", created: p.created, site: siteKey(p.rpId) }; }
+  if (it.data.type === "card") return { kind: "card", id, item: it.data, favorite: it.data.favorite };
+  if (it.data.type === "address") return { kind: "address", id, item: it.data, favorite: it.data.favorite };
   return { error: "not shown here" };
 }
 
@@ -635,8 +730,13 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
     case "mailUse": return vault && fillableUrl(url) ? mailUse(url, s.tab, m.key, m.what) : { error: "locked" };
     case "submitted": return saveInOrder(() => submitted(tabId, url, m.username, m.password));
     case "lastUser": return saveInOrder(() => mem.set({ [`user:${tabId}`]: { username: m.username.trim(), site: siteKey(url), at: Date.now() } }));
-    case "pending": { const p = s.frameId === 0 && url ? await saveInOrder(() => currentPending(tabId, url)) : undefined; return p ? offerOf(p) : null; }
-    case "save": return saveInOrder(() => decide(tabId, m.id, m.decision));
+    case "pending": { const p = s.frameId === 0 && url ? await saveInOrder(() => currentPending(tabId, url)) : undefined; return p ? offerOf(p) : s.frameId === 0 ? pendingForm(tabId) : null; }
+    case "save": return saveInOrder(async () => (await decideForm(tabId, m.id, m.decision)) ?? decide(tabId, m.id, m.decision));
+    case "forms": return formHits(m.kind, url);
+    case "formPick": return formPick(m.id, s, m.frame);
+    case "formList": return formList(s, m);
+    case "formListClose": return formList(s, null);
+    case "formSent": return saveInOrder(async () => { await formSent(tabId, url, m.card); if (!m.card) await formSent(tabId, url, m.address); });
     case "autoLogin": return s.frameId === 0 ? autoLoginFor(tabId, url) : { id: null };
     case "openPopup": try { await chrome.action.openPopup(); return { ok: true }; } catch { return { ok: false }; }
     case "pkCheck": return pkCheck(m.kind, m.options, s);
@@ -687,6 +787,7 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
     }
     case "item": return vault ? detail(m.id) : { locked: true };
     case "saveLogin": return vault ? saveLogin(m.login) : { locked: true };
+    case "saveForm": return vault ? saveForm(m.id, m.item) : { locked: true };
     case "saveCode": {
       if (!vault) return { locked: true };
       const { id, ...edit } = m.code;
@@ -727,7 +828,7 @@ chrome.runtime.onMessage.addListener((m: Msg, s, reply) => {
   handle(m, s).then(reply, (e) => reply({ error: String((e as Error)?.message ?? e) }));
   return true;
 });
-chrome.tabs.onRemoved.addListener((id) => void mem.del([`pending:${id}`, `user:${id}`, `signin:${id}`]));
+chrome.tabs.onRemoved.addListener((id) => void mem.del([`form:${id}`, `pending:${id}`, `user:${id}`, `signin:${id}`]));
 chrome.commands.onCommand.addListener(async (cmd) => {
   if (cmd !== "fill-login") return;
   const tab = await activeTab();
