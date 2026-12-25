@@ -519,7 +519,7 @@ async function summaries(q: string, siteUrl: string | null): Promise<Summary[]> 
   for (const p of ps) if (hit(`${p.data.rpName ?? ""} ${p.data.rpId} ${p.data.username}`))
     out.push({ id: p.id, kind: "passkey", title: p.data.rpName || p.data.rpId, sub: p.data.username, site: siteKey(p.data.rpId), favorite: p.data.favorite });
   if (!siteUrl) for (const kind of ["card", "address"] as const) for (const i of formItems(kind)) if (hit(`${formTitle(i.data)} ${formSub(i.data)} ${i.data.type === "card" ? i.data.holder : ""}`))
-    out.push({ id: i.id, kind, title: i.data.name || formTitle(i.data), sub: i.data.type === "card" ? [maskCard(i.data), expiryOf(i.data)].filter(Boolean).join(" · ") : `${fullName(i.data)} · ${addressLine(i.data)}`, site: "", favorite: i.data.favorite });
+    out.push({ id: i.id, kind, title: i.data.name || formTitle(i.data), sub: i.data.type === "card" ? [i.data.name && i.data.name !== maskCard(i.data) ? maskCard(i.data) : i.data.holder, expiryOf(i.data)].filter(Boolean).join(" · ") : `${fullName(i.data)} · ${addressLine(i.data)}`, site: "", favorite: i.data.favorite });
   // This site: the most picked first. All items: by name, the most picked first among the same name.
   const n = (x: Summary) => counts.get(x.id) ?? 0;
   return out.sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || (siteUrl ? n(b) - n(a) : 0) || a.title.localeCompare(b.title) || n(b) - n(a));

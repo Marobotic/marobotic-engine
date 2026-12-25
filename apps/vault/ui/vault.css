@@ -85,6 +85,8 @@ label.lab { color: var(--muted); font: 600 12px var(--mono); letter-spacing: 1.2
 .pin { color: var(--gold); font-size: 11px; }
 /* per-entry icon: the site's favicon, or initials until one loads */
 .tile { flex: none; width: 36px; height: 36px; display: grid; place-items: center; font: 700 14px var(--mono); letter-spacing: 0; user-select: none; }
+.tile.wallet { background: var(--border); color: var(--fg); font-weight: 400; font-size: 16px; }
+.empty .pair { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .tile.icon { background: color-mix(in srgb, var(--fg) 92%, var(--bg)); padding: 6px; }
 .tile.icon img { width: 24px; height: 24px; object-fit: contain; display: block; }
 

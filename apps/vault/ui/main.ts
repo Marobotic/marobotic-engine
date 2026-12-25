@@ -3,7 +3,8 @@
 import { init, KDF_V1, toBase64, fromBase64 } from "@marobotic/crypto";
 import { totp, normalizeEntry, base32Decode, type OtpEntry, type Algorithm } from "@marobotic/otp";
 import { importText, importPasswordCsv, type ImportResult } from "@marobotic/importers";
-import { LOCAL, OtherKey, Vault, type VaultFile, type Item, type TotpItem, type LoginItem, type PasskeyItem } from "../src/vault.ts";
+import { LOCAL, OtherKey, Vault, type VaultFile, type Item, type TotpItem, type LoginItem, type PasskeyItem, type CardItem, type AddressItem } from "../src/vault.ts";
+import { addressLine, brandOf, cardExpired, countries, countryName, digits, expiryOf, fullName, groupCard, maskCard, readExpiry, validCard } from "../src/forms.ts";
 import { mergeOfflineCopy } from "../src/reconnect.ts";
 import { ffxivEntries, sendWhenAsked } from "../src/xivlauncher.ts";
 import { ago, fetchMailCodes, markMailUsed, type MailCode } from "../src/mailcodes.ts";
@@ -45,7 +46,7 @@ const lockSaved = localStorage.getItem("vault.lockAfterMin");
 let lockAfterMin = platform.isAndroid ? 0 : lockSaved === null && platform.isWeb ? 15 : Number(lockSaved) || 0;
 let autoXlId = localStorage.getItem("vault.autoXlId") || "";                 // the one FFXIV account auto-sent
 let xlRun: AbortController | null = null;
-let filter: "totp" | "login" = "totp";
+let filter: "totp" | "login" | "wallet" = "totp";
 let pendingLink: string | null = null;                                         // an otpauth:// link waiting for the vault to open
 let linksOn = localStorage.getItem("vault.links") !== "off";                  // Windows: Vault opens otpauth:// links
 let fillAppsOn = localStorage.getItem("vault.fillApps") !== "off";            // Windows: fill logins in other apps
@@ -741,7 +742,11 @@ function recoveryUnlockScreen(sealed: VaultFile, newPassword: string) {
 type TotpRow = Item & { data: TotpItem };
 type LoginRow = Item & { data: LoginItem };
 type PasskeyRow = Item & { data: PasskeyItem };
+type CardRow = Item & { data: CardItem };
+type AddressRow = Item & { data: AddressItem };
 const passkeys = () => (vault?.list("passkey") ?? []) as PasskeyRow[];
+const cards = () => (vault?.list("card") ?? []) as CardRow[];
+const addresses = () => (vault?.list("address") ?? []) as AddressRow[];
 
 /** Every one-time code: 2FA entries, and each login's own code (as a row with the login's id). */
 const otps = () => (vault ? allCodes(vault) : []) as TotpRow[];
@@ -846,7 +851,7 @@ const GEAR = `<svg class="ecosystem-icon" xmlns="http://www.w3.org/2000/svg" vie
 function homeScreen() {
   if (vault && !vault.isLocal) platform.bridge.set(vault.email, toBase64(vault.keyBytes()), session);
   keepBoot();
-  const codes = filter === "totp";
+  const codes = filter === "totp", wallet = filter === "wallet";
   app.replaceChildren(h(`
     <div class="library">
       <aside class="rail" aria-label="Vault">
@@ -861,22 +866,27 @@ function homeScreen() {
       </aside>
       <main class="pane">
         <header class="pane-head">
-          <h1>${codes ? "2FA codes" : "Passwords"}</h1><span class="count" id="libraryCount"></span>
-          <label class="find"><span class="ic" aria-hidden="true">&#xf002;</span><input class="m-field" id="q" type="search" aria-label="Search" placeholder="Search ${codes ? "codes" : "logins"}" value="${esc(query)}" autocomplete="off" spellcheck="false"></label>
-          <button class="m-btn" id="import" type="button" title="Import from another app or a .csv">&#xf019;<span class="lbl"> Import</span></button>
-          <button class="m-btn primary" id="add" type="button" title="${codes ? "Add a 2FA code: scan its QR code or type its setup key" : "New login"}">&#xf067;<span class="lbl"> ${codes ? "Add code" : "New login"}</span></button>
+          <h1>${codes ? "2FA codes" : wallet ? "Wallet" : "Passwords"}</h1><span class="count" id="libraryCount"></span>
+          <label class="find"><span class="ic" aria-hidden="true">&#xf002;</span><input class="m-field" id="q" type="search" aria-label="Search" placeholder="Search ${codes ? "codes" : wallet ? "wallet" : "logins"}" value="${esc(query)}" autocomplete="off" spellcheck="false"></label>
+          <button class="m-btn" id="import" type="button" ${wallet ? "hidden" : ""} title="Import from another app or a .csv">&#xf019;<span class="lbl"> Import</span></button>
+          <button class="m-btn primary" id="add" type="button" title="${codes ? "Add a 2FA code: scan its QR code or type its setup key" : wallet ? "New card or address" : "New login"}">&#xf067;<span class="lbl"> ${codes ? "Add code" : wallet ? "New" : "New login"}</span></button>
         </header>
         <div id="list"></div>
       </main>
     </div>`));
   showVersion(app);
-  $("#add").onclick = () => (filter === "totp" ? addCodeModal() : loginEditor(null));
+  $("#add").onclick = (e) => {
+    if (filter === "totp") return addCodeModal();
+    if (filter === "login") return loginEditor(null);
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    openMenu(r.left, r.bottom + 4, [{ items: [{ label: "New card", icon: "&#xf09d;", onClick: () => cardEditor(null) }, { label: "New address", icon: "&#xf015;", onClick: () => addressEditor(null) }] }]);
+  };
   $("#settings").onclick = () => settingsModal();
   $("#me").onclick = () => settingsModal();
   void showMe($("#me"));
   $("#import").onclick = () => importModal();
   const seg = $("#filter");
-  for (const [v, label, icon] of [["totp", "2FA codes", "&#xf023;"], ["login", "Passwords", "&#xf084;"]] as const) {
+  for (const [v, label, icon] of [["totp", "2FA codes", "&#xf023;"], ["login", "Passwords", "&#xf084;"], ["wallet", "Wallet", "&#xf09d;"]] as const) {
     const b = document.createElement("button");
     b.type = "button";
     b.title = label;
@@ -1276,25 +1286,35 @@ function renderList() {
     (i.data.favorite ? pinned : isFf ? ffRows : rest).push(cached("c" + i.id, `${i.updated}|${isFf}|${isFf && autoXlId === i.id}`, () => codeRow(i, isFf)));
   }
 
+  // Cards and addresses: an expired card goes last.
+  const cs = cards().sort((a, b) => Number(cardExpired(a.data)) - Number(cardExpired(b.data)) || a.data.name.localeCompare(b.data.name)), as = addresses().sort((a, b) => a.data.name.localeCompare(b.data.name));
+  const cardRows: HTMLElement[] = [], addressRows: HTMLElement[] = [];
+  if (filter === "wallet") {
+    for (const i of cs) if (matchesQuery(`${i.data.name} ${i.data.holder} ${maskCard(i.data)}`)) (i.data.favorite ? pinned : cardRows).push(cached("k" + i.id, `${i.updated}|${cardExpired(i.data)}`, () => walletRow(i)));
+    for (const i of as) if (matchesQuery(`${i.data.name} ${fullName(i.data)} ${addressLine(i.data)}`)) (i.data.favorite ? pinned : addressRows).push(cached("a" + i.id, String(i.updated), () => walletRow(i)));
+  }
+
   const mailRows = filter === "totp" && !query.trim() ? mailList.map(mailRow) : [];
-  const total = { totp: ts.length, login: ls.length + ps.length };
+  const total = { totp: ts.length, login: ls.length + ps.length, wallet: cs.length + as.length };
   for (const [k, n] of Object.entries(total)) { const el = document.querySelector(`#filter [data-n=${k}]`); if (el) el.textContent = String(n); }
-  const shown = pinned.length + ffRows.length + rest.length + keys.length;
+  const shown = pinned.length + ffRows.length + rest.length + keys.length + cardRows.length + addressRows.length;
   const count = $("#libraryCount");
   if (count) count.textContent = query.trim() ? `${shown} of ${total[filter]}` : String(total[filter]);
   if (!shown && !mailRows.length) {
     const has = total[filter];
-    const msg = has ? "Nothing matches your search." : filter === "totp" ? "No 2FA codes yet." : "No passwords yet.";
-    const hint = has ? "" : filter === "totp" ? `Scan a QR code${platform.isDesktopApp && !platform.isLinuxApp ? " on your screen" : platform.isMobile ? " with the camera" : ""}, type a setup key, or import from Google Authenticator.` : "Add a login, or import passwords from your browser or another app.";
+    const msg = has ? "Nothing matches your search." : filter === "totp" ? "No 2FA codes yet." : filter === "wallet" ? "No cards or addresses yet." : "No passwords yet.";
+    const hint = has ? "" : filter === "totp" ? `Scan a QR code${platform.isDesktopApp && !platform.isLinuxApp ? " on your screen" : platform.isMobile ? " with the camera" : ""}, type a setup key, or import from Google Authenticator.` : filter === "wallet" ? "Vault's browser extension fills them in checkout and delivery forms, and offers to save new ones." : "Add a login, or import passwords from your browser or another app.";
     list.replaceChildren(h(`<div class="empty"><div>${msg}</div>${hint ? `<div class="faint">${hint}</div>` : ""}
-      ${has ? "" : filter === "totp" ? `<button class="m-btn primary" id="e2">&#xf023; Add 2FA</button>` : `<button class="m-btn primary" id="e1">&#xf084; New login</button>`}</div>`));
+      ${has ? "" : filter === "totp" ? `<button class="m-btn primary" id="e2">&#xf023; Add 2FA</button>` : filter === "wallet" ? `<div class="pair"><button class="m-btn primary" id="e3">&#xf09d; New card</button><button class="m-btn" id="e4">&#xf015; New address</button></div>` : `<button class="m-btn primary" id="e1">&#xf084; New login</button>`}</div>`));
     $("#e1")?.addEventListener("click", () => loginEditor(null));
     $("#e2")?.addEventListener("click", () => addCodeModal());
+    $("#e3")?.addEventListener("click", () => cardEditor(null));
+    $("#e4")?.addEventListener("click", () => addressEditor(null));
     return;
   }
   closeMenu();
   // A section header over each group, once there is more than one.
-  const groups = ([["From your email", mailRows], ["Pinned", pinned], ["FFXIV", ffRows], [filter === "totp" ? "Codes" : "Logins", rest], ["Passkeys", keys]] as const).filter(([, r]) => r.length);
+  const groups = ([["From your email", mailRows], ["Pinned", pinned], ["FFXIV", ffRows], [filter === "totp" ? "Codes" : "Logins", rest], ["Passkeys", keys], ["Cards", cardRows], ["Addresses", addressRows]] as const).filter(([, r]) => r.length);
   const out: Node[] = [];
   for (const [title, rows] of groups) {
     if (groups.length > 1) out.push(h(`<div class="m-section grp">${title}<span class="detail">${rows.length}</span></div>`));
@@ -1367,7 +1387,120 @@ function passkeyRow(i: PasskeyRow): HTMLElement {
   return row;
 }
 
-async function togglePin(i: LoginRow | TotpRow) {
+/** A card or an address: what it is, and a button to copy each part of it. The number shows only its last four digits. */
+function walletRow(i: CardRow | AddressRow): HTMLElement {
+  const d = i.data, card = d.type === "card" ? d : null, a = d.type === "address" ? d : null;
+  const cell = (key: string, icon: string, label: string, title: string) => `<button class="cell" type="button" data-copy="${key}" title="${title}">${icon}<span class="l">${label}</span></button>`;
+  const parts: Record<string, () => void> = card ? {
+    number: () => { void copy(digits(card.number), `Card number copied · ${d.name || brandOf(card.number)} (clears in 30s)`, 30_000); void used([i.id]); },
+    expiry: () => void copy(expiryOf(card), "Expiry date copied"),
+    cvc: () => void copy(card.cvc ?? "", "Security code copied (clears in 30s)", 30_000),
+  } : {
+    address: () => { void copy(postal(a!), "Address copied"); void used([i.id]); },
+    phone: () => void copy(a!.phone ?? "", "Phone number copied"),
+    email: () => void copy(a!.email ?? "", "Email copied"),
+  };
+  const cells = card
+    ? [cell("number", "&#xf09d;", "Number", "Copy the card number (clears in 30s)"), card.month ? cell("expiry", "&#xf073;", expiryOf(card), "Copy the expiry date") : "", card.cvc ? cell("cvc", "&#xf023;", "Code", "Copy the security code (clears in 30s)") : ""]
+    : [cell("address", "&#xf015;", "Address", "Copy the whole address"), a!.phone ? cell("phone", "&#xf095;", "Phone", "Copy the phone number") : "", a!.email ? cell("email", "&#xf0e0;", "Email", "Copy the email") : ""];
+  const row = h(`
+    <div class="item login card">
+      <div class="head">
+        <span class="tile wallet" aria-hidden="true">${card ? "&#xf09d;" : "&#xf015;"}</span>
+        ${card ? whoLines(d.name || maskCard(card), d.name && d.name !== maskCard(card) ? maskCard(card) : card.holder, !!d.favorite, d.name && d.name !== maskCard(card) ? card.holder : "") : whoLines(d.name || fullName(a!), addressLine(a!), !!d.favorite, d.name ? fullName(a!) : "")}
+        <div class="tools">
+          ${card && cardExpired(card) ? `<span class="m-chip kindtag">Expired</span>` : ""}
+          <button class="m-btn subtle compact" type="button" data-edit title="Edit">&#xf044;</button>
+          <button class="m-btn subtle compact" type="button" data-menu title="More">&#xf142;</button>
+        </div>
+      </div>
+      <div class="actions">${cells.join("")}</div>
+    </div>`).firstElementChild as HTMLElement;
+  const edit = () => (d.type === "card" ? cardEditor(i as CardRow) : addressEditor(i as AddressRow));
+  const menu = (x: number, y: number) => openMenu(x, y, [{ title: d.name, items: [{ label: d.favorite ? "Unpin" : "Pin to top", icon: "&#xf08d;", checked: !!d.favorite, onClick: () => void togglePin(i) }, { label: "Edit", icon: "&#xf044;", onClick: edit }] },
+    { items: [{ label: "Delete", icon: "&#xf1f8;", danger: true, onClick: async () => { if (await ask(`Delete ${d.name}? This can't be undone.`)) { vault!.remove(i.id); await save(); renderList(); } } }] }]);
+  row.querySelectorAll<HTMLElement>("[data-copy]").forEach((b) => (b.onclick = () => parts[b.dataset.copy!]!()));
+  row.querySelector<HTMLElement>("[data-edit]")!.onclick = edit;
+  row.querySelector<HTMLElement>("[data-menu]")!.onclick = (e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); menu(r.left, r.bottom + 4); };
+  row.oncontextmenu = (e) => { e.preventDefault(); menu(e.clientX, e.clientY); };
+  return row;
+}
+/** An address the way it goes on a parcel. */
+const postal = (a: AddressItem) => [fullName(a), a.company, a.line1, a.line2, [a.city, a.state, a.zip].filter(Boolean).join(", "), a.country ? countryName(a.country) : ""].filter(Boolean).join("\n");
+
+/** The window both editors share: `read` gives the item, or says what is wrong. */
+function walletEditor(existing: CardRow | AddressRow | null, title: string, fields: string, focus: string, read: (v: (id: string) => string) => CardItem | AddressItem | string): HTMLElement {
+  const back = h(`
+    <div class="backdrop">
+      <form class="m-modal modal wide" autocomplete="off">
+        <header>${title} <button class="m-btn subtle compact" type="button" data-close title="Close">&#xf00d;</button></header>
+        <div class="content">${fields}<div class="fld"><label class="lab" for="notes">Notes</label><textarea id="notes">${esc(existing?.data.notes ?? "")}</textarea></div><div class="result" id="result"></div></div>
+        <footer>
+          ${existing ? `<button class="m-btn danger" type="button" id="del">&#xf1f8; Delete</button>` : ""}
+          <span class="grow"></span>
+          <button class="m-btn" type="button" data-close>Cancel</button>
+          <button class="m-btn primary" type="submit">Save</button>
+        </footer>
+      </form>
+    </div>`).firstElementChild as HTMLElement;
+  document.body.append(back);
+  const close = () => { back.remove(); renderList(); };
+  back.querySelectorAll<HTMLElement>("[data-close]").forEach((b) => (b.onclick = close));
+  back.onclick = (e) => { if (e.target === back) close(); };
+  if (!existing) $<HTMLInputElement>(focus, back).focus();
+  $("#del", back)?.addEventListener("click", async () => {
+    if (!existing || !(await ask(`Delete ${existing.data.name}? This can't be undone.`))) return;
+    vault!.remove(existing.id); await save(); close();
+  });
+  $<HTMLFormElement>("form", back).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const item = read((id) => $<HTMLInputElement>(id, back).value.trim());
+    if (typeof item === "string") { const r = $("#result", back); r.textContent = item; r.classList.add("err"); r.scrollIntoView({ block: "nearest" }); return; }
+    if (existing?.data.favorite) item.favorite = true;
+    if (existing) vault!.update(existing.id, item); else vault!.add(item);
+    await save(); close(); toast(`${item.name} saved`);
+  };
+  return back;
+}
+const fld = (id: string, label: string, value = "", more = "") => `<div class="fld"><label class="lab" for="${id}">${label}</label><input class="m-field" id="${id}" value="${esc(value)}" autocomplete="off" ${more}></div>`;
+
+function cardEditor(existing: CardRow | null) {
+  const d = existing?.data;
+  const back = walletEditor(existing, d ? "Edit card" : "New card", `
+    <div class="fld"><label class="lab" for="number">Card number</label>
+      <div class="pw"><input class="m-field grow" id="number" inputmode="numeric" maxlength="23" value="${esc(d ? maskCard(d) : "")}" autocomplete="off" ${d ? "readonly" : ""}>${d ? `<button class="m-btn compact" type="button" id="show" title="Show and edit">&#xf06e;</button>` : ""}</div></div>
+    ${fld("holder", "Name on card", d?.holder, 'autocapitalize="words"')}
+    <div class="row2">${fld("exp", "Expires", d ? expiryOf(d) : "", 'inputmode="numeric" placeholder="MM/YY" maxlength="7"')}
+      ${fld("cvc", "Security code", d?.cvc, 'inputmode="numeric" type="password" maxlength="4" placeholder="optional"')}</div>
+    ${fld("name", "Name in Vault", d?.name, 'placeholder="e.g. Everyday card"')}`, "#number", (v) => {
+    const number = num.readOnly ? d!.number : digits(num.value), exp = readExpiry(v("#exp")), cvc = digits(v("#cvc"));
+    if (!validCard(number)) return "That card number isn't right. Check the digits.";
+    if (v("#exp") && !exp) return "Type the expiry date as MM/YY.";
+    return { type: "card", name: v("#name") || maskCard({ number } as CardItem), holder: v("#holder"), number, ...(exp ?? {}), ...(cvc ? { cvc } : {}), ...(v("#notes") ? { notes: v("#notes") } : {}) };
+  });
+  const num = $<HTMLInputElement>("#number", back), exp = $<HTMLInputElement>("#exp", back), cvc = $<HTMLInputElement>("#cvc", back);
+  num.oninput = () => { if (num.selectionStart === num.value.length) num.value = groupCard(num.value); };
+  exp.oninput = (e) => { if ((e as InputEvent).inputType !== "deleteContentBackward" && /^\d\d$/.test(exp.value)) exp.value += "/"; };
+  $("#show", back)?.addEventListener("click", (e) => { num.readOnly = false; num.value = groupCard(d!.number); cvc.type = "text"; (e.currentTarget as HTMLElement).remove(); });
+}
+
+function addressEditor(existing: AddressRow | null) {
+  const d = existing?.data, here = d?.country ?? (new Intl.Locale(navigator.language).region ?? "");
+  walletEditor(existing, d ? "Edit address" : "New address", `
+    <div class="row2">${fld("first", "First name", d?.first)}${fld("last", "Last name", d?.last)}</div>
+    ${fld("line1", "Street address", d?.line1)}
+    <div class="row2">${fld("line2", "Apartment, floor", d?.line2, 'placeholder="optional"')}${fld("city", "City", d?.city)}</div>
+    <div class="row2">${fld("state", "State or region", d?.state)}${fld("zip", "Postal code", d?.zip)}</div>
+    <div class="fld"><label class="lab" for="country">Country</label><select class="m-field" id="country"><option value="">Choose</option>${countries().map(([c, n]) => `<option value="${c}" ${c === here ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
+    <div class="row2">${fld("phone", "Phone", d?.phone, 'type="tel"')}${fld("email", "Email", d?.email, 'type="email"')}</div>
+    <div class="row2">${fld("company", "Company", d?.company, 'placeholder="optional"')}${fld("name", "Name in Vault", d?.name, 'placeholder="e.g. Home"')}</div>`, "#first", (v) => {
+    if (!v("#line1") || !v("#city")) return "Type at least the street address and the city.";
+    const more = Object.fromEntries((["company", "line2", "state", "zip", "phone", "email", "notes"] as const).map((k) => [k, v("#" + k)]).filter(([, x]) => x));
+    return { type: "address", name: v("#name") || v("#line1"), first: v("#first"), last: v("#last"), line1: v("#line1"), city: v("#city"), country: v("#country"), ...more };
+  });
+}
+
+async function togglePin(i: Item) {
   const item = vault!.get(i.id)!;      // a login's own code pins the login
   vault!.update(i.id, { ...item.data, favorite: !(item.data as LoginItem).favorite } as LoginItem);
   await save();
@@ -2256,6 +2389,9 @@ setInterval(() => {
     vault.add({ type: "totp", otp: normalizeEntry({ issuer: "Square Enix", account: "maro", secret: "GEZDGNBVGY3TQOJQ" }) });
     vault.add({ type: "totp", otp: normalizeEntry({ issuer: "Square Enix", account: "maro-alt", secret: "MFRGGZDFMZTWQ2LK" }) });
     vault.add({ type: "totp", otp: normalizeEntry({ issuer: "DigitalOcean", account: "someone.with.a.long.address@example.com", secret: "KRSXG5CTMVRXEZLU" }) });
+    vault.add({ type: "card", name: "Everyday", holder: "June Reed", number: "4242424242424242", month: 8, year: 2029, cvc: "123" });
+    vault.add({ type: "card", name: "Old one", holder: "June Reed", number: "5555555555554444", month: 1, year: 2020 });
+    vault.add({ type: "address", name: "Home", first: "June", last: "Reed", line1: "12 Corniche Rd", line2: "Apt 4", city: "Alexandria", state: "Alexandria", zip: "21500", country: "EG", phone: "+20 100 123 4567", email: "june@example.com" });
     // ?dev&many: a big vault, to check Vault stays quick with hundreds of entries.
     if (location.search.includes("many")) for (let n = 0; n < 300; n++) {
       vault.add({ type: "login", name: `Site ${n}`, urls: [`https://site${n}.example`], username: `me${n}`, password: `pw-${n}`, notes: "" });

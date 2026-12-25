@@ -9,3 +9,6 @@ apps/*/src-tauri/target/
 apps/*/src-tauri/gen/*
 # Vault's Android project carries its own code (autofill, links, camera): keep it, minus build output
 !apps/vault/src-tauri/gen/android/
+
+# screenshots the tests take
+apps/vault-extension/e2e/*.png
