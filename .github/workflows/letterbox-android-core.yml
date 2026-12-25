@@ -1,0 +1,34 @@
+# The part of Letterbox's Android app that takes long to build: its library, and the Kotlin files that go with it.
+# The Android project itself isn't in this repo; the app is put together and signed on Maro's machines.
+name: Letterbox Android core
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-linux-android }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: apps/letterbox/src-tauri -> target }
+      - run: npm install && node apps/letterbox/build.mjs
+      - name: Build
+        working-directory: apps/letterbox/src-tauri
+        run: |
+          BIN=$(ls -d "$ANDROID_HOME"/ndk/27.* | sort -V | tail -1)/toolchains/llvm/prebuilt/linux-x86_64/bin
+          OUT="$RUNNER_TEMP/core"; mkdir -p "$OUT/project/app" "$OUT/generated"
+          export CC_aarch64_linux_android="$BIN/aarch64-linux-android24-clang" CXX_aarch64_linux_android="$BIN/aarch64-linux-android24-clang++" AR_aarch64_linux_android="$BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Clink-arg=-landroid -Clink-arg=-llog -Clink-arg=-lOpenSLES -Clink-arg=-Wl,-z,max-page-size=16384"
+          export WRY_ANDROID_PACKAGE=dev.marobotic.letterbox TAURI_ANDROID_PACKAGE_UNESCAPED=dev.marobotic.letterbox WRY_ANDROID_LIBRARY=letterbox_lib
+          export TAURI_ANDROID_PROJECT_PATH="$OUT/project" WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$OUT/generated"
+          cargo build --lib --release --locked --features tauri/custom-protocol --target aarch64-linux-android
+          cp target/aarch64-linux-android/release/libletterbox_lib.so "$OUT/"
+      - uses: actions/upload-artifact@v4
+        with: { name: letterbox-android-core, path: "${{ runner.temp }}/core", if-no-files-found: error }
