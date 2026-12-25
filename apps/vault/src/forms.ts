@@ -50,6 +50,10 @@ export function countryName(code: string, lang = "en"): string {
   try { return new Intl.DisplayNames([lang], { type: "region" }).of(code.toUpperCase()) ?? code; } catch { return code; }
 }
 
+const plain = (s = "") => s.replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
+/** The same place, however it is written: the street, and the city or the postal code. */
+export const sameAddress = (a: AddressItem, b: AddressItem) => plain(a.line1) === plain(b.line1) && (plain(a.city) === plain(b.city) || (!!plain(a.zip) && plain(a.zip) === plain(b.zip)));
+
 /** Every country, by name, for a picker: [code, name]. */
 export function countries(lang = "en"): [string, string][] {
   const names = new Intl.DisplayNames([lang], { type: "region", fallback: "none" }), out: [string, string][] = [];
@@ -68,12 +72,12 @@ const AUTOCOMPLETE: Record<string, FormKey> = {
   name: "name", "given-name": "first", "family-name": "last", organization: "company", "street-address": "line1", "address-line1": "line1", "address-line2": "line2",
   "address-level2": "city", "address-level1": "state", "postal-code": "zip", country: "country", "country-name": "country", tel: "phone", "tel-national": "phone", email: "email",
 };
-const NEVER = /search|coupon|promo|voucher|gift|loyalty|reward|discount|captcha|quantity|\bqty\b|user ?name|password|\bip address\b|web ?site|\burl\b|subject|message|comment|referr/;
+const NEVER = /search|coupon|promo|voucher|gift|loyalty|reward|discount|captcha|quantity|\bqty\b|user ?name|password|\b(ip|mac|wallet|bitcoin|btc|eth|crypto|server) address\b|\b(id|identity|insurance|sim|member|membership|library|student|health|medicare) card\b|web ?site|\burl\b|subject|message|comment|referr/;
 const EXPIRY = /\bexp|expir|valid (thru|until|to)|gueltig|gultig|caduc|venc|scaden|validade|انتهاء/;
 const RULES: [FormKey, RegExp][] = [
-  ["ccCvc", /\b(cvc|cvv|cvn|csc|cid)\d?\b|card (verification|security|code)|verification (value|number)|رمز (الامان|الأمان)/],
-  ["ccMonth", /\b(cc|card|exp\w*) ?(exp\w* )?(month|mm|mois|monat|mes)\b/],
-  ["ccYear", /\b(cc|card|exp\w*) ?(exp\w* )?(year|yy|yyyy|annee|jahr|ano)\b/],
+  ["ccCvc", /\b(cvc|cvv|cvn|csc)\d?\b|card (verification|security|code)|verification value|رمز (الامان|الأمان)/],
+  ["ccMonth", /\b(cc|card|exp|expir\w*) ?(exp\w* )?(month|mm|mois|monat|mes)\b/],
+  ["ccYear", /\b(cc|card|exp|expir\w*) ?(exp\w* )?(year|yy|yyyy|annee|jahr|ano)\b/],
   ["ccExp", /\b(cc|card) ?exp|expir(y|ation|es)|\bexp ?date\b|\bmm ?\/ ?(yy|yyyy|aa|jj)\b|valid (thru|until)|انتهاء/],
   ["ccName", /name on (the |your )?card|card ?holder|holder ?name|\bcc ?name\b|\bcard ?name\b|titulaire|karteninhaber|titular|حامل البطاقة/],
   ["ccNumber", /\b(card|cc|credit ?card|debit ?card) ?(number|num|no|nr)\b|\bcard ?number|cardnumber|kartennummer|numero de (la )?(carte|tarjeta)|numero (do )?cartao|رقم البطاقة/],
@@ -91,7 +95,7 @@ const RULES: [FormKey, RegExp][] = [
   ["name", /\bfull ?name\b|\byour name\b|\brecipient\b|\b(ship|bill|delivery|contact)\w* (to )?name\b|^name\b|\bname$|الاسم/],
 ];
 /** "billingAddress_line1" -> "billing address line1", without accents. */
-const words = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1 $2").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[_\-.[\]:*#]+/g, " ").replace(/\s+/g, " ").trim();
+const words = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1 $2").normalize("NFD").replace(/[\u0300-\u036f\u0653-\u0655]/g, "").toLowerCase().replace(/[_\-.[\]:*#]+/g, " ").replace(/\s+/g, " ").trim();
 
 /** `own`: the field's name, id, placeholder and label, each on its own. */
 export function fieldKey(autocomplete: string, own: string[]): FormKey | null {
@@ -100,7 +104,7 @@ export function fieldKey(autocomplete: string, own: string[]): FormKey | null {
   if (said) return said;
   if (tokens.some((t) => ["one-time-code", "username", "current-password", "new-password"].includes(t))) return null;
   const texts = own.map(words).filter(Boolean);
-  if (texts.some((t) => NEVER.test(t))) return null;
+  if (texts.some((t) => NEVER.test(t) || /\baddr(ess)? ?(line)? ?[3-9]\b/.test(t))) return null;   // a third address line stays empty: it is not the street again
   for (const [key, re] of RULES) if (texts.some((t) => re.test(t))) {
     if (key === "line1" && texts.some((t) => /\be ?mail\b/.test(t))) return "email";
     if (key === "country" && texts.some((t) => /country ?(calling )?code|dial/.test(t))) return null;   // the +20 in front of a phone number

@@ -55,7 +55,7 @@ export type Msg =
   | { t: "mailCodes" } | { t: "mailUse"; key: string; what: "code" | "link" }
   | { t: "submitted"; username: string; password: string } | { t: "lastUser"; username: string }
   | { t: "pending" } | { t: "save"; id: string; decision: "save" | "never" | "dismiss" } | { t: "autoLogin" } | { t: "openPopup" } | { t: "settings" }
-  | { t: "forms"; kind: "card" | "address" } | { t: "formPick"; id: string; frame?: number } | { t: "formList"; kind: "card" | "address"; hits: FormHit[]; locked?: boolean } | { t: "formListClose" } | { t: "formSent"; card?: CardItem; address?: AddressItem }
+  | { t: "forms"; kind: "card" | "address" } | { t: "formPick"; id: string; doc?: string } | { t: "formList"; kind: "card" | "address"; hits: FormHit[]; locked?: boolean } | { t: "formListClose" } | { t: "formSent"; card?: CardItem; address?: AddressItem }
   | { t: "pkCheck"; kind: "create" | "get"; options: PkCreate | PkGet }
   | { t: "pkCreate"; options: PkCreate } | { t: "pkGet"; options: PkGet; id: string }
   // the popup

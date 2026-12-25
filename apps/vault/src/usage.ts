@@ -1,4 +1,4 @@
-// Which login a person picks most, so it comes first next time (20 Discord accounts: the one used
+// Which login (or card, or address) a person picks most, so it comes first next time (20 Discord accounts: the one used
 // most is on top). Never shown. Each device counts in its own hidden item, synced like any other item
 // (sealed, so the server sees only an id and a time): devices never overwrite each other's counts,
 // and a login's count is the sum over all devices.
@@ -19,7 +19,7 @@ export function useCounts(vault: Vault): Map<string, number> {
  * "" before the first pick); returns it, to keep. Counts of deleted logins are dropped on the way.
  */
 export function recordUse(vault: Vault, mine: string, loginIds: string[]): string {
-  const ids = loginIds.filter((id) => vault.get(id)?.data.type === "login");
+  const ids = loginIds.filter((id) => ["login", "card", "address"].includes(vault.get(id)?.data.type ?? ""));
   if (!ids.length) return mine;
   const old = mine ? vault.get(mine) : undefined;
   const counts: Record<string, number> = {};

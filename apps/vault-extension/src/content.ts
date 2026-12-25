@@ -125,8 +125,27 @@ function getActiveElement(doc: Document = document): Element | null {
 
 const targetOf = (e: Event): EventTarget | null => (e.composedPath && e.composedPath()[0]) || e.target;
 
+/** The password boxes of a scope. Many shops make a card's security code type=password too: that is none, and neither is
+ *  one that only says "Security code" beside a card number (fieldsIn knows). */
+function passwordsIn(scope: ParentNode, all = inputs(scope)): HTMLInputElement[] {
+  const pws = all.filter((i) => i.type === "password");
+  if (!pws.length) return pws;
+  const card = all.some((i) => controlKey(i) === "ccNumber") ? new Set<Element>(fieldsIn(scope).filter((f) => f.key === "ccCvc").map((f) => f.el)) : null;
+  return pws.filter((i) => !card?.has(i) && !isCardKey(controlKey(i) ?? "name"));
+}
+/** "Card number" beside a password and nothing else of a card is how a bank or a library names its sign-in. */
+function signInNumber(el: Control): boolean {
+  const scope = scopeOf(el as HTMLInputElement), all = inputs(scope);
+  return passwordsIn(scope, all).length > 0 && !fieldsIn(scope).some((f) => f.key === "ccExp" || f.key === "ccMonth" || f.key === "ccCvc");
+}
+/** Part of a card, so no sign-in or 2FA field. */
+function cardField(el: Control): boolean {
+  const key = controlKey(el);
+  return !!key && isCardKey(key) && !(key === "ccNumber" && !/\bcc-/.test(el.getAttribute("autocomplete") ?? "") && signInNumber(el));
+}
+
 function isSignup(el: HTMLInputElement): boolean {
-  const pws = inputs(scopeOf(el)).filter((i) => i.type === "password");
+  const pws = passwordsIn(scopeOf(el));
   if (pws.length >= 2) return true;
   const form = el.form;
   return SIGNUP_RE.test(attrs(el)) || SIGNUP_RE.test(form?.getAttribute("action") ?? "") || /sign.?up|register|join|create/i.test(location.pathname);
@@ -144,7 +163,7 @@ function digitBoxes(el: HTMLInputElement): HTMLInputElement[] {
 
 function kindOf(el: EventTarget | null): Kind | null {
   if (!(el instanceof HTMLInputElement) || el.disabled || el.readOnly) return null;
-  if (isCardKey(controlKey(el) ?? "name")) return null;   // a card's security code is no 2FA code
+  if (cardField(el)) return null;   // a card's security code is no 2FA code
   const type = el.type.toLowerCase();
   const ac = (el.getAttribute("autocomplete") ?? "").toLowerCase();
   if (type === "password" && (ac.includes("one-time-code") || OTP_STRONG_RE.test(`${attrs(el)} ${nearText(el)}`))) return "otp";
@@ -167,19 +186,30 @@ const isControl = (n: unknown): n is Control => n instanceof HTMLInputElement ||
  *  visitor doesn't see it asking for. */
 function inSight(el: HTMLElement): boolean {
   if (!visible(el) || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
-  let r: { left: number; top: number; right: number; bottom: number } = el.getBoundingClientRect();
-  // cut down by every box around it that hides what sticks out
-  for (let p = el.parentElement ?? (el.getRootNode() as ShadowRoot).host; p && p !== document.body && p !== document.documentElement; p = p.parentElement ?? (p.getRootNode() as ShadowRoot).host) {
+  const doc = document.documentElement, box = el.getBoundingClientRect();
+  let { left, top, right, bottom } = box, solid = 1, at = "", fixed = false;   // at: how the box looked at last is positioned
+  // cut down by every box around it that hides what sticks out; what can be scrolled to counts as seen
+  for (let p: Element | null | undefined = el; p && p !== document.body && p !== doc; p = p.assignedSlot ?? p.parentElement ?? (p.getRootNode() as ShadowRoot).host) {
     const s = getComputedStyle(p);
-    if (s.position === "fixed") break;
-    if (/hidden|clip/.test(s.overflow + s.overflowX + s.overflowY) || s.clipPath !== "none" || (s.clip !== "auto" && s.clip !== "")) {
-      const b = p.getBoundingClientRect(), gone = s.clipPath !== "none" && /inset\((50|100)%|circle\(0/.test(s.clipPath);
-      r = gone ? { left: 0, top: 0, right: 0, bottom: 0 } : { left: Math.max(r.left, b.left), top: Math.max(r.top, b.top), right: Math.min(r.right, b.right), bottom: Math.min(r.bottom, b.bottom) };
+    solid *= Number(s.opacity) * Number(/opacity\(([\d.]+)\)/.exec(s.filter)?.[1] ?? 1);
+    if (solid < 0.1 || GONE.test(s.clipPath) || /^rect\((0px,? ?){4}\)$/.test(s.clip)) return false;
+    if (p !== el && !/^(inline|contents)$/.test(s.display) && !(at === "absolute" && s.position === "static" && s.transform === "none")) {
+      const b = p.getBoundingClientRect(), cut = (o: string) => s.clipPath !== "none" || /hidden|clip/.test(o), roll = (o: string) => /auto|scroll/.test(o);
+      if (roll(s.overflowY) && bottom - b.top + p.scrollTop > 0) { const h = bottom - top; top = Math.min(Math.max(top, b.top), Math.max(b.top, b.bottom - h)); bottom = Math.min(top + h, b.bottom); }
+      else if (cut(s.overflowY) || roll(s.overflowY)) { top = Math.max(top, b.top); bottom = Math.min(bottom, b.bottom); }
+      if (roll(s.overflowX) && (s.direction === "rtl" || right - b.left + p.scrollLeft > 0)) { const w = right - left; left = Math.min(Math.max(left, b.left), Math.max(b.left, b.right - w)); right = Math.min(left + w, b.right); }
+      else if (cut(s.overflowX) || roll(s.overflowX)) { left = Math.max(left, b.left); right = Math.min(right, b.right); }
     }
+    if (p === el || !(at === "absolute" && s.position === "static")) at = s.position;
+    if (s.position === "fixed") { fixed = true; break; }
   }
-  const doc = document.documentElement;
-  return r.right - r.left >= 8 && r.bottom - r.top >= 8 && r.right + scrollX > 0 && r.bottom + scrollY > 0 && r.left + scrollX < Math.max(doc.scrollWidth, innerWidth);
+  if (right - left < 8 || bottom - top < 8) return false;
+  if (fixed) return right > 0 && bottom > 0 && left < innerWidth && top < innerHeight;   // the page doesn't scroll to it
+  const wide = Math.max(doc.scrollWidth, innerWidth), from = getComputedStyle(doc).direction === "rtl" ? innerWidth - wide : 0;
+  return right + scrollX > from && left + scrollX < from + wide && bottom + scrollY > 0;
 }
+/** Clipped away to nothing (or nearly). */
+const GONE = /inset\(([5-9]\d|100)(\.\d+)?%|(circle|ellipse)\(0|polygon\((0(px|%)? 0(px|%)?(, )?)+\)/;
 function controls(scope: ParentNode): Control[] {
   const out: Control[] = [];
   (function walk(n: ParentNode) {
@@ -197,11 +227,12 @@ function controlKey(el: Control): FormKey | null {
   return fieldKey(el.getAttribute("autocomplete") ?? "", own.some((t) => t.trim()) ? [...own, el.labels?.length ? "" : nearText(input)] : [nearText(input)]) ?? (input.type === "email" ? "email" : null);
 }
 type Field = { el: Control; key: FormKey };
+const CODE_RE = /security.?code|verification/i;
 const fieldsIn = (scope: ParentNode): Field[] => {
   const all = controls(scope).map((el) => ({ el, key: controlKey(el) }));
   // "Security code" says nothing alone; next to a card number it is the card's
   if (all.some((f) => f.key === "ccNumber") && !all.some((f) => f.key === "ccCvc")) {
-    const f = all.find((x) => !x.key && /security.?code|verification/i.test(`${attrs(x.el as HTMLInputElement)} ${nearText(x.el as HTMLInputElement)}`));
+    const f = all.find((x) => !x.key && CODE_RE.test(`${attrs(x.el as HTMLInputElement)} ${nearText(x.el as HTMLInputElement)}`));
     if (f) f.key = "ccCvc";
   }
   return all.filter((f): f is Field => !!f.key);
@@ -212,10 +243,10 @@ const partOf = (el: Element) => (el.getAttribute("autocomplete") ?? "").toLowerC
  *  again or the page names another part. The same key twice in a row is one question ("repeat your email", card boxes). */
 function groupsOf(all: Field[]): Field[][] {
   const groups: Field[][] = [];
-  let seen = new Set<FormKey>(), last: Field | undefined;
+  let seen = new Set<FormKey>(), last: Field | undefined, part = "";
   for (const f of all) {
-    const again = f.key === last?.key, samePart = !last || partOf(f.el) === partOf(last.el);
-    if (!last || !samePart || (seen.has(f.key) && !again)) { groups.push([f]); seen = new Set([f.key]); }
+    const again = f.key === last?.key, own = partOf(f.el), samePart = !own || own === part;   // a field that names no part belongs to the one around it
+    if (!last || !samePart || (seen.has(f.key) && !again)) { groups.push([f]); seen = new Set([f.key]); part = own; }
     else if (!again || f.key === "ccNumber" || f.key === "email" || f.key === "phone") { groups.at(-1)!.push(f); seen.add(f.key); }
     last = f;
   }
@@ -224,13 +255,16 @@ function groupsOf(all: Field[]): Field[][] {
 /** The card or address form a field belongs to, with only its own fields. */
 function formOf(el: Element | null): { kind: "card" | "address"; fields: Field[] } | null {
   if (!isControl(el)) return null;
+  const key = controlKey(el);
+  if (!key && !CODE_RE.test(`${attrs(el as HTMLInputElement)} ${nearText(el as HTMLInputElement)}`)) return null;   // most fields: no look at the whole page
+  if (key === "ccNumber" && !cardField(el)) return null;
   const every = fieldsIn(scopeOf(el as HTMLInputElement)), own = every.find((f) => f.el === el);
   if (!own) return null;
   const card = isCardKey(own.key), fields = groupsOf(every.filter((f) => isCardKey(f.key) === card)).find((g) => g.includes(own));
   if (!fields) return null;
   const kind = formKind(fields.map((f) => f.key));
   if (card) return kind.card || /\bcc-/.test(el.getAttribute("autocomplete") ?? "") ? { kind: "card", fields } : null;   // a frame may hold a single field of the card
-  if (!kind.address || (own.key === "email" && inputs(scopeOf(el as HTMLInputElement)).some((i) => i.type === "password"))) return null;
+  if (!kind.address || (own.key === "email" && passwordsIn(scopeOf(el as HTMLInputElement)).length)) return null;
   return { kind: "address", fields };
 }
 function setControl(el: Control, value: string) {
@@ -258,7 +292,7 @@ function fillFields(fields: Field[], card: CardItem | null, address: AddressItem
   }
 }
 async function fillForm(d: { card?: CardItem; address?: AddressItem }, field?: Control) {
-  const now = () => (field?.isConnected ? formOf(field)?.fields : undefined) ?? fieldsIn(document).filter((f) => isCardKey(f.key) === !!d.card);
+  const now = () => (field?.isConnected ? formOf(field)?.fields : undefined) ?? groupsOf(fieldsIn(document).filter((f) => isCardKey(f.key) === !!d.card))[0] ?? [];
   const card = d.card ?? null, address = d.address ?? null;
   // The country first: shops load that country's states and rename fields after it.
   const country = address && now().find((f) => f.key === "country");
@@ -269,14 +303,14 @@ async function fillForm(d: { card?: CardItem; address?: AddressItem }, field?: C
   if (address?.state && waiting().length) { await sleep(700); fillFields(waiting(), card, address, null); }
 }
 /** In the page: the list for the frame that has the focus. */
-function offerFrame(m: { frame: number; site: string; kind?: "card" | "address"; hits?: FormHit[]; locked?: boolean; close?: boolean }) {
+function offerFrame(m: { doc: string; site: string; kind?: "card" | "address"; hits?: FormHit[]; locked?: boolean; close?: boolean }) {
   const at = getActiveElement();
   if (m.close) { if (boxFor instanceof HTMLIFrameElement) closeBox(); return; }
   if (!(at instanceof HTMLIFrameElement) || !inSight(at) || dismissed === at) return;
   openBox(at, `${m.kind === "card" ? "pay with" : "address"} · ${m.site}`, (add) => {
     if (m.locked) return add(lockedHtml, unlock);
-    for (const h of m.hits ?? []) add(formHtml(h), () => void send({ t: "formPick", id: h.id, frame: m.frame }));
-  });
+    for (const h of m.hits ?? []) add(formHtml(h), () => void send({ t: "formPick", id: h.id, doc: m.doc }));
+  }, true);
 }
 const formHtml = (h: FormHit) => `<div class="txt"><b>${esc(h.title)}</b><span>${esc(h.sub)}</span></div>${h.expired ? `<div class="tag">EXPIRED</div>` : ""}`;
 /** True when the field is a card's or an address's: its list is shown, or there is nothing saved for it. */
@@ -287,14 +321,14 @@ async function offerForm(field: Control, why: "focus" | "click" | "input"): Prom
   const r = await send<{ hits: FormHit[]; locked?: boolean }>({ t: "forms", kind: form.kind }).catch(() => ({ hits: [], locked: false }));
   if (getActiveElement() !== field || Date.now() < quietUntil) return true;
   if (!r.hits.length && !(r.locked && why !== "input")) { closeBox(); return form.kind === "card" || !!field.value; }
-  if (tooLow()) { away = field; void send({ t: "formList", kind: form.kind, hits: r.hits, ...(r.locked ? { locked: true } : {}) }); return true; }
+  if (tooLow()) { if (!document.hasFocus()) return true; away = field; void send({ t: "formList", kind: form.kind, hits: r.hits, ...(r.locked ? { locked: true } : {}) }); return true; }
   openBox(field, form.kind === "card" ? "pay with" : "address", (add) => {
     if (r.locked) return add(lockedHtml, unlock);
     for (const h of r.hits) add(formHtml(h), async () => {
       const d = await send<{ card?: CardItem; address?: AddressItem; error?: string }>({ t: "formPick", id: h.id });
       if (!d.error) await fillForm(d, field);
     });
-  });
+  }, true);
   return true;
 }
 /** What was typed into a payment or address form, when it is sent: maybe worth keeping. */
@@ -337,7 +371,7 @@ function countryCode(name: string): string {
 function userFieldFor(scope: ParentNode, pw?: HTMLInputElement): HTMLInputElement | undefined {
   const all = inputs(scope);
   const before = pw ? all.slice(0, all.indexOf(pw)) : all;
-  return [...before].reverse().find((i) => kindOf(i) === "username") ?? before.reverse().find((i) => ["text", "email", "tel"].includes(i.type) && kindOf(i) !== "otp");
+  return [...before].reverse().find((i) => kindOf(i) === "username") ?? before.reverse().find((i) => ["text", "email", "tel"].includes(i.type) && kindOf(i) !== "otp" && !cardField(i));
 }
 
 /** Typed, the way a person would: frameworks (React, Vue, Angular) see the change. */
@@ -353,8 +387,8 @@ const wantsEmail = (el: HTMLInputElement) => el.type === "email" || /e-?mail/i.t
 
 function fillLogin(username: string, password: string, anchor?: HTMLInputElement, email = "") {
   const scope = anchor ? scopeOf(anchor) : document;
-  let pw = inputs(scope).find((i) => i.type === "password");
-  if (!pw && scope !== document) pw = inputs(document).find((i) => i.type === "password");
+  let pw = passwordsIn(scope)[0];
+  if (!pw && scope !== document) pw = passwordsIn(document)[0];
   let user = anchor && kindOf(anchor) === "username" ? anchor : userFieldFor(scope, pw);
   if (!user && scope !== document) user = userFieldFor(document, pw);
   const name = user && wantsEmail(user) ? email || username : username || email;
@@ -389,7 +423,7 @@ function fillCode(code: string, anchor?: HTMLInputElement) {
 }
 
 function fillNewPassword(pw: string, anchor: HTMLInputElement) {
-  for (const i of inputs(scopeOf(anchor))) if (i.type === "password" && kindOf(i) === "newPassword") setValue(i, pw);
+  for (const i of passwordsIn(scopeOf(anchor))) if (kindOf(i) === "newPassword") setValue(i, pw);
   anchor.focus();
 }
 
@@ -431,14 +465,16 @@ let host: HTMLElement | null = null;
 let root: ShadowRoot;
 function shadow(): ShadowRoot {
   if (!host || !host.isConnected) {
-    host = document.createElement("vault-ui");
+    host = document.createElement("div");   // no element of the page's own making: one could read this shadow root (attachInternals)
     host.style.cssText = "all: initial; position: fixed; inset: 0 auto auto 0; width: 0; height: 0; z-index: 2147483647;";
     root = host.attachShadow({ mode: "closed" });
     const st = document.createElement("style");
     st.textContent = CSS;
     root.append(st);
-    document.documentElement.append(host);
   }
+  // In front of a modal dialog only what is inside it can be seen and clicked.
+  const dialog = getActiveElement()?.closest("dialog:modal") ?? document.documentElement;
+  if (host.parentNode !== dialog) dialog.append(host);
   return root;
 }
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -448,10 +484,14 @@ let boxFor: HTMLElement | null = null;   // the field, or the frame it is in
 /** Set in a frame too low for a list: the field whose list the page around shows. */
 let away: Control | null = null;
 const tooLow = () => window !== top && (innerHeight < 300 || innerWidth < 240);
+/** Whether the list is really on the screen (nothing over it, not see-through, also not the frame it is in): the browser says. */
+let seen = false, seenAt = 0;
+const eye = new IntersectionObserver((es) => { const now = !!(es.at(-1) as IntersectionObserverEntry & { isVisible?: boolean })?.isVisible; if (now && !seen) seenAt = Date.now(); seen = now; }, { threshold: [0, 0.5, 1], trackVisibility: true, delay: 100 } as IntersectionObserverInit);
 let items: { el: HTMLElement; run: () => void }[] = [];
 let sel = -1;
 
 function closeBox() {
+  eye.disconnect(); seen = false;
   box?.remove(); box = null; boxFor = null; items = []; sel = -1;
   if (away) { away = null; void send({ t: "formListClose" }); }
 }
@@ -468,7 +508,8 @@ function place() {
 addEventListener("scroll", place, true);
 addEventListener("resize", place);
 
-function openBox(field: HTMLElement, head: string, build: (add: (html: string, run: () => void) => void, msg: (text: string) => void) => void) {
+const hidden = () => { if (!box || box.querySelector(".msg")) return; const m = document.createElement("div"); m.className = "msg"; m.textContent = "This page covers or fades this list, so nothing was filled. Copy it from Vault in the toolbar."; box.append(m); };
+function openBox(field: HTMLElement, head: string, build: (add: (html: string, run: () => void) => void, msg: (text: string) => void) => void, guard = false) {
   closeBox();
   const r = shadow();
   box = document.createElement("div");
@@ -476,11 +517,13 @@ function openBox(field: HTMLElement, head: string, build: (add: (html: string, r
   box.innerHTML = `<div class="head"><b>&#x1F512;&#xFE0E;</b> Vault · ${esc(head)}</div>`;
   box.addEventListener("mousedown", (e) => e.preventDefault());   // keep the page field focused
   build(
-    (html, run) => {
+    (html, pick) => {
+      // A card or an address goes only where its list can be seen, and not on a click meant for what was there a moment ago.
+      const run = () => { if (!guard || (seen && Date.now() - seenAt > 200)) { quiet(); pick(); } else if (!seen) hidden(); };
       const el = document.createElement("div");
       el.className = "it";
       el.innerHTML = html;
-      el.onclick = (e) => { if (!e.isTrusted) return; quiet(); run(); };   // only a real click: a page can't pick for itself
+      el.onclick = (e) => { if (e.isTrusted) run(); };   // only a real click: a page can't pick for itself
       box!.append(el);
       items.push({ el, run });
     },
@@ -489,6 +532,7 @@ function openBox(field: HTMLElement, head: string, build: (add: (html: string, r
   r.append(box);
   boxFor = field;
   place();
+  if (guard) eye.observe(box);
 }
 
 // ------------------------------------------------------------------ what to offer
@@ -631,11 +675,11 @@ document.addEventListener("input", (e) => {
 let domScan = 0;
 new MutationObserver((records) => {
   const field = getActiveElement();
-  if (!isControl(field) || field === boxFor || !visible(field) || !offers(field)) return;
+  if (!isControl(field) || field === boxFor || !visible(field)) return;
   const changed = records.some((record) => record.type === "attributes"
     ? record.target === field
     : [...record.addedNodes].some((node) => node === field || (node instanceof Element && node.contains(field))));
-  if (!changed) return;
+  if (!changed || !offers(field)) return;
   clearTimeout(domScan);
   domScan = window.setTimeout(() => void offerFor(field, "focus"), 100);
 }).observe(document, {
@@ -658,9 +702,7 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "Enter" && sel >= 0 && items[sel]) {
     e.preventDefault();
     e.stopImmediatePropagation();
-    const run = items[sel]!.run;
-    quiet();
-    run();
+    items[sel]!.run();
   }
 }, true);
 
@@ -748,7 +790,7 @@ window.setTimeout(lookForMailWait, 1200);
 let lastSent = { key: "", at: 0 };
 function captured(scope: ParentNode) {
   capturedForm(scope);
-  const pws = inputs(scope).filter((i) => i.type === "password" && i.value && kindOf(i) !== "otp");
+  const pws = passwordsIn(scope).filter((i) => i.value && kindOf(i) !== "otp");
   if (!pws.length) {
     const user = inputs(scope).find((i) => kindOf(i) === "username" && i.value);
     if (user) void send({ t: "lastUser", username: user.value.trim() });
@@ -825,7 +867,7 @@ chrome.runtime.onMessage.addListener((m: { t: string } & Record<string, string>,
   if (m.t === "vaultPing") { reply({ ok: true }); return; }
   if (m.t === "offerSave" && window === top) offerSave(m as unknown as Offer);
   if (m.t === "formListAt" && window === top) offerFrame(m as unknown as Parameters<typeof offerFrame>[0]);
-  if (m.t === "formFill") void fillForm(m as unknown as { card?: CardItem; address?: AddressItem });   // a frame beside this one, of the same site
+  if (m.t === "formFill") { const f = getActiveElement(); void fillForm(m as unknown as { card?: CardItem; address?: AddressItem }, isControl(f) && formOf(f) ? f : undefined); }   // a frame beside this one, of the same site
   if (m.t === "doFill") {
     quiet();
     const active = getActiveElement();
@@ -877,7 +919,7 @@ async function autoLogin() {
   const r = await send<{ id: string | null }>({ t: "autoLogin" }).catch(() => ({ id: null }));
   if (!r.id) return;
   for (let i = 0; i < 20; i++) {   // up to 5 s for a script-built form
-    const pw = inputs(document).find((x) => x.type === "password" && kindOf(x) === "password" && !x.value);
+    const pw = passwordsIn(document).find((x) => kindOf(x) === "password" && !x.value);
     if (pw) { await fillFrom(r.id, pw, true); return; }
     await sleep(250);
   }

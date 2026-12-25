@@ -11,7 +11,7 @@ import { init, fromBase64, toBase64 } from "@marobotic/crypto";
 import { totp, normalizeEntry, base32Decode, type OtpEntry } from "@marobotic/otp";
 import { importText } from "@marobotic/importers";
 import { LOCAL, OtherKey, Vault, type VaultFile, type Item, type LoginItem, type TotpItem, type PasskeyItem, type CardItem, type AddressItem } from "../../vault/src/vault.ts";
-import { addressLine, cardExpired, digits, expiryOf, fullName, maskCard, validCard } from "../../vault/src/forms.ts";
+import { addressLine, cardExpired, digits, expiryOf, fullName, maskCard, sameAddress, validCard } from "../../vault/src/forms.ts";
 import { codesFor, fillableUrl, loginsFor, siteKey } from "../../vault/src/domains.ts";
 import { generatePassword, hostOf, matchTotp } from "../../vault/src/passwords.ts";
 import { siteOf } from "../../vault/src/icons.ts";
@@ -304,6 +304,7 @@ void followApp(true);   // whenever the worker wakes: open at once if the app is
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   await restored;
   if (alarm.name === "bridge") return void followApp(true);
+  await dropOldForms();
   if (!vault) return;
   const { lockAfter } = await settings();
   const active = (await mem.get<number>("active")) ?? Date.now();
@@ -378,11 +379,14 @@ async function used(id: string) {
 type FormRow = Item & { data: CardItem | AddressItem };
 const formItems = (kind: "card" | "address") => (vault?.list(kind) ?? []) as FormRow[];
 /** Cards only on an encrypted page (or this computer's own); addresses wherever Vault fills. */
-const formUrl = (kind: "card" | "address", url: string) => fillableUrl(url) && (kind === "address" || /^(https:|http:\/\/(localhost|127\.0\.0\.1)[:/])/.test(url));
+const formUrl = (kind: "card" | "address", url: string) => fillableUrl(url) && (kind === "address" || /^(https:|http:\/\/(localhost|127\.0\.0\.1)([:/]|$))/.test(url));
+/** Where a card or address may go: the frame that asks, and the page around it, are both allowed. A sandboxed frame has no
+ *  site of its own ("null"), whatever its address says. */
+const formFrom = (kind: "card" | "address", s: chrome.runtime.MessageSender) => s.origin !== "null" && formUrl(kind, s.url ?? "") && (!s.frameId || formUrl(kind, s.tab?.url ?? ""));
 const formTitle = (d: CardItem | AddressItem) => (d.type === "card" ? maskCard(d) : fullName(d) || d.name);
 const formSub = (d: CardItem | AddressItem) => (d.type === "card" ? [d.name, expiryOf(d) && `expires ${expiryOf(d)}`] : [d.name, addressLine(d)]).filter(Boolean).join(" · ");
-async function formHits(kind: "card" | "address", url: string) {
-  if (!formUrl(kind, url) || !(await settings()).forms) return { hits: [] };
+async function formHits(kind: "card" | "address", s: chrome.runtime.MessageSender) {
+  if (!formFrom(kind, s) || !(await settings()).forms) return { hits: [] };
   if (!vault) return { locked: true, hits: [] };
   const n = uses(), late = (d: CardItem | AddressItem) => d.type === "card" && cardExpired(d);
   return { hits: formItems(kind).sort((a, b) => Number(late(a.data)) - Number(late(b.data)) || Number(!!b.data.favorite) - Number(!!a.data.favorite) || (n.get(b.id) ?? 0) - (n.get(a.id) ?? 0))
@@ -390,25 +394,24 @@ async function formHits(kind: "card" | "address", url: string) {
 }
 /** Picked on a page: the whole card or address, for that frame, and for the frames beside it from the same site (Stripe
  *  draws the number, the date and the code each in a frame of its own). */
-async function formPick(id: string, s: chrome.runtime.MessageSender, asked?: number) {
+async function formPick(id: string, s: chrome.runtime.MessageSender, asked?: string) {
   const it = vault?.get(id), tab = s.tab?.id, away = asked !== undefined && s.frameId === 0;   // picked in the page's list for one of its frames
-  if (!it || (it.data.type !== "card" && it.data.type !== "address")) return { error: "not for this page" };
-  const frameId = away ? asked : s.frameId ?? 0;
-  const frames = frameId && tab !== undefined ? await chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, func: () => location.href }).catch(() => []) : [];
-  const url = away ? String(frames.find((f) => f.frameId === frameId)?.result ?? "") : s.url ?? "";
-  if (!formUrl(it.data.type, url)) return { error: "not for this page" };
+  if (!it || (it.data.type !== "card" && it.data.type !== "address") || !formFrom(it.data.type, s)) return { error: "not for this page" };
+  // The documents as they are now, not the frames: one that went to another page since it asked gets nothing. (Not waiting for frames that never finish loading.)
+  const docs = (away || s.frameId) && tab !== undefined ? await chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, injectImmediately: true, func: () => ({ origin: self.origin, focus: document.hasFocus() }) }).catch(() => []) : [];
+  const to = away ? docs.find((d) => d.documentId === asked && d.result?.focus) : undefined, origin = away ? to?.result?.origin ?? "" : s.origin ?? new URL(s.url!).origin;
+  if (away && !formUrl(it.data.type, origin)) return { error: "not for this page" };
   void used(id);
-  const data = it.data.type === "card" ? { card: it.data } : { address: it.data }, origin = new URL(url).origin;
-  for (const f of frames) if (f.frameId !== 0 && (away || f.frameId !== frameId) && URL.canParse(String(f.result)) && new URL(String(f.result)).origin === origin) void chrome.tabs.sendMessage(tab!, { t: "formFill", ...data }, { frameId: f.frameId }).catch(() => {});
+  const { notes: _notes, ...item } = it.data, data = item.type === "card" ? { card: item } : { address: item };
+  for (const d of docs) if (d.frameId !== 0 && d.documentId !== s.documentId && d.result?.origin === origin) void chrome.tabs.sendMessage(tab!, { t: "formFill", ...data }, { documentId: d.documentId }).catch(() => {});
   return away ? {} : data;   // the page around the frame gets nothing
 }
 /** A card box in a frame is too low to hold a list (Stripe's is 40 px): the page around it shows it, masked as always. */
 async function formList(s: chrome.runtime.MessageSender, list: { kind: "card" | "address"; hits: unknown[]; locked?: boolean } | null) {
   if (s.tab?.id === undefined || !s.frameId) return {};
-  await chrome.tabs.sendMessage(s.tab.id, { t: "formListAt", frame: s.frameId, site: new URL(s.url ?? "about:blank").hostname, ...(list ? { kind: list.kind, hits: list.hits, locked: !!list.locked } : { close: true }) }, { frameId: 0 }).catch(() => {});
+  await chrome.tabs.sendMessage(s.tab.id, { t: "formListAt", doc: s.documentId, site: new URL(s.url ?? "about:blank").hostname, ...(list ? { kind: list.kind, hits: list.hits, locked: !!list.locked } : { close: true }) }, { frameId: 0 }).catch(() => {});
   return {};
 }
-const same = (a = "", b = "") => a.replace(/\W+/g, "").toLowerCase() === b.replace(/\W+/g, "").toLowerCase();
 /** What a sent form means for what is saved: nothing to ask, something new, or a card with a new date. */
 function formNews(d: CardItem | AddressItem): { state: "new" | "changed"; row?: FormRow } | null {
   if (d.type === "card") {
@@ -418,30 +421,36 @@ function formNews(d: CardItem | AddressItem): { state: "new" | "changed"; row?: 
     const old = row.data as CardItem;
     return d.month && d.year && (old.month !== d.month || old.year !== d.year) && !cardExpired(d) ? { state: "changed", row } : null;
   }
-  return formItems("address").some((a) => a.data.type === "address" && same(a.data.line1, d.line1) && (same(a.data.city, d.city) || same(a.data.zip, d.zip))) ? null : { state: "new" };
+  return formItems("address").some((a) => a.data.type === "address" && sameAddress(a.data, d)) ? null : { state: "new" };
 }
-type PendingForm = { id: string; url: string; data: CardItem | AddressItem; at: number };
+type PendingForm = { id: string; url: string; data: CardItem | AddressItem; at: number; dismissed?: boolean };
 const formKeyOf = (tabId: number) => `form:${tabId}`;
-async function formSent(tabId: number, url: string, data: CardItem | AddressItem | undefined) {
-  if (!vault || !data || tabId < 0 || !formUrl(data.type, url) || !(await settings()).forms || !(await settings()).offerSave || !formNews(data)) return;
-  if ((await local.get<string[]>("never", [])).includes(siteOfUrl(url))) return;
+/** Something new was sent: asked about, or already was. The site is the shop's, not its payment frame's ("Never here" on one shop isn't every shop with Stripe). */
+async function formSent(tabId: number, s: chrome.runtime.MessageSender, data: CardItem | AddressItem | undefined): Promise<boolean> {
+  if (!vault || !data || tabId < 0 || !formFrom(data.type, s) || !(await settings()).forms || !(await settings()).offerSave || !formNews(data)) return false;
+  const url = (s.frameId ? s.tab?.url : s.url) ?? "";
+  if ((await local.get<string[]>("never", [])).includes(siteOfUrl(url))) return false;
   const old = await mem.get<PendingForm>(formKeyOf(tabId));
-  if (old && JSON.stringify(old.data) === JSON.stringify(data)) return;
+  if (old && Date.now() - old.at < PENDING_TTL && (data.type === "card" ? old.data.type === "card" && old.data.number === data.number && (old.dismissed || JSON.stringify(old.data) === JSON.stringify(data)) : old.data.type === "address" && sameAddress(old.data, data))) return true;   // sent again on the way out of the page
   await mem.set({ [formKeyOf(tabId)]: { id: crypto.randomUUID(), url, data, at: Date.now() } satisfies PendingForm });   // memory only, like the vault's key
   setTimeout(async () => { const o = await pendingForm(tabId); if (o) await chrome.tabs.sendMessage(tabId, { t: "offerSave", ...o }, { frameId: 0 }).catch(() => {}); }, 1200);
+  return true;
 }
 /** What to ask in this tab, on whatever page the shop went on to. */
 async function pendingForm(tabId: number) {
   const p = await mem.get<PendingForm>(formKeyOf(tabId));
   if (!p) return null;
-  const news = vault && Date.now() - p.at < PENDING_TTL ? formNews(p.data) : null;
+  if (Date.now() - p.at >= PENDING_TTL) { await mem.del(formKeyOf(tabId)); return null; }
+  if (p.dismissed || !vault) return null;   // locked: it can still be saved after unlocking
+  const news = formNews(p.data);
   if (!news) { await mem.del(formKeyOf(tabId)); return null; }
   return { id: p.id, site: siteOfUrl(p.url), username: formTitle(p.data), sub: p.data.type === "card" ? "The security code isn't saved" : addressLine(p.data), form: p.data.type, state: news.state, until: p.at + PENDING_TTL };
 }
 async function decideForm(tabId: number, id: string, decision: "save" | "never" | "dismiss") {
   const p = await mem.get<PendingForm>(formKeyOf(tabId));
-  if (!p || p.id !== id) return null;
+  if (!p || p.id !== id || p.dismissed || Date.now() - p.at >= PENDING_TTL) return null;
   if (decision === "save" && !vault) return { locked: true };
+  if (decision === "dismiss") { await mem.set({ [formKeyOf(tabId)]: { ...p, dismissed: true } }); return { ok: true }; }   // not asked again on the next page
   await mem.del(formKeyOf(tabId));
   if (decision === "never") await local.set({ never: [...new Set([...(await local.get<string[]>("never", [])), siteOfUrl(p.url)])] });
   if (decision !== "save") return { ok: true };
@@ -451,11 +460,16 @@ async function decideForm(tabId: number, id: string, decision: "save" | "never" 
   await save();
   return { saved: "ok" };
 }
+/** Typed cards and addresses nobody answered for are forgotten, also in a tab that stays on its page. */
+async function dropOldForms() {
+  const old = Object.entries(await chrome.storage.session.get(null)).filter(([k, p]) => k.startsWith("form:") && Date.now() - (p as PendingForm).at >= PENDING_TTL).map(([k]) => k);
+  if (old.length) await mem.del(old);
+}
 /** From the popup's editor. */
 async function saveForm(id: string | undefined, item: CardItem | AddressItem) {
   if (item.type === "card") {
     if (!validCard(item.number)) return { error: "That card number isn't right: check the digits." };
-    item = { ...item, number: digits(item.number), cvc: digits(item.cvc ?? "") || undefined };
+    item = { ...item, number: digits(item.number), cvc: digits(item.cvc ?? "") || undefined, month: item.month, year: item.year };   // a cleared date is left out of the message: clear it here
   } else if (!item.line1.trim() && !item.first.trim() && !item.last.trim()) return { error: "Give it a name or a street." };
   const old = id ? vault!.get(id) : undefined;
   if (id && old?.data.type !== item.type) return { error: "It's gone from the vault." };
@@ -732,11 +746,11 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
     case "lastUser": return saveInOrder(() => mem.set({ [`user:${tabId}`]: { username: m.username.trim(), site: siteKey(url), at: Date.now() } }));
     case "pending": { const p = s.frameId === 0 && url ? await saveInOrder(() => currentPending(tabId, url)) : undefined; return p ? offerOf(p) : s.frameId === 0 ? pendingForm(tabId) : null; }
     case "save": return saveInOrder(async () => (await decideForm(tabId, m.id, m.decision)) ?? decide(tabId, m.id, m.decision));
-    case "forms": return formHits(m.kind, url);
-    case "formPick": return formPick(m.id, s, m.frame);
+    case "forms": return formHits(m.kind, s);
+    case "formPick": return formPick(m.id, s, m.doc);
     case "formList": return formList(s, m);
     case "formListClose": return formList(s, null);
-    case "formSent": return saveInOrder(async () => { await formSent(tabId, url, m.card); if (!m.card) await formSent(tabId, url, m.address); });
+    case "formSent": return saveInOrder(async () => { if (!(await formSent(tabId, s, m.card))) await formSent(tabId, s, m.address); });
     case "autoLogin": return s.frameId === 0 ? autoLoginFor(tabId, url) : { id: null };
     case "openPopup": try { await chrome.action.openPopup(); return { ok: true }; } catch { return { ok: false }; }
     case "pkCheck": return pkCheck(m.kind, m.options, s);
