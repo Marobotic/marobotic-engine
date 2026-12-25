@@ -26,6 +26,25 @@ jobs:
           name: letterbox-windows
           path: ~\Documents\Project Exports\Letterbox\Windows\*.exe
           if-no-files-found: error
+      - name: It installs and opens
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $setup = Get-ChildItem "$HOME\Documents\Project Exports\Letterbox\Windows\*-setup.exe" | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs","$env:LOCALAPPDATA\Letterbox" -Recurse -Filter letterbox.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "letterbox.exe is not installed" }
+          Get-Process letterbox -ErrorAction SilentlyContinue | Stop-Process -Force
+          $p = Start-Process $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru; Start-Sleep 15; $p.Refresh()
+          if ($p.HasExited) { throw "it closed by itself: exit $($p.ExitCode)" }
+          "version $($exe.VersionInfo.ProductVersion), window '$($p.MainWindowTitle)', web views $((Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Count)"
+          if (-not $p.MainWindowTitle) { throw "no window" }
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$env:RUNNER_TEMP\opens.png")
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: letterbox-opens, path: "${{ runner.temp }}/opens.png", if-no-files-found: ignore }
   linux:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
