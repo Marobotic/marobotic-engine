@@ -1042,7 +1042,7 @@ function setupModal() {
       ${on ? `<p class="sx-on"><span aria-hidden="true">&#xf00c;</span> AutoFill is on</p>` : ""}
       <h1>${on ? "Vault fills your passwords" : "Let Vault fill your passwords"}</h1>
       <p class="sx-sub">${on ? "One more step if you want only Vault to offer logins: turn off Passwords in Settings."
-        : "Your passwords and passkeys show above the keyboard in apps and Safari. For a 2FA code, tap the key above the keyboard. Every fill asks for Face ID first."}</p>
+        : "Your passwords and passkeys show above the keyboard in apps and Safari. Every fill asks for Face ID first."}</p>
       <div class="sx-rows">
         <p class="sx-cap">${on ? "Settings, General, AutoFill &amp; Passwords" : "How it will look in Settings"}</p>
         <div class="sx-list">${row("Vault", "Passwords, passkeys and codes", true)}${row("Passwords", "Apple's iCloud Keychain", false)}</div>
