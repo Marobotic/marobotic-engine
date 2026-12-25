@@ -17,6 +17,8 @@ jobs:
         run: |
           cat > try.sh <<'S'
           bad=0; adb wait-for-device; adb shell settings put global window_animation_scale 0
+          # A fresh emulator restarts Google Play services once, and Android then ends every app using its fonts: wait for that first.
+          for i in $(seq 24); do a=$(adb shell pidof com.google.android.gms.persistent); sleep 5; [ -n "$a" ] && [ "$a" = "$(adb shell pidof com.google.android.gms.persistent)" ] && n=$((${n:-0}+1)) || n=0; [ $n -ge 9 ] && break; done
           for x in $APPS; do
             IFS='|' read -r pkg old new <<< "$x"
             [ "$old" = - ] || { curl -fsSo old.apk "$old" && adb install old.apk; }
