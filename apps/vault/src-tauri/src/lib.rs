@@ -496,7 +496,7 @@ fn unlock_clear() {
 #[cfg(target_os = "ios")]
 #[tauri::command]
 fn unlock_present() -> bool {
-    quick_unlock::present()
+    unsafe { vault_quick_unlock_present() == 1 }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -529,6 +529,7 @@ extern "C" {
     fn vault_autofill_settings();
     fn vault_autofill_forget();
     fn vault_autofill_take() -> *mut std::os::raw::c_char;
+    fn vault_quick_unlock_present() -> i32;
     fn vault_quick_unlock_open(prompt: *const std::os::raw::c_char, status: *mut i32) -> *mut std::os::raw::c_char;
     fn free(p: *mut std::os::raw::c_void);
 }

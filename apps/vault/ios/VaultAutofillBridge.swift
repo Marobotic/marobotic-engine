@@ -77,6 +77,24 @@ public func vault_autofill_forget() {
 }
 
 // ------------------------------------------------------------------ Face ID unlock of the app itself
+/** 1 = a sign-in is saved for Face ID, 0 = not. Never shows Face ID: without `interactionNotAllowed` iOS asks for a
+ *  scan just to look at a sealed item, so Vault asked twice on opening, and a cancel hid the Face ID button. */
+@_cdecl("vault_quick_unlock_present")
+public func vault_quick_unlock_present() -> Int32 {
+  let ctx = LAContext()
+  ctx.interactionNotAllowed = true
+  let query: [String: Any] = [
+    kSecClass as String: kSecClassGenericPassword,
+    kSecAttrService as String: "dev.marobotic.vault.quick-unlock",
+    kSecAttrAccount as String: "account",
+    kSecReturnAttributes as String: true,
+    kSecUseAuthenticationContext as String: ctx,
+  ]
+  var out: CFTypeRef?
+  let s = SecItemCopyMatching(query as CFDictionary, &out)
+  return s == errSecSuccess || s == errSecInteractionNotAllowed ? 1 : 0
+}
+
 /** One Face ID check, then the saved sign-in (quick_unlock.rs keeps it, service dev.marobotic.vault.quick-unlock) is
  *  read with that same check, so iOS asks once. Waits until Vault is the active app first, and tries again by itself
  *  when iOS cuts the check short while Vault opens (it used to read as a cancel: two scans, Maro 2026-12-14).
