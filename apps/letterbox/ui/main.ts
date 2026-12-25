@@ -4,6 +4,7 @@
 // mailboxes. Talks to server/server.ts (relative URLs on the web, marobotic.dev/letterbox in the app).
 import type { Folder, Summary, Message, Upload, ProviderId as Provider } from "../server/mail.ts";
 import * as platform from "./platform.ts";
+import { appShell } from "../../../packages/ui/app-shell.ts";
 import {
   prefs, savePrefs, REFRESH_CHOICES, signatureOf, signatureBlock, notifyRules, saveNotifyRules, inQuietHours,
 } from "./prefs.ts";
@@ -11,6 +12,8 @@ import {
 type Account = { id: string; email: string; name: string; color: number; provider?: Provider };
 type Mail = Summary & { account: string; body?: Message };
 type Page = { messages: Mail[]; next: string | null; errors: { account: string; error: string }[] };
+
+if (platform.inApp) appShell("#r-body, .plain");
 
 const PAGE = 50;
 const MAX_FILE = 20 * 1024 * 1024;
@@ -1847,7 +1850,7 @@ function letter(html: string, images = true) {
   // line-height, so the lines piled on each other (a Steam sale mail).
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${images ? "https: http: data:" : "data:"}; style-src 'unsafe-inline' https:; font-src https: data:; media-src https: data:">
-<base target="_blank"><style>html{touch-action:pan-x pan-y}*{-webkit-text-size-adjust:100%!important;text-size-adjust:100%!important}body{margin:18px;font:15px/1.5 system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:break-word}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
+<base target="_blank"><style>html{touch-action:pan-x pan-y}*{-webkit-text-size-adjust:100%!important;text-size-adjust:100%!important}a,img{-webkit-touch-callout:none}body{margin:18px;font:15px/1.5 system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:break-word}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
 </head><body>${html}</body></html>`;
 }
 

@@ -394,3 +394,8 @@ details.more > .fld + .row3, details.more > .row3 + .hint { margin-top: 12px; }
 .signin .captcha[data-state="ready"] .cap-status::before { content: "\f00c  "; color: var(--accent); }
 .signin .captcha[data-state="error"] .cap-status { color: var(--danger, #e05a5a); }
 .signin .captcha .cap-frame.no-badge { height: 0; }
+
+/* the app, not a page: the interface isn't text to select, and nothing in it drags or opens the phone's own menu */
+body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input, textarea, .kit { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+img, a { -webkit-user-drag: none; }

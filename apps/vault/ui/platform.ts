@@ -16,6 +16,8 @@ export const isDesktopApp = inApp && !isMobile;
 export const isLinuxApp = isDesktopApp && /Linux/i.test(navigator.userAgent);
 /** Linux: empties the clipboard if it still holds `text`. WebKitGTK lets a page touch it only during a click. */
 export const clearClipboard = (text: string): Promise<void> => tauri!<void>("clipboard_clear_if", { text });
+/** iPhone: on the clipboard for `ms`, then iOS clears it by itself (reading the clipboard to clear it asks "Allow Paste"). */
+export const copyFor = (text: string, ms: number): Promise<void> => tauri!<void>("clipboard_copy_for", { text, seconds: ms / 1000 });
 /** Web Vault: the real site (https), not the app and not a local preview. */
 export const isWeb = !inApp && location.protocol === "https:";
 
