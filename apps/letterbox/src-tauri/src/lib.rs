@@ -4,6 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 
+#[cfg(target_os = "ios")]
+#[path = "../../../../packages/ui/ios/app_shell.rs"]
+mod app_shell;
+
 fn session_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -457,6 +461,9 @@ pub fn run() {
     let builder = builder.plugin(letter_links()).setup(|app| {
         let _ = ios_push::APP.set(app.handle().clone());
         ios_push::boot();
+        if let Some(w) = app.get_webview_window("main") {
+            w.with_webview(|v| app_shell::install(v.inner()))?;
+        }
         Ok(())
     });
     #[cfg(desktop)]

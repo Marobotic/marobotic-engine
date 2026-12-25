@@ -4655,10 +4655,13 @@ dependencies = [
 
 [[package]]
 name = "vault"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
+ "block2",
  "core-foundation",
  "core-foundation-sys",
+ "objc2",
+ "objc2-foundation",
  "rqrr",
  "security-framework-sys",
  "serde",

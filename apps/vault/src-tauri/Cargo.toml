@@ -1,6 +1,6 @@
 [package]
 name = "vault"
-version = "0.3.21"
+version = "0.3.22"
 description = "Vault: encrypted 2FA, passwords and passkeys"
 authors = ["Marobotic"]
 edition = "2021"
@@ -25,6 +25,10 @@ tauri-plugin-single-instance = "2"
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
 security-framework-sys = "2"
+# packages/ui/ios/app_shell.rs (the versions tauri already uses)
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSGeometry", "objc2-core-foundation"] }
 
 [target.'cfg(windows)'.dependencies]
 xcap = "0.9"

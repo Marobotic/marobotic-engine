@@ -1,6 +1,6 @@
 [package]
 name = "letterbox"
-version = "0.1.24"
+version = "0.1.25"
 description = "Letterbox: Marobotic's mail client"
 authors = ["Marobotic"]
 edition = "2021"
@@ -29,6 +29,12 @@ tauri-winrt-notification = "0.8"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = "2"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# packages/ui/ios/app_shell.rs (the versions tauri already uses)
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSGeometry", "objc2-core-foundation"] }
 
 [profile.release]
 codegen-units = 1

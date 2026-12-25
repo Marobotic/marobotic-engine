@@ -20,10 +20,12 @@ import jsQRModule from "jsqr";
 // jsqr is CommonJS with a default export: bundlers and TypeScript disagree on which object that is.
 const jsQR = ((jsQRModule as unknown as { default?: unknown }).default ?? jsQRModule) as unknown as typeof import("jsqr").default;
 import * as platform from "./platform.ts";
+import { appShell } from "../../../packages/ui/app-shell.ts";
 import * as account from "./account.ts";
 import * as captcha from "./captcha.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
+if (platform.inApp) appShell(".kit");
 const app = $("#app");
 /** "this phone", "this PC" or (web Vault) "this browser", for messages about the copy kept here. */
 const here = platform.isWeb ? "this browser" : platform.isMobile ? "this phone" : "this PC";
@@ -831,6 +833,11 @@ async function used(ids: string[]) {
 }
 
 async function copy(text: string, said: string, clearAfter = 0): Promise<boolean> {
+  if (clearAfter && platform.inApp && platform.isIos) {
+    try { await platform.copyFor(text, clearAfter); } catch { toast("Couldn't copy, try again"); return false; }
+    toast(said);
+    return true;
+  }
   try { await navigator.clipboard.writeText(text); } catch { toast("Couldn't copy - the clipboard is busy, try again"); return false; }
   toast(said);
   if (clearAfter) setTimeout(async () => { try { if (platform.isLinuxApp) await platform.clearClipboard(text); else if ((await navigator.clipboard.readText()) === text)await navigator.clipboard.writeText(""); } catch { /* clipboard not readable: leave it */ } }, clearAfter);

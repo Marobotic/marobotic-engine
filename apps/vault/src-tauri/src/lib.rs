@@ -9,6 +9,9 @@ use tauri::{Emitter, Manager};
 
 #[cfg(target_os = "ios")]
 mod quick_unlock;
+#[cfg(target_os = "ios")]
+#[path = "../../../../packages/ui/ios/app_shell.rs"]
+mod app_shell;
 pub mod bridge;
 pub mod stay;
 
@@ -815,6 +818,17 @@ fn clipboard_clear_if(text: String) {
 #[tauri::command]
 fn clipboard_clear_if() {}
 
+/// iPhone: a password or code goes on the clipboard and iOS clears it after `seconds`. The page would have to read the
+/// clipboard to clear it, and that asks "Allow Paste".
+#[cfg(target_os = "ios")]
+#[tauri::command]
+fn clipboard_copy_for(app: tauri::AppHandle, text: String, seconds: f64) -> Result<(), String> {
+    app.run_on_main_thread(move || app_shell::copy(&text, Some(seconds))).map_err(|e| e.to_string())
+}
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+fn clipboard_copy_for() {}
+
 /// The otpauth:// link Vault was started with (Windows), handed to the window once.
 struct LaunchLink(std::sync::Mutex<Option<String>>);
 
@@ -880,6 +894,13 @@ pub fn run() {
     let builder = builder.manage(Snip::default());
     #[cfg(windows)]
     let builder = builder.manage(std::sync::Arc::new(appfill_win::Fill::new()));
+    #[cfg(target_os = "ios")]
+    let builder = builder.setup(|app| {
+        if let Some(w) = app.get_webview_window("main") {
+            w.with_webview(|v| app_shell::install(v.inner()))?;
+        }
+        Ok(())
+    });
     // Starting Vault again (Start menu, shortcut, an otpauth:// link) shows the one already in the tray.
     #[cfg(desktop)]
     let builder = builder
@@ -925,7 +946,7 @@ pub fn run() {
             app_version, vault_path, load_vault, save_vault, remove_vault, xl_send, scan_screen, snip_shot, snip_show, snip_decode, snip_done, set_link_handler, take_launch_link, show_window, set_browser_lockdown, browser_lockdown_state, extension_browsers, open_extensions, open_extension_folder,
             unlock_save, unlock_open, unlock_clear, unlock_present, ios_autofill_set, ios_autofill_state, ios_autofill_settings, ios_autofill_forget, ios_autofill_take,
             stay_save, stay_open, stay_clear, stay_present, bridge_set, bridge_clear, set_desktop_fill, appfill_pick, appfill_code, appfill_save, appfill_hide,
-            clipboard_clear_if
+            clipboard_clear_if, clipboard_copy_for
         ])
         .build(tauri::generate_context!())
         .expect("error while running Vault")

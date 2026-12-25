@@ -1,0 +1,31 @@
+# Builds Vault's Windows installer (the app, the browser extension and its host) and the standalone uninstaller.
+# Run by hand; nothing is published from here.
+name: Vault Windows
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: apps/vault/src-tauri -> target }
+      - run: npm install
+      - name: Native tests
+        working-directory: apps/vault
+        run: node build.mjs; cd src-tauri; cargo test --lib -- bridge
+      - name: Inno Setup
+        shell: pwsh
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Build
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File apps\vault\installer\build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vault-windows
+          path: ~\Documents\Project Exports\Vault\Windows\*.exe
+          if-no-files-found: error
