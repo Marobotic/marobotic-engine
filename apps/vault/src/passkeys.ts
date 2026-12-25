@@ -121,18 +121,23 @@ export async function createPasskey(o: CreateOptions, origin: string, existing: 
 // ------------------------------------------------------------------ signing in with one
 export type GetOptions = { rpId?: string; challenge: Uint8Array; allowCredentials?: { id: Uint8Array }[] };
 
-/** The vault's passkeys a page may use (all of the site's, or only those it asked for). */
+/** A passkey belongs to its whole domain: one made on webtest.example.com is offered on example.com and back.
+ *  The answer is always signed for the page that asked (rpIdFor), so one site's answer is no use on another. */
+export const sameDomain = (a: string, b: string) => registrableDomain(a) === registrableDomain(b);
+
+/** The vault's passkeys a page may use (all of the domain's, or only those it asked for), this address's own first. */
 export function passkeysFor(o: Pick<GetOptions, "rpId" | "allowCredentials">, origin: string, all: PasskeyItem[]): PasskeyItem[] {
   const rpId = rpIdFor(origin, o.rpId);
   const allow = new Set((o.allowCredentials ?? []).map((c) => b64url(c.id)));
-  return all.filter((p) => p.rpId === rpId && (!allow.size || allow.has(p.credentialId)));
+  return all.filter((p) => sameDomain(p.rpId, rpId) && (!allow.size || allow.has(p.credentialId)))
+    .sort((a, b) => Number(b.rpId === rpId) - Number(a.rpId === rpId));
 }
 
 export type Assertion = { credentialId: Uint8Array; clientDataJSON: Uint8Array; authenticatorData: Uint8Array; signature: Uint8Array; userHandle: Uint8Array };
 
 export async function signIn(o: GetOptions, origin: string, p: PasskeyItem): Promise<Assertion> {
   const rpId = rpIdFor(origin, o.rpId);
-  if (p.rpId !== rpId) throw new DOMException("That passkey is for another site", "SecurityError");
+  if (!sameDomain(p.rpId, rpId)) throw new DOMException("That passkey is for another site", "SecurityError");
   const cd = clientData("webauthn.get", o.challenge, origin);
   const ad = await authData(rpId);
   const key = await crypto.subtle.importKey("pkcs8", fromB64url(p.privateKeyPkcs8) as BufferSource, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);

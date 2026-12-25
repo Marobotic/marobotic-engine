@@ -14,6 +14,10 @@ export const isMobile = isAndroid || isIos;
 const iosFill = Boolean(tauri) && isIos;
 /** The Windows app: the screen can be scanned, the browser extension can connect. */
 export const isDesktopApp = inApp && !isMobile;
+/** The Linux app: no screen picker, extension setup or filling other apps there yet. */
+export const isLinuxApp = isDesktopApp && /Linux/i.test(navigator.userAgent);
+/** Linux: empties the clipboard if it still holds `text`. WebKitGTK lets a page touch it only during a click. */
+export const clearClipboard = (text: string): Promise<void> => tauri!<void>("clipboard_clear_if", { text });
 /** Web Vault: the real site (https), not the app and not a local preview. */
 export const isWeb = !inApp && location.protocol === "https:";
 
@@ -48,6 +52,13 @@ export async function saveVault(json: string): Promise<void> {
   if (tauri) return tauri<void>("save_vault", { json });
   if (isWeb) { webStore().setItem(WEB_FILE, json); return; }
   localStorage.setItem("vault.dev.file", json);
+}
+
+/** Deletes the vault on this device (one without an account, whose password and recovery kit are both lost). */
+export async function removeVault(): Promise<void> {
+  if (tauri) return tauri<void>("remove_vault");
+  if (isWeb) { webStore().removeItem(WEB_FILE); return; }
+  localStorage.removeItem("vault.dev.file");
 }
 
 /** One attempt at XIVLauncher's OTP endpoint. */
@@ -113,7 +124,7 @@ export async function showWindow(): Promise<void> {
 // The Rust side watches the app in front, finds its sign-in fields and shows Vault's list next to
 // them. It gets the same list Android gets, and only while the vault is open (memory only).
 export async function setDesktopFill(index: unknown | null): Promise<void> {
-  if (!isDesktopApp) return;
+  if (!isDesktopApp || isLinuxApp) return;
   await tauri!<void>("set_desktop_fill", { json: index ? JSON.stringify(index) : null });
 }
 

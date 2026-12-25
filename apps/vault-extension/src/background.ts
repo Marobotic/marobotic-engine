@@ -10,15 +10,16 @@
 import { init, fromBase64, toBase64 } from "@marobotic/crypto";
 import { totp, normalizeEntry, base32Decode, type OtpEntry } from "@marobotic/otp";
 import { importText } from "@marobotic/importers";
-import { Vault, type VaultFile, type Item, type LoginItem, type TotpItem, type PasskeyItem } from "../../vault/src/vault.ts";
+import { LOCAL, OtherKey, Vault, type VaultFile, type Item, type LoginItem, type TotpItem, type PasskeyItem } from "../../vault/src/vault.ts";
 import { codesFor, fillableUrl, loginsFor, siteKey } from "../../vault/src/domains.ts";
 import { generatePassword, hostOf, matchTotp } from "../../vault/src/passwords.ts";
 import { siteOf } from "../../vault/src/icons.ts";
-import { createPasskey, passkeysFor, rpIdFor, signIn as passkeySignIn, b64url, fromB64url } from "../../vault/src/passkeys.ts";
+import { createPasskey, passkeysFor, rpIdFor, sameDomain, signIn as passkeySignIn, b64url, fromB64url } from "../../vault/src/passkeys.ts";
 import { allCodes, mergeCodesIntoLogins } from "../../vault/src/merge.ts";
 import { recordUse, useCounts } from "../../vault/src/usage.ts";
 import { editCode } from "../../vault/src/codes.ts";
 import * as account from "../../vault/ui/account.ts";
+import { fetchMailCodes, learn, mailFor, markMailUsed, matchedFor, ownMail, type MailCode, type Pairs } from "../../vault/src/mailcodes.ts";
 import { classify, pendingStore, PENDING_TTL, type PendingSave } from "./pending.ts";
 import { askApp, decide as decideBridge, type AppState } from "./bridge.ts";
 import { DEFAULTS, type CodeHit, type Detail, type LoginInput, type Msg, type PkCreate, type PkGet, type Settings, type State, type Summary } from "./messages.ts";
@@ -114,31 +115,71 @@ async function tellTabs(t: "unlocked" | "locked") {
   for (const tab of await chrome.tabs.query({})) if (tab.id !== undefined) chrome.tabs.sendMessage(tab.id, { t }).catch(() => {});
 }
 
-async function signIn(email: string, password: string): Promise<void> {
+/** The vault has a master password of its own, and it wasn't given (or it is wrong). */
+class NeedMaster extends Error {}
+function openFile(f: VaultFile, password: string, master: string | undefined, changed: string): Vault {
+  if (!f.master) { try { return Vault.unlock(f, password); } catch { throw new Error(changed); } }
+  if (!master) throw new NeedMaster("");
+  try { return Vault.unlock(f, master); } catch { throw new NeedMaster("That isn't this vault's master password."); }
+}
+const tryOpen = (f: VaultFile, ...passwords: (string | undefined)[]) => {
+  for (const p of passwords) if (p) { try { return Vault.unlock(f, p); } catch { /* the next one */ } }
+  return null;
+};
+
+async function signIn(email: string, password: string, master?: string): Promise<void> {
   email = email.trim().toLowerCase();
   const file = await local.get<VaultFile | null>("file", null);
+  // A vault that is only in this browser is never replaced: it has to be open, and joins the account.
+  const joining = file?.email === LOCAL ? vault : null;
+  if (file?.email === LOCAL && !joining) throw new Error("Unlock the vault in this browser first, then sync it with an account in Settings.");
   const mine = file && file.email === email ? file : null;
+  let got: string;
   try {
-    session = await account.signIn(email, password);
+    got = await account.signIn(email, password);
   } catch (e) {
     if (e instanceof account.Offline && mine) {
-      try { vault = Vault.unlock(mine, password); } catch { throw new Error("That password doesn't open the copy in this browser."); }
+      vault = openFile(mine, password, master, "That password doesn't open the copy in this browser.");
       session = null; synced = "offline";
       return void (await opened(email));
     }
     throw e instanceof account.Offline ? new Error(`${e.message}. Vault needs to sign in once while online.`) : e;
   }
-  const remote = await account.fetchVault(session);
-  if (!remote) throw new Error("This account has no vault yet. Set it up in the Vault app first (it shows your recovery kit).");
-  try { vault = Vault.unlock(remote.file, password); }
-  catch { throw new Error("Your password changed since the vault was sealed. Open it once in the Vault app with your recovery kit."); }
-  rev = remote.rev;
-  if (mine) { try { vault.merge(Vault.unlock(mine, password).toFile().items); } catch { /* an old copy for another password: the server's wins */ } }
+  const remote = await account.fetchVault(got);
+  if (remote) {
+    const v = openFile(remote.file, password, master, "Your password changed since the vault was sealed. Open it once in the Vault app with your recovery kit.");
+    const here = mine && tryOpen(mine, master, password);   // changes made here, also from before the master password
+    if (here) v.takeFrom(here);
+    if (joining) v.takeFrom(joining);
+    vault = v;
+    rev = remote.rev;
+  } else if (joining) {
+    joining.joinAccount(email);
+    rev = 0;
+  } else throw new Error("This account has no vault yet. Set it up in the Vault app first (it shows your recovery kit).");
+  session = got;
   synced = "synced";
   await opened(email);
-  if (mine) void sync();
+  if (mine || joining) void sync();
 }
 
+
+/** A vault without an account, only in this browser. Returns its recovery code, to show once. */
+async function createLocal(password: string): Promise<string> {
+  if (await local.get<VaultFile | null>("file", null)) throw new Error("There is already a vault in this browser.");   // never over another one
+  if (password.length < 10) throw new Error("The master password needs at least 10 characters.");
+  const made = Vault.create(LOCAL, password, { master: true });
+  vault = made.vault; session = null; rev = 0; synced = "offline";
+  await opened(LOCAL);
+  return made.recoveryCode;
+}
+async function unlockLocal(open: (file: VaultFile) => Vault | null) {
+  const file = await local.get<VaultFile | null>("file", null);
+  const v = file?.email === LOCAL ? open(file) : null;
+  if (!v) throw new Error("That password doesn't open this vault.");
+  vault = v; session = null; rev = 0; synced = "offline";
+  await opened(LOCAL);
+}
 
 async function opened(email: string) {
   if (mergeCodesIntoLogins(vault!).size) void sync();   // one entry per account: codes join their logins
@@ -178,6 +219,7 @@ function followApp(force = false) { return bridgeTask(async () => {
   if (!force && Date.now() - lastFollow < 4000) return;
   lastFollow = Date.now();
   const app = await readApp();
+  if ((await local.get<VaultFile | null>("file", null))?.email === LOCAL) return;   // this browser's own vault: the app's never replaces it
   let suppressed = (await mem.get<boolean>("handLocked")) ?? false;
   // The app locked since: its next unlock opens the extension again, as before.
   if (suppressed && app && !app.error && !app.unlocked) { await mem.del("handLocked"); suppressed = false; }
@@ -197,6 +239,7 @@ async function adopt(app: AppState | null): Promise<{ ok: true } | { error: stri
   if (key.length !== 32) return { error: "The Vault app provided an invalid key. Lock and unlock it, then try again." };
   const email = app.email!.trim().toLowerCase();
   const saved = await local.get<VaultFile | null>("file", null);
+  if (saved?.email === LOCAL) return { error: "This browser has a vault of its own. Open it, then sync it with your account in Settings." };
   const mine = saved && saved.email === email ? saved : null;
   let from: VaultFile | null = mine;
   let adoptedSession: string | null = null;
@@ -234,15 +277,17 @@ function sync(): Promise<void> {
   return (syncing ??= (async () => {
     try {
       const remote = await account.fetchVault(session!);
-      if (remote && remote.rev !== rev && vault) { vault.merge(remote.file.items); rev = remote.rev; mergeCodesIntoLogins(vault); }
+      if (remote && remote.rev !== rev && vault) { vault.absorb(remote.file); rev = remote.rev; mergeCodesIntoLogins(vault); }
       for (let i = 0; i < 3 && vault && session; i++) {
-        const r = await account.pushVault(session, rev, vault.toFile());
-        if ("rev" in r) { rev = r.rev; synced = "synced"; break; }
+        const sent = vault.toFile();
+        const r = await account.pushVault(session, rev, sent);
+        if ("rev" in r) { rev = r.rev; vault?.sent(sent); synced = "synced"; break; }
+        vault.absorb(r.conflict.file);
         rev = r.conflict.rev;
-        vault.merge(r.conflict.file.items);
       }
       if (vault) { await local.set({ file: vault.toFile() }); await remember(); }
     } catch (e) {
+      if (e instanceof OtherKey) { await lock(); return; }   // a master password was set elsewhere: sign in again (this copy's changes join then)
       synced = e instanceof account.SignInError ? "signedOut" : "offline";
       if (e instanceof account.SignInError) { session = null; await remember(); }
     } finally {
@@ -303,7 +348,7 @@ const codes = () => (vault ? allCodes(vault) : []) as TotpRow[];
 const standaloneCodes = () => (vault?.list("totp") ?? []) as TotpRow[];
 const passkeys = () => (vault?.list("passkey") ?? []) as PasskeyRow[];
 const codeName = (c: TotpRow) => c.data.label || c.data.otp.issuer || "2FA";
-const passkeyOn = (host: string) => (p: PasskeyRow) => host === p.data.rpId || host.endsWith(`.${p.data.rpId}`);
+const passkeyOn = (host: string) => (p: PasskeyRow) => sameDomain(host, p.data.rpId);
 
 /** A code with at least 3 seconds left: one about to expire is swapped for the next. */
 async function fresh(otp: OtpEntry) {
@@ -336,6 +381,31 @@ async function matches(url: string) {
     codes: s.suggestCodes ? await Promise.all(codesFor(url, codes(), logins(), uses()).map(codeHit)) : [],
     passkeys: s.passkeys ? passkeys().filter(passkeyOn(hostOf(url))).map((p) => ({ id: p.id, rpId: p.data.rpId, username: p.data.username, displayName: p.data.displayName ?? "" })) : [],
   };
+}
+
+// ------------------------------------------------------------------ codes and links from new mail (Letterbox)
+// Asked for only while a page waits for one (a code field, or "check your email"), at most every few seconds.
+let mailList: { at: number; list: MailCode[] } | null = null;
+let mailAsk: Promise<MailCode[]> | null = null;
+async function recentMail(): Promise<MailCode[]> {
+  if (!vault || !session) return [];
+  if (mailList && Date.now() - mailList.at < 3000) return mailList.list;
+  const s = session;
+  mailAsk ??= fetchMailCodes(s).then((list) => { mailList = { at: Date.now(), list }; return list; }).finally(() => { mailAsk = null; });
+  return mailAsk;
+}
+async function mailUse(url: string, tab: chrome.tabs.Tab | undefined, key: string, what: "code" | "link") {
+  const m = (await recentMail()).find((x) => x.key === key);
+  if (!m || !session) return { error: "gone" };
+  const pairs = await local.get<Pairs>("mailPairs", {});
+  if (what === "link") {
+    if (!m.link || !ownMail(url, m) || !m.link.startsWith("https://")) return { error: "not for this site" };
+    await chrome.tabs.create({ url: m.link, ...(tab?.id !== undefined ? { openerTabId: tab.id, index: tab.index + 1, windowId: tab.windowId } : {}) });
+  } else if (!m.code) return { error: "no code" };
+  else if (!matchedFor(url, m, pairs)) await local.set({ mailPairs: learn(pairs, url, m) });
+  void markMailUsed(session, key);
+  if (mailList) mailList.list = mailList.list.filter((x) => x.key !== key);
+  return what === "code" ? { code: m.code } : { ok: true };
 }
 
 async function summaries(q: string, siteUrl: string | null): Promise<Summary[]> {
@@ -491,14 +561,14 @@ const toCreate = (o: PkCreate) => ({
 const toGet = (o: PkGet) => ({ rpId: o.rpId, challenge: fromB64url(o.challenge), allowCredentials: (o.allowCredentials ?? []).map((c) => ({ id: fromB64url(c.id) })) });
 const allPasskeys = () => passkeys().map((p) => p.data);
 
-/** Should Vault answer this WebAuthn call (and with which passkeys), or leave it to the browser? */
+/** Should Vault answer this WebAuthn call (and with which passkeys; none is an answer too), or leave it to the browser? */
 async function pkCheck(kind: "create" | "get", options: PkCreate | PkGet, s: chrome.runtime.MessageSender) {
   if (s.frameId !== 0 || !(await settings()).passkeys) return { use: false };
   if (!vault) return { use: true, locked: true };
   try {
     if (kind === "get") {
       const list = passkeysFor(toGet(options as PkGet), originOf(s), allPasskeys());
-      return { use: list.length > 0, passkeys: passkeys().filter((p) => list.includes(p.data)).map((p) => ({ id: p.id, rpId: p.data.rpId, username: p.data.username, displayName: p.data.displayName ?? "" })) };
+      return { use: true, rpId: rpIdFor(originOf(s), (options as PkGet).rpId), passkeys: list.map((d) => passkeys().find((p) => p.data === d)!).map((p) => ({ id: p.id, rpId: p.data.rpId, username: p.data.username, displayName: p.data.displayName ?? "" })) };
     }
     const o = options as PkCreate;
     return { use: true, rpId: rpIdFor(originOf(s), o.rp.id), username: o.user.name };
@@ -558,6 +628,11 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
       const c = vault && fillableUrl(url) ? codesFor(url, codes(), logins()).find((x) => x.id === m.id) : undefined;
       return c ? { code: (await fresh(c.data.otp)).code } : { error: "not for this site" };
     }
+    case "mailCodes": {
+      if (!vault || !fillableUrl(url) || !(await settings()).mailCodes) return { codes: [] };
+      return { codes: mailFor(url, await recentMail(), await local.get<Pairs>("mailPairs", {})) };
+    }
+    case "mailUse": return vault && fillableUrl(url) ? mailUse(url, s.tab, m.key, m.what) : { error: "locked" };
     case "submitted": return saveInOrder(() => submitted(tabId, url, m.username, m.password));
     case "lastUser": return saveInOrder(() => mem.set({ [`user:${tabId}`]: { username: m.username.trim(), site: siteKey(url), at: Date.now() } }));
     case "pending": { const p = s.frameId === 0 && url ? await saveInOrder(() => currentPending(tabId, url)) : undefined; return p ? offerOf(p) : null; }
@@ -573,13 +648,35 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
     case "state": {
       if (vault && session && Date.now() - ((await mem.get<number>("pulled")) ?? 0) > 30_000) { await mem.set({ pulled: Date.now() }); void sync(); }
       const email = vault?.email ?? (await local.get("email", ""));
-      return { state: vault ? "open" : email ? "locked" : "signedOut", email, synced, settings: await settings(), app: appStatus } satisfies State;
+      const file = await local.get<VaultFile | null>("file", null);
+      return { state: vault ? "open" : email ? "locked" : "signedOut", email, local: file?.email === LOCAL, master: !!file?.master, synced, settings: await settings(), app: appStatus } satisfies State;
     }
     case "fromApp": return bridgeTask(async () => {
       await mem.del("handLocked");   // Opening the popup is intent to unlock; page requests never clear this.
       return adopt(await readApp());
     });
-    case "signIn": return bridgeTask(async () => { try { await signIn(m.email, m.password); await chrome.storage.local.remove("viaApp"); return { ok: true }; } catch (e) { return { error: (e as Error).message }; } });
+    case "signIn": return bridgeTask(async () => { try { await signIn(m.email, m.password, m.master); await chrome.storage.local.remove("viaApp"); return { ok: true }; } catch (e) { return { error: (e as Error).message, needMaster: e instanceof NeedMaster }; } });
+    case "createLocal": return bridgeTask(async () => { try { return { ok: true, recovery: await createLocal(m.password) }; } catch (e) { return { error: (e as Error).message }; } });
+    case "unlockLocal": return bridgeTask(async () => { try { await unlockLocal((f) => tryOpen(f, m.password)); return { ok: true }; } catch (e) { return { error: (e as Error).message }; } });
+    case "recoverLocal": return bridgeTask(async () => { try {
+      if (m.next.length < 10) throw new Error("The master password needs at least 10 characters.");
+      await unlockLocal((f) => { const v = Vault.unlockWithRecovery(f, m.code); v.changeMaster(m.next); return v; });
+      return { ok: true };
+    } catch (e) { return { error: (e as Error).message }; } });
+    case "setMaster": {   // set in the app (it needs every device ready); here it can only be changed
+      if (!vault) return { locked: true };
+      if (!vault.hasMaster) return { error: "Set a master password in the Vault app." };
+      if (m.next.length < 10) return { error: "The master password needs at least 10 characters." };
+      if (!vault.opensWith(m.current)) return { error: "The current master password is wrong." };
+      const v = vault, before = v.toFile(), key = v.keyBytes();
+      v.changeMaster(m.next);
+      await save();
+      // It counts only once the server has it too (a vault that is only here has none to tell).
+      for (let i = 0; i < 3 && !v.isLocal && session && v.lockUnsent; i++) await sync();
+      if (v.isLocal || !v.lockUnsent) return { ok: true };
+      if (vault === v) { vault = Vault.withKey(before, key); await save(); }
+      return { error: "Couldn't reach marobotic.dev, so nothing was changed. Try again when you're online." };
+    }
     case "lock": return bridgeTask(async () => { await mem.set({ handLocked: true }); await lock(); return { ok: true }; });
     case "signOut": return bridgeTask(async () => { await mem.set({ handLocked: true }); await lock(); await chrome.storage.local.remove(["file", "email"]); return { ok: true }; });
     case "sync": await sync(); return { synced };

@@ -14,6 +14,12 @@ export const MULTI = new Set([
   "com.hk", "com.sg", "com.my", "com.ph", "com.tw", "co.in", "net.in", "org.in", "co.za", "co.il",
   "com.pl", "com.es", "com.pt", "com.ua", "com.ru", "co.id", "or.id", "github.io", "gitlab.io", "pages.dev",
   "vercel.app", "netlify.app", "herokuapp.com", "azurewebsites.net", "cloudfront.net", "blogspot.com",
+  // shared hosting: every subdomain is someone else's site
+  "web.app", "firebaseapp.com", "workers.dev", "r2.dev", "fly.dev", "onrender.com", "deno.dev", "surge.sh", "glitch.me",
+  "replit.app", "repl.co", "railway.app", "streamlit.app", "hf.space", "lovable.app", "bubbleapps.io",
+  "appspot.com", "run.app", "azurestaticapps.net", "cloudapp.net", "trafficmanager.net", "amplifyapp.com",
+  "myshopify.com", "wixsite.com", "webflow.io", "framer.app", "framer.website", "weebly.com", "wordpress.com",
+  "ngrok.io", "ngrok.app", "ngrok-free.app", "trycloudflare.com", "loca.lt", "duckdns.org", "ddns.net", "no-ip.org",
 ]);
 
 // Sites that sign in with one account under several domains.

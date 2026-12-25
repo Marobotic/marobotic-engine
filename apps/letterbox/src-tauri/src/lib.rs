@@ -123,16 +123,41 @@ fn clip(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// On the iPhone the only browser is Safari; tauri-plugin-opener hands the URL to UIKit.
+/// On the iPhone the only browser is Safari; ios/LetterboxPush.swift (letterbox_open_url) hands the URL to UIKit.
 #[cfg(target_os = "ios")]
 #[tauri::command]
-fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+fn open_url(url: String) -> Result<(), String> {
     let u = url.trim();
     if !(u.starts_with("https://") || u.starts_with("http://")) {
         return Err("only http and https links can be opened".into());
     }
-    use tauri_plugin_opener::OpenerExt;
-    app.opener().open_url(u, None::<&str>).map_err(|e| e.to_string())
+    extern "C" {
+        fn letterbox_open_url(url: *const std::ffi::c_char) -> bool;
+    }
+    let c = std::ffi::CString::new(u).map_err(|_| "bad link".to_string())?;
+    if unsafe { letterbox_open_url(c.as_ptr()) } { Ok(()) } else { Err("iOS could not read that link".into()) }
+}
+
+/// A tapped link in a letter, on the iPhone. The letter's frame runs no scripts, and WebKit then runs no click
+/// handler in it either (wireFrameLinks in main.ts never hears the tap); the link asks for a new window, which wry
+/// has none of on iOS, so it went nowhere. Every navigation passes here first: web links go to Safari, a mail
+/// address to a new letter, and the page itself stays where it is.
+#[cfg(target_os = "ios")]
+fn letter_links() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    use tauri::Emitter;
+    tauri::plugin::Builder::new("letter-links")
+        .on_navigation(|webview, url| match url.scheme() {
+            "http" | "https" => {
+                let _ = open_url(url.to_string());
+                false
+            }
+            "mailto" => {
+                let _ = webview.app_handle().emit("ios-mailto", url.path());
+                false
+            }
+            _ => true,
+        })
+        .build()
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -349,12 +374,91 @@ fn main_window(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// iPhone notifications: the Swift side is ios/LetterboxPush.swift (linked in by letterbox-ios.yml). The server
+/// sends one alert per new mail; these hand the push token and settings page to the page and give back the mail a
+/// tapped alert was about.
+#[cfg(target_os = "ios")]
+mod ios_push {
+    use std::ffi::{c_char, c_void, CStr};
+    use std::sync::OnceLock;
+    use tauri::Emitter;
+
+    extern "C" {
+        fn letterbox_push_boot();
+        fn letterbox_push_request();
+        fn letterbox_push_state() -> *mut c_char;
+        fn letterbox_push_take() -> *mut c_char;
+        fn letterbox_push_badge(count: i32);
+        fn letterbox_push_settings();
+        fn free(p: *mut c_void);
+    }
+
+    pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+    fn owned(p: *mut c_char) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        unsafe { free(p as *mut c_void) };
+        s
+    }
+
+    /// Swift: an alert was tapped; the page takes its mail with ios_push_take.
+    #[no_mangle]
+    pub extern "C" fn letterbox_ios_mail_ready() {
+        if let Some(app) = APP.get() {
+            let _ = app.emit("ios-mail", ());
+        }
+    }
+
+    /// Swift: a mail alert came in while Letterbox is in front; the page looks for new mail at once.
+    #[no_mangle]
+    pub extern "C" fn letterbox_ios_mail_arrived() {
+        if let Some(app) = APP.get() {
+            let _ = app.emit("ios-mail-new", ());
+        }
+    }
+
+    pub fn boot() {
+        unsafe { letterbox_push_boot() }
+    }
+
+    /// iOS asks to allow notifications (once), then registers with Apple. Waits for the answer off the main thread.
+    #[tauri::command]
+    pub async fn ios_push_request() {
+        let _ = tauri::async_runtime::spawn_blocking(|| unsafe { letterbox_push_request() }).await;
+    }
+    #[tauri::command]
+    pub fn ios_push_state() -> String {
+        owned(unsafe { letterbox_push_state() })
+    }
+    #[tauri::command]
+    pub fn ios_push_take() -> String {
+        owned(unsafe { letterbox_push_take() })
+    }
+    #[tauri::command]
+    pub fn ios_push_badge(count: i32) {
+        unsafe { letterbox_push_badge(count) }
+    }
+    #[tauri::command]
+    pub fn ios_push_settings() {
+        unsafe { letterbox_push_settings() }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default();
-    // Open http(s) links in Safari (open_url above).
+    // Before UIKit launches: a tap on an alert that starts the app reaches the notification delegate.
     #[cfg(target_os = "ios")]
-    let builder = builder.plugin(tauri_plugin_opener::init());
+    ios_push::boot();
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(letter_links()).setup(|app| {
+        let _ = ios_push::APP.set(app.handle().clone());
+        ios_push::boot();
+        Ok(())
+    });
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -371,8 +475,15 @@ pub fn run() {
                 let _ = window.hide();
             }
         });
+    #[cfg(target_os = "ios")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        load_session, save_session, save_attachment, open_url, notify,
+        ios_push::ios_push_request, ios_push::ios_push_state, ios_push::ios_push_take,
+        ios_push::ios_push_badge, ios_push::ios_push_settings
+    ]);
+    #[cfg(not(target_os = "ios"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![load_session, save_session, save_attachment, open_url, notify]);
     builder
-        .invoke_handler(tauri::generate_handler![load_session, save_session, save_attachment, open_url, notify])
         .run(tauri::generate_context!())
         .expect("error while running Letterbox");
 }

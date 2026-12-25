@@ -4,7 +4,8 @@
 // save a login after you sign in with one Vault doesn't know yet. Everything is drawn in a closed
 // shadow root, so the page can neither style nor read it.
 import { generatePassword } from "../../vault/src/passwords.ts";
-import { send, type CodeHit, type LoginHit, type Matches, type Offer, type PasskeyHit, type PkCreate, type PkGet, type Settings } from "./messages.ts";
+import { ago } from "../../vault/src/mailcodes.ts";
+import { send, type CodeHit, type LoginHit, type MailHit, type Matches, type Offer, type PasskeyHit, type PkCreate, type PkGet, type Settings } from "./messages.ts";
 
 type Kind = "username" | "password" | "newPassword" | "otp";
 
@@ -295,7 +296,7 @@ function openBox(field: HTMLInputElement, head: string, build: (add: (html: stri
       const el = document.createElement("div");
       el.className = "it";
       el.innerHTML = html;
-      el.onclick = () => { quiet(); run(); };
+      el.onclick = (e) => { if (!e.isTrusted) return; quiet(); run(); };   // only a real click: a page can't pick for itself
       box!.append(el);
       items.push({ el, run });
     },
@@ -322,6 +323,9 @@ const passkeyHtml = (p: PasskeyHit) => `<div class="txt"><b>${esc(p.username || 
 const codeHtml = (c: CodeHit) => `<div class="txt"><b>${esc(c.account || c.issuer)}</b><span>${esc(c.issuer)}</span></div>
   <div class="code ${c.remaining <= 5 ? "low" : ""}">${esc(c.code.length === 6 ? `${c.code.slice(0, 3)} ${c.code.slice(3)}` : c.code)}</div>
   <div class="ring"><i style="height:${Math.round((c.remaining / c.period) * 100)}%"></i></div>`;
+const spaced = (c: string) => (c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c);
+const mailHtml = (h: MailHit) => `<div class="txt"><b>${esc(h.domain)}</b><span>${h.matched ? "From your email" : "Email for another site"} · ${ago(h.time)}</span></div>
+  <div class="code">${esc(spaced(h.code ?? ""))}</div><div class="tag">EMAIL</div>`;
 const lockedHtml = `<div class="txt"><b>Vault is locked</b><span>Click to unlock in the toolbar</span></div>`;
 const unlock = () => void send({ t: "openPopup" });
 
@@ -357,10 +361,16 @@ async function offerFor(field: HTMLInputElement, why: "focus" | "click" | "input
   const logins = m.logins ?? [], codes = m.codes ?? [];
 
   if (kind === "otp") {
-    if (!s.suggestCodes || field.value.trim() || (!codes.length && !m.locked)) return closeBox();
+    if (!field.value.trim()) watchMail();
+    const mail = s.mailCodes && !m.locked && !field.value.trim() ? (await mailCodes()).filter((h) => h.code) : [];
+    if (getActiveElement() !== field || Date.now() < quietUntil) return;
+    const totp = s.suggestCodes ? codes : [];
+    if (field.value.trim() || (!totp.length && !mail.length && !(m.locked && s.suggestCodes))) return closeBox();
     return openBox(field, "2FA code", (add) => {
+      for (const h of mail) if (h.matched) add(mailHtml(h), () => void useMailCode(h, field));
       if (m.locked) return add(lockedHtml, unlock);
-      for (const c of codes) add(codeHtml(c), async () => { const r = await send<{ code?: string }>({ t: "code", id: c.id }); quiet(); if (r.code) fillCode(r.code, field); });
+      for (const c of totp) add(codeHtml(c), async () => { const r = await send<{ code?: string }>({ t: "code", id: c.id }); quiet(); if (r.code) fillCode(r.code, field); });
+      for (const h of mail) if (!h.matched) add(mailHtml(h), () => void useMailCode(h, field));   // after the site's own codes, below
     });
   }
 
@@ -449,7 +459,7 @@ document.addEventListener("focusout", () => setTimeout(() => { if (box && getAct
 document.addEventListener("keydown", (e) => {
   if (!box) return;
   const t = targetOf(e);
-  if (t !== boxFor) return;
+  if (t !== boxFor || !e.isTrusted) return;   // keys the page makes up never pick
   if (e.key === "Escape") { dismissed = boxFor; return closeBox(); }
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
@@ -463,6 +473,86 @@ document.addEventListener("keydown", (e) => {
     run();
   }
 }, true);
+
+// ------------------------------------------------------------------ codes and links from new mail (Letterbox)
+// Watched only while the page waits for one: it has a code field, or says "check your email". Letterbox finds
+// them in any site's mail; the background offers a page only its own site's link, and codes marked by sender.
+const CHECK_MAIL_RE = /check your (e-?mail|inbox)|we('ve| have)? (just )?(sent|e-?mailed) (you |a |an )|verify your e-?mail|confirm your e-?mail|sent (you )?(a |an )?(verification|confirmation|magic|sign[- ]?in|login|log[- ]?in) (link|e-?mail|code)|magic link|e-?mail (has been|was) sent|enter the code (we|that was) sent|revisa tu (correo|bandeja)|v[ée]rifiez votre (e-?mail|bo[iî]te)|pr[üu]fe dein(e|en)? (e-?mail|posteingang)/i;
+const mailWanted = () => inputs(document).some((i) => kindOf(i) === "otp") || CHECK_MAIL_RE.test((document.body?.textContent ?? "").slice(0, 20000));
+async function mailCodes(): Promise<MailHit[]> {
+  const r = await send<{ codes?: MailHit[] }>({ t: "mailCodes" }).catch(() => ({ codes: [] }));
+  return r.codes ?? [];
+}
+const mailDone = new Set<string>();   // filled, opened or dismissed on this page
+let mailSeen = new Set<string>();
+let mailTimer = 0, mailUntil = 0;
+function watchMail(ms = 180_000) {
+  mailUntil = Math.max(mailUntil, Date.now() + ms);
+  if (!mailTimer) mailTimer = window.setTimeout(mailTick, 0);
+}
+async function mailTick() {
+  mailTimer = 0;
+  if (Date.now() > mailUntil) return;
+  if (!document.hidden) {
+    const list = (await mailCodes()).filter((h) => !mailDone.has(h.key));
+    const fresh = list.filter((h) => !mailSeen.has(h.key));
+    mailSeen = new Set(list.map((h) => h.key));
+    if (fresh.length) {
+      const f = getActiveElement();
+      if (f instanceof HTMLInputElement && kindOf(f) === "otp" && !f.value.trim() && dismissed !== f && fresh.some((h) => h.code)) { quietUntil = 0; void offerFor(f, "click"); }
+    }
+    if (window === top) showMailBar(list);
+  }
+  mailTimer = window.setTimeout(mailTick, 4000);
+}
+async function useMailCode(h: MailHit, field?: HTMLInputElement) {
+  mailDone.add(h.key);
+  closeMailBar();
+  const r = await send<{ code?: string }>({ t: "mailUse", key: h.key, what: "code" });
+  quiet();
+  if (r.code) fillCode(r.code, field);
+}
+
+let mailBar: HTMLElement | null = null;
+const closeMailBar = () => { mailBar?.remove(); mailBar = null; };
+/** The newest of this site's mails with a link (or a code with no code field focused to show it under): one bar, top right. */
+function showMailBar(list: MailHit[]) {
+  const f = getActiveElement();
+  const underField = f instanceof HTMLInputElement && kindOf(f) === "otp" && !!box;
+  const h = list.find((x) => x.matched && (x.hasLink || (x.code && !underField)));
+  if (!h) return closeMailBar();
+  if (mailBar?.isConnected && mailBar.dataset.key === h.key) return;
+  closeMailBar();
+  const r = shadow();
+  mailBar = document.createElement("div");
+  mailBar.className = "bar";
+  mailBar.dataset.key = h.key;
+  const field = inputs(document).find((i) => kindOf(i) === "otp" && !i.value.trim());
+  mailBar.innerHTML = `<div class="t">${h.hasLink ? "Verification link from your email" : "Code from your email"}</div>
+    <div class="s">${esc(h.domain)} · ${ago(h.time)}${h.subject ? ` · ${esc(h.subject)}` : ""}${h.linkHost ? `<br>Opens ${esc(h.linkHost)}` : ""}</div>
+    ${h.code ? `<div class="code">${esc(spaced(h.code))}</div>` : ""}<div class="row"></div>`;
+  const row = mailBar.querySelector<HTMLElement>(".row")!;
+  row.append(button("Not now", "quiet", () => { mailDone.add(h.key); closeMailBar(); }));
+  if (h.code && field) row.append(button("Fill code", h.hasLink ? "" : "primary", () => void useMailCode(h, field)));
+  else if (h.code) row.append(button("Copy code", h.hasLink ? "" : "primary", async () => {
+    const res = await send<{ code?: string }>({ t: "mailUse", key: h.key, what: "code" });
+    if (res.code) await navigator.clipboard.writeText(res.code).catch(() => {});
+    mailDone.add(h.key); closeMailBar();
+  }));
+  if (h.hasLink) row.append(button(h.linkText && h.linkText.length <= 24 ? h.linkText : "Open link", "primary", () => {
+    mailDone.add(h.key); closeMailBar();
+    void send({ t: "mailUse", key: h.key, what: "link" });
+  }));
+  if (barEl?.isConnected) mailBar.style.top = `${barEl.getBoundingClientRect().bottom + 10}px`;
+  r.append(mailBar);
+}
+// A page that waits for mail starts the watch by itself; a single-page app can get there later, so look again now and then.
+let mailLooks = 0;
+function lookForMailWait() {
+  if (mailWanted()) return watchMail();
+  if (++mailLooks < 120) window.setTimeout(lookForMailWait, 5000);   // 10 minutes
+}
+window.setTimeout(lookForMailWait, 1200);
 
 // ------------------------------------------------------------------ noticing a sign-in, to save it
 let lastSent = { key: "", at: 0 };
@@ -667,8 +757,11 @@ window.addEventListener("message", async (e) => {
       }));
     }, () => answer(d.id, { fallback: true }));
   }
-  showPanel("Sign in with a passkey", location.hostname, (list, done) => {
-    for (const p of check.passkeys ?? []) {
+  const keys = check.passkeys ?? [];
+  const site = check.rpId ?? location.hostname;
+  showPanel(keys.length ? "Sign in with a passkey" : "No passkey in Vault for this site", keys.length ? site : `Vault has no passkey for ${site}. Sign in another way, then add one in your account settings there and Vault will save it.`, (list, done) => {
+    list.parentElement!.querySelector(".row")!.append(button("Cancel", "", () => { done(); answer(d.id, { error: "Cancelled", name: "NotAllowedError" }); }));
+    for (const p of keys) {
       const it = document.createElement("div");
       it.className = "it";
       it.innerHTML = passkeyHtml(p);

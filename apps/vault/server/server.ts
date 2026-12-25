@@ -270,8 +270,8 @@ export function createVaultServer(opts: {
           headers: { "content-type": "application/json", "x-real-ip": ip, "x-forwarded-for": ip, ...(origin ? { origin } : {}), ...(req.headers["user-agent"] ? { "user-agent": String(req.headers["user-agent"]) } : {}) },
           body: raw, signal: AbortSignal.timeout(15000),
         });
-        const out = (await r.json().catch(() => ({}))) as { session?: string; account?: { email?: string }; error?: string; retryIn?: number; recaptcha?: unknown };
-        if (!r.ok) return send(r.status, { ok: false, error: out.error || "sign-in failed", retryIn: out.retryIn, ...(out.recaptcha ? { recaptcha: true } : {}) });
+        const out = (await r.json().catch(() => ({}))) as { session?: string; account?: { email?: string }; error?: string; retryIn?: number; recaptcha?: unknown; needPassword?: boolean };
+        if (!r.ok) return send(r.status, { ok: false, error: out.error || "sign-in failed", retryIn: out.retryIn, ...(out.recaptcha ? { recaptcha: true } : {}), ...(out.needPassword ? { needPassword: true } : {}) });
         const email = out.account?.email?.toLowerCase();
         const signedIn = auth[1] === "login" || auth[1] === "register";
         if (!signedIn || !fromWeb(req) || !out.session || !email) return send(200, { ok: true, session: out.session, email });

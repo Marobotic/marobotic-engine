@@ -1,6 +1,10 @@
 /* Letterbox's screens, on the Marochy kit (marochy.css + engine.css). */
 /* An app, not a page: no pinch or double-tap zoom (scrolling still works). The letter zooms by itself (pinchFrame). */
 html { touch-action: pan-x pan-y; }
+/* Not a document either: pressing and holding opens Letterbox's own menus (long-press in main.ts), never iOS
+   text selection or the link callout. Only the letter (its own iframe) and what you type keep selecting text. */
+body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 .app { display: flex; height: 100vh; }
 .grow { flex: 1; }
 .faint { color: var(--faint); }
@@ -290,6 +294,7 @@ a.file:hover { border-color: var(--fg); }
 #ctx .r.gold .ico { color: var(--gold); }
 #ctx .r.danger { color: color-mix(in srgb, var(--accent) 60%, white); }
 #ctx .r.danger .ico { color: inherit; }
+@media (pointer: coarse) { #ctx { width: 260px; } #ctx .r { height: 44px; font-size: 15px; } }
 
 #toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 20; }
 .folder-progress { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 20; display: grid; gap: 8px; min-width: min(280px, calc(100vw - 32px)); max-width: calc(100vw - 32px); pointer-events: none; }

@@ -3,8 +3,10 @@
 import { init, KDF_V1, toBase64, fromBase64 } from "@marobotic/crypto";
 import { totp, normalizeEntry, base32Decode, type OtpEntry, type Algorithm } from "@marobotic/otp";
 import { importText, importPasswordCsv, type ImportResult } from "@marobotic/importers";
-import { Vault, type VaultFile, type Item, type TotpItem, type LoginItem, type PasskeyItem } from "../src/vault.ts";
+import { LOCAL, OtherKey, Vault, type VaultFile, type Item, type TotpItem, type LoginItem, type PasskeyItem } from "../src/vault.ts";
+import { mergeOfflineCopy } from "../src/reconnect.ts";
 import { ffxivEntries, sendWhenAsked } from "../src/xivlauncher.ts";
+import { ago, fetchMailCodes, markMailUsed, type MailCode } from "../src/mailcodes.ts";
 import { generatePassword, hostOf, matchTotp } from "../src/passwords.ts";
 import { siteOf } from "../src/icons.ts";
 import { MULTI, SAME_SIGN_IN, loginsFor, namedSite, siteKey } from "../src/domains.ts";
@@ -32,6 +34,8 @@ let file: VaultFile | null = null;      // the sealed copy on this PC (null befo
 let session: string | null = null;      // the account session; null = offline, changes stay on this PC
 let rev = 0;                            // the server version this vault is based on
 let syncing: Promise<void> | null = null;
+let reconnecting = false;
+let connectionOffline = false;
 let query = "";
 let lastActive = Date.now();
 // Web Vault locks after 15 minutes unless changed (a browser tab is easily left open); the apps never by default.
@@ -104,18 +108,30 @@ async function save() {
   void sync();
 }
 
+/** The line under the account name. A vault without an account has nothing to sync. */
+const syncText = () => (vault?.isLocal ? `Only on ${here}` : session ? "Syncing…" : `Offline - saved on ${here}`);
+
 /** Send this PC's vault to the server; when another device saved first, take its changes in and try again. */
 function sync(): Promise<void> {
   if (!session || !vault) return Promise.resolve();
   return (syncing ??= (async () => {
     try {
       for (let i = 0; i < 3 && vault && session; i++) {
-        const r = await account.pushVault(session, rev, vault.toFile());
-        if ("rev" in r) { rev = r.rev; setSyncState("synced"); keepBoot(); return; }
+        const mine = vault.toFile();
+        const r = await account.pushVault(session, rev, mine);
+        if ("rev" in r) { rev = r.rev; vault?.sent(mine); setSyncState("synced"); keepBoot(); return; }
+        const changed = vault.absorb(r.conflict.file);
         rev = r.conflict.rev;
-        if (vault.merge(r.conflict.file.items)) { forgetMatches(); file = vault.toFile(); await platform.saveVault(JSON.stringify(file)); renderList(); }
+        file = vault.toFile();
+        await platform.saveVault(JSON.stringify(file));
+        if (changed) { forgetMatches(); renderList(); }
       }
     } catch (e) {
+      if (e instanceof OtherKey) {   // what was changed here is in this device's copy, and joins the vault at the next sign-in
+        if (stayOn) await applyStay(false);
+        platform.quickUnlock.clear();
+        return signInScreen(e.message);
+      }
       setSyncState(e instanceof account.SignInError ? "signed out" : "offline");
       if (e instanceof account.SignInError) { session = null; keepBoot(); }
     } finally {
@@ -125,6 +141,7 @@ function sync(): Promise<void> {
 }
 
 function setSyncState(state: "synced" | "offline" | "signed out") {
+  connectionOffline = state === "offline";
   const el = document.getElementById("sync");
   if (!el) return;
   el.textContent = state === "synced" ? "Synced" : state === "offline" ? `Offline - saved on ${here}` : `Signed out - saved on ${here}`;
@@ -140,7 +157,44 @@ function pixelLock(cell = 7): string {
   return `<svg class="pixel" width="${9 * cell}" height="${10 * cell}" viewBox="0 0 ${9 * cell} ${10 * cell}" aria-hidden="true">${rects}</svg>`;
 }
 
-let signedInWith: { email: string; password: string } | null = null;   // only to turn on quick unlock this session
+type SignedInWith = { email: string; password: string; master?: string };
+let signedInWith: SignedInWith | null = null;   // only to turn on quick unlock this session
+// Quick unlock and Stay logged in keep one sealed text: both passwords, when the vault has its own.
+const sealedText = (s: SignedInWith) => (s.master === undefined ? s.password : `${s.password}\u001f${s.master}`);
+function openSealed(text: string): { password: string; master?: string } {
+  const [password = "", master] = text.split("\u001f");
+  return master === undefined ? { password } : { password, master };
+}
+let joining: Vault | null = null;       // the vault that was only here, while its owner signs in to an account for it
+
+/** An offline unlock has no server session. Reauthenticate and merge both copies before uploading. */
+async function retryConnection() {
+  if (!connectionOffline || !vault || vault.isLocal || reconnecting) return;
+  if (session) { await sync(); return; }
+  const credentials = signedInWith, local = vault;
+  if (!credentials) return;
+  reconnecting = true;
+  try {
+    const nextSession = await account.signIn(credentials.email, credentials.password);
+    const remote = await account.fetchVault(nextSession);
+    if (vault !== local || signedInWith !== credentials || session) return;
+    if (remote) {
+      let restored: Vault;
+      try { restored = mergeOfflineCopy(local, remote.file, (remote.file.master ? credentials.master : credentials.password) ?? ""); }
+      catch {
+        setSyncState("signed out");
+        return;
+      }
+      vault = restored;
+      rev = remote.rev;
+    } else rev = 0;
+    session = nextSession;
+    await save();
+    renderList();
+  } catch (e) {
+    if (vault === local && signedInWith === credentials && e instanceof account.SignInError) setSyncState("signed out");
+  } finally { reconnecting = false; }
+}
 let stayOn = false;                     // Windows: the sign-in is sealed here, so Vault unlocks by itself at start
 let quickUnlocking = false;
 const quickLabel = () => (platform.isIos ? "Sign in with Face ID" : "Login using biometrics");
@@ -155,7 +209,7 @@ let autoUnlock: (() => void) | null = null;
 
 /** Signed out (or locked): sign in, create an account, or get a reset link - the same screen as
  *  Hourglass and Jukebox. On a phone with quick unlock on, offer an explicit biometric login button. */
-function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "signin") {
+function signInScreen(message = "", mode: "signin" | "create" | "forgot" | "newlocal" = "signin") {
   vault = null;
   session = null;
   signedInWith = null;
@@ -164,33 +218,40 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
   stopAutoXl();
   platform.setAutofill(null);
   platform.setDesktopFill(null);
-  const last = file?.email || localStorage.getItem("vault.email") || "";
+  const makeLocal = mode === "newlocal";
+  const local = mode === "signin" && !joining && file?.email === LOCAL;   // this device's own vault: its password, no account
+  const noEmail = local || makeLocal;
+  const last = (file?.email !== LOCAL && file?.email) || localStorage.getItem("vault.email") || "";
   const quick = mode === "signin" && platform.quickUnlock.state() === "saved";
-  const create = mode === "create", forgot = mode === "forgot";
+  const create = mode === "create" || makeLocal, forgot = mode === "forgot";
   app.replaceChildren(h(`
     <div class="signin">
       ${pixelLock()}
       <div class="title">Vault</div>
-      <div class="tag">Your passwords, 2FA codes and passkeys, on every device.</div>
+      <div class="tag">${noEmail ? `Your passwords, 2FA codes and passkeys, only on ${here}.` : "Your passwords, 2FA codes and passkeys, on every device."}</div>
       <form class="card" novalidate>
         ${forgot ? `<div class="lead">Forgot your password? Enter your email and we'll send you a link to choose a new one.</div>`
-          : `<div class="switch"><button type="button" data-mode="signin" class="${create ? "" : "on"}">Sign in</button><button type="button" data-mode="create" class="${create ? "on" : ""}">Create account</button></div>`}
-        <label class="lab" for="em">Email</label>
-        <input id="em" class="m-field" type="email" autocomplete="username" inputmode="email" autocapitalize="off" value="${esc(last)}">
-        ${forgot ? "" : `<label class="lab" for="pw">Password</label><input id="pw" class="m-field" type="password" autocomplete="${create ? "new-password" : "current-password"}">`}
+          : joining ? `<div class="lead">Sign in, or create an account, to have this vault on your other devices too. It keeps its master password.</div>` : ""}
+        ${forgot || noEmail ? "" : `<div class="switch"><button type="button" data-mode="signin" class="${create ? "" : "on"}">Sign in</button><button type="button" data-mode="create" class="${create ? "on" : ""}">Create account</button></div>`}
+        ${noEmail ? "" : `<label class="lab" for="em">Email</label>
+        <input id="em" class="m-field" type="email" autocomplete="username" inputmode="email" autocapitalize="off" value="${esc(last)}">`}
+        ${forgot ? "" : `<label class="lab" for="pw">${noEmail ? "Master password" : "Password"}</label><input id="pw" class="m-field" type="password" autocomplete="${create ? "new-password" : "current-password"}">`}
         ${create ? `<label class="lab" for="pw2">Confirm password</label><input id="pw2" class="m-field" type="password" autocomplete="new-password">` : ""}
         ${!create && !forgot ? `<a href="#" class="forgot" id="toForgot">Forgot password?</a>` : ""}
-        ${create ? `<div class="hint">At least 8 characters. Your vault is sealed with it on your devices; the server only ever keeps the sealed copy.</div>` : ""}
+        ${makeLocal ? `<div class="hint">At least ${MASTER_MIN} characters. It opens the vault on ${here} and is never sent anywhere. If you lose ${here}, the vault is gone with it, unless you add an account later in Settings.</div>`
+          : create ? `<div class="hint">At least 8 characters. It is turned into a key on ${here}, and only the key is sent. Your vault is sealed before it leaves.</div>` : ""}
         ${platform.stay.available && !create && !forgot ? `<div class="stay"><span class="m-switch ${stayOn ? "on" : ""}" id="stayIn" role="switch" aria-checked="${stayOn}" tabindex="0"></span><div><b>Stay logged in</b><span>${STAY_NOTE}</span></div></div>` : ""}
         <div class="notice" id="notice"></div>
         <div class="err" id="err">${esc(message)}</div>
         ${quick ? `<button class="m-btn primary" type="button" id="quick">${quickLabel()}</button>` : ""}
         ${stayOn && mode === "signin" ? `<button class="m-btn primary" type="button" id="stayGo">Unlock</button>` : ""}
         ${platform.isWeb ? `<div class="captcha" id="captcha" hidden><div class="cap-row"><span class="cap-status"></span><button type="button" class="m-btn subtle compact cap-retry" hidden>Retry</button></div></div>` : ""}
-        <button class="m-btn ${quick ? "" : "primary"}" type="submit">${forgot ? "Send reset link" : create ? "Create account" : "Sign in"}</button>
+        <button class="m-btn ${quick ? "" : "primary"}" type="submit">${forgot ? "Send reset link" : makeLocal ? "Create vault" : local ? "Unlock" : create ? "Create account" : "Sign in"}</button>
         ${platform.isWeb ? `<div class="hint recaptcha">Protected by reCAPTCHA: Google's <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> and <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer">Terms</a> apply. A browser Vault doesn't know yet also needs a code we email you.</div>` : ""}
       </form>
-      <div class="other">${forgot ? "Remembered it? " : create ? "Already have an account? " : "New here? "}<a href="#" id="flip">${forgot || create ? "Sign in" : "Create an account"}</a></div>
+      ${local ? "" : `<div class="other">${forgot ? "Remembered it? " : create ? "Already have an account? " : "New here? "}<a href="#" id="flip">${forgot || create ? "Sign in" : "Create an account"}</a></div>`}
+      ${joining ? `<div class="other"><a href="#" id="unjoin">Back to my vault</a></div>`
+        : !file && !makeLocal && !forgot && !platform.isWeb ? `<div class="other"><a href="#" id="toLocal">Use Vault without an account</a></div>` : ""}
       <div class="ver" data-ver hidden></div>
     </div>`));
   showVersion(app);
@@ -198,8 +259,13 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
   const form = $<HTMLFormElement>("form", app);
   const err = (t: string) => { $("#err").textContent = t; $("#notice").textContent = ""; };
   app.querySelectorAll<HTMLElement>("[data-mode]").forEach((b) => (b.onclick = () => signInScreen("", b.dataset.mode as "signin" | "create")));
-  $("#toForgot")?.addEventListener("click", (e) => { e.preventDefault(); signInScreen("", "forgot"); });
-  $("#flip").onclick = (e) => { e.preventDefault(); signInScreen("", forgot || create ? "signin" : "create"); };
+  $("#toForgot")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    if (local) kitScreen(file!, () => signInScreen()); else signInScreen("", "forgot");
+  });
+  $("#flip")?.addEventListener("click", (e) => { e.preventDefault(); signInScreen("", forgot || create ? "signin" : "create"); });
+  $("#toLocal")?.addEventListener("click", (e) => { e.preventDefault(); signInScreen("", "newlocal"); });
+  $("#unjoin")?.addEventListener("click", (e) => { e.preventDefault(); vault = joining; joining = null; homeScreen(); });
   const staySw = $("#stayIn");
   if (staySw) {
     const flip = () => { staySw.classList.toggle("on"); staySw.setAttribute("aria-checked", String(staySw.classList.contains("on"))); };
@@ -207,7 +273,7 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
     staySw.onkeydown = (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); flip(); } };
   }
   $("#stayGo")?.addEventListener("click", () => void stayUnlock(err));
-  if (!platform.isMobile) $<HTMLInputElement>(last && !forgot ? "#pw" : "#em").focus();
+  if (!platform.isMobile) $<HTMLInputElement>(noEmail || (last && !forgot) ? "#pw" : "#em").focus();
 
   const quickUnlock = async (automatic = false) => {
     if (quickUnlocking || vault || (automatic && autoUnlockAttempted)) return;
@@ -228,8 +294,11 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
     }
     const b = $<HTMLButtonElement>("#quick");
     if (b) { b.disabled = true; b.textContent = "Unlocking…"; }
-    try { await openAccount(r.email, r.password); }
-    catch (e) {
+    const sealed = openSealed(r.password);
+    try {
+      await openAccount(r.email, sealed.password, false, sealed.master);
+      if (vault && signedInWith?.master !== sealed.master) await sealAgain(signedInWith?.master);   // the master password was typed just now
+    } catch (e) {
       if (e instanceof account.SignInError) { platform.quickUnlock.clear(); signInScreen("Your password changed. Sign in with the new one to turn quick unlock on again."); }
       else { if (b) { b.disabled = false; b.textContent = quickLabel(); } err((e as Error).message); }
     } finally {
@@ -246,8 +315,8 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
 
   form.onsubmit = async (ev) => {
     ev.preventDefault();
-    const email = $<HTMLInputElement>("#em").value.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err("Enter a valid email address.");
+    const email = noEmail ? LOCAL : $<HTMLInputElement>("#em").value.trim().toLowerCase();
+    if (!noEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err("Enter a valid email address.");
     const btn = $<HTMLButtonElement>("button[type=submit]", form);
     const label = btn.textContent ?? "";
     if (forgot) {
@@ -258,9 +327,10 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
       return;
     }
     const pw = $<HTMLInputElement>("#pw").value;
-    if (pw.length < 8) return err("The password needs at least 8 characters.");
+    if (makeLocal && pw.length < MASTER_MIN) return err(`The master password needs at least ${MASTER_MIN} characters.`);
+    if (!local && pw.length < 8) return err("The password needs at least 8 characters.");
     if (create && $<HTMLInputElement>("#pw2").value !== pw) return err("The passwords do not match.");
-    btn.disabled = true; btn.textContent = create ? "Creating account…" : "Signing in…";
+    btn.disabled = true; btn.textContent = makeLocal ? "Creating…" : local ? "Opening…" : create ? "Creating account…" : "Signing in…";
     await new Promise((r) => setTimeout(r, 30)); // let the label paint before Argon2 runs
     try {
       await openAccount(email, pw, create);
@@ -274,14 +344,14 @@ function signInScreen(message = "", mode: "signin" | "create" | "forgot" = "sign
 
 const STAY_NOTE = navigator.userAgent.includes("Windows")
   ? "Vault keeps your sign-in sealed by Windows, opens by itself when you sign in to Windows, and starts with it. Anyone who can use this Windows account can open Vault, so leave it off on a shared PC."
-  : "Vault keeps your sign-in in your desktop keyring (KWallet), opens by itself when you log in, and starts with your session. Anyone who can use this Linux account can open Vault, so leave it off on a shared PC.";
+  : "Vault keeps your sign-in in your desktop keyring, opens by itself when you log in, and starts with your session. Anyone who can use this Linux account can open Vault, so leave it off on a shared PC.";
 
 /** Turns Stay logged in on (seal the sign-in, start with Windows) or off (delete both) for the session just opened. */
 async function applyStay(on: boolean) {
   if (!platform.stay.available) return;
   if (!on) { if (stayOn) { await platform.stay.clear(); stayOn = false; } return; }
   if (!signedInWith) return;
-  const r = await platform.stay.save(signedInWith.email, signedInWith.password);
+  const r = await platform.stay.save(signedInWith.email, sealedText(signedInWith));
   stayOn = r.ok;
   if (!r.ok) toast(`Couldn't turn on Stay logged in: ${r.error}`);
 }
@@ -290,7 +360,12 @@ async function applyStay(on: boolean) {
 async function stayUnlock(err: (t: string) => void): Promise<boolean> {
   const login = await platform.stay.open();
   if (!login) { stayOn = false; await platform.stay.clear(); signInScreen("Stay logged in was turned off. Sign in to turn it on again."); return false; }
-  try { await openAccount(login.email, login.password); return true; }
+  const sealed = openSealed(login.password);
+  try {
+    await openAccount(login.email, sealed.password, false, sealed.master);
+    if (vault && signedInWith?.master !== sealed.master) await sealAgain(signedInWith?.master);
+    return true;
+  }
   catch (e) {
     if (e instanceof account.SignInError) { await platform.stay.clear(); stayOn = false; signInScreen("Your password changed, so Stay logged in was turned off. Sign in with the new one to turn it on again."); }
     else err((e as Error).message);
@@ -306,20 +381,45 @@ async function offerQuickUnlock() {
   if (!signedInWith || platform.quickUnlock.state() !== "ready") return;
   if (platform.isIos) {
     if (localStorage.getItem(QUICK_OFF) === "1") return;
-    const r = await platform.quickUnlock.save(signedInWith.email, signedInWith.password);
+    const r = await platform.quickUnlock.save(signedInWith.email, sealedText(signedInWith));
     if (r.ok) toast("Face ID unlock is on: Vault opens with your face from now on");
     return;
   }
   if (localStorage.getItem("vault.quickAsked")) return;
   localStorage.setItem("vault.quickAsked", "1");
   if (!(await ask(`Unlock Vault with ${platform.quickUnlock.label} from now on, instead of typing your password?`))) return;
-  const r = await platform.quickUnlock.save(signedInWith.email, signedInWith.password);
+  const r = await platform.quickUnlock.save(signedInWith.email, sealedText(signedInWith));
   toast(r.ok ? "Quick unlock is on" : r.error === "cancelled" ? "Quick unlock stays off" : `Couldn't turn it on: ${r.error}`);
+}
+
+/** This device's own vault: opened, or made. */
+async function openLocal(pw: string, create: boolean) {
+  if (create) {
+    if (file) throw new Error(`There is already a vault on ${here}.`);   // never over another one
+    const made = Vault.create(LOCAL, pw, { kdf: KDF_V1, master: true });
+    vault = made.vault;
+    signedInWith = { email: LOCAL, password: "", master: pw };
+    await save();
+    return recoveryScreen(made.recoveryCode);
+  }
+  vault = file && unlockOrNull(file, pw);
+  if (!vault) throw new Error("That password doesn't open this vault.");
+  signedInWith = { email: LOCAL, password: "", master: pw };
+  homeScreen();
+}
+
+/** The vault in `f`: with the account password, or the master password it has of its own (asked for when it isn't
+ *  known). null when the account password no longer fits, or the person went back. */
+async function openFile(f: VaultFile, pw: string, master?: string): Promise<Vault | null> {
+  if (!f.master) return unlockOrNull(f, pw);
+  const v = (master && unlockOrNull(f, master)) || (await masterScreen(f));
+  return v;
 }
 
 /** Sign in, then: the server's vault (with this PC's offline changes merged in), this PC's vault
  *  uploaded, or a brand-new vault for an account that has none yet. */
-async function openAccount(email: string, pw: string, create = false) {
+async function openAccount(email: string, pw: string, create = false, master?: string) {
+  if (email === LOCAL) return openLocal(master ?? pw, create);
   picShown = null;
   localStorage.setItem("vault.email", email);
   const localFile = file && file.email === email ? file : null;
@@ -329,8 +429,8 @@ async function openAccount(email: string, pw: string, create = false) {
     session = "ticket" in got ? await codeScreen(email, got.ticket) : got.session;
   } catch (e) {
     if (e instanceof account.Offline && localFile) {
-      vault = unlockOrNull(localFile, pw);
-      if (!vault) throw new Error(`That password doesn't open the copy on ${here}.`);
+      vault = await openFile(localFile, pw, master);
+      if (!vault) { if (localFile.master) return; throw new Error(`That password doesn't open the copy on ${here}.`); }
       homeScreen();
       setSyncState("offline");
       return;
@@ -340,16 +440,24 @@ async function openAccount(email: string, pw: string, create = false) {
   captcha.drop();   // Google's frame is gone before anything is opened
   const remote = await account.fetchVault(session);
   if (remote) {
+    const opened = await openFile(remote.file, pw, master);
+    if (!opened) { if (remote.file.master) return; return recoveryUnlockScreen(remote.file, pw); }   // the account password changed since
+    vault = opened;
     rev = remote.rev;
-    vault = unlockOrNull(remote.file, pw);
-    if (!vault) return recoveryUnlockScreen(remote.file, pw);   // the account password changed since
-    if (localFile) {
-      const mine = unlockOrNull(localFile, pw);
-      if (mine) vault.merge(mine.toFile().items);
+    if (localFile) {   // changes made here offline, also from before the vault got its master password
+      const used = signedInWith?.master;
+      const mine = (used && unlockOrNull(localFile, used)) || unlockOrNull(localFile, pw);
+      if (mine) vault.takeFrom(mine);
     }
-  } else if (localFile && unlockOrNull(localFile, pw)) {
-    vault = unlockOrNull(localFile, pw);
+    if (joining) vault.takeFrom(joining);
+  } else if (joining) {
+    vault = joining;
+    vault.joinAccount(email);
     rev = 0;
+  } else if (localFile && (vault = await openFile(localFile, pw, master))) {
+    rev = 0;
+  } else if (localFile?.master) {
+    return;   // went back from the master password
   } else {
     const made = Vault.create(email, pw, { kdf: KDF_V1 });
     vault = made.vault;
@@ -357,8 +465,176 @@ async function openAccount(email: string, pw: string, create = false) {
     await save();
     return recoveryScreen(made.recoveryCode);
   }
+  joining = null;
   await save();
   homeScreen();
+}
+
+/** The account is signed in, and its vault has a password of its own. Resolves with the open vault, or null after Back. */
+function masterScreen(f: VaultFile): Promise<Vault | null> {
+  return new Promise((done) => {
+    app.replaceChildren(h(`
+      <form class="gate" novalidate>
+        <div class="brand"><span class="logo"></span> Vault</div>
+        <h1>Master password</h1>
+        <p>This vault opens with its own master password. It stays on ${here}: marobotic.dev never gets it.</p>
+        <input id="mp" class="m-field" type="password" autocomplete="off" aria-label="Master password" placeholder="Master password">
+        <div class="err" id="err"></div>
+        <button class="m-btn primary" type="submit">Open my vault</button>
+        <button class="m-btn subtle" type="button" id="kitOpen">Use my recovery kit</button>
+        <button class="m-btn subtle" type="button" id="back">Back</button>
+      </form>`));
+    const input = $<HTMLInputElement>("#mp");
+    if (!platform.isMobile) input.focus();
+    $("#back").onclick = () => { session = null; signInScreen(); done(null); };
+    $("#kitOpen").onclick = () => kitScreen(f, () => void masterScreen(f).then(done), done);
+    $<HTMLFormElement>("form", app).onsubmit = async (ev) => {
+      ev.preventDefault();
+      const btn = $<HTMLButtonElement>("button[type=submit]");
+      btn.disabled = true; btn.textContent = "Opening…";
+      await new Promise((r) => setTimeout(r, 30));
+      const v = unlockOrNull(f, input.value);
+      if (v) { if (signedInWith) signedInWith.master = input.value; return done(v); }
+      btn.disabled = false; btn.textContent = "Open my vault";
+      $("#err").textContent = "That isn't this vault's master password.";
+      input.select();
+    };
+  });
+}
+
+/** The master password is forgotten: the recovery kit opens the vault, and a new master password is chosen. */
+function kitScreen(f: VaultFile, back: () => void, done?: (v: Vault) => void) {
+  app.replaceChildren(h(`
+    <form class="gate" novalidate>
+      <div class="brand"><span class="logo"></span> Vault</div>
+      <h1>Use your recovery kit</h1>
+      <p>Type the 52 letters from your recovery kit (dashes and spaces don't matter) and choose a new master password. Nobody else can open this vault for you.</p>
+      <textarea id="code" class="m-field" style="height:90px;padding:10px" aria-label="Recovery kit"></textarea>
+      <input id="mp" class="m-field" type="password" autocomplete="new-password" aria-label="New master password" placeholder="New master password">
+      <input id="mp2" class="m-field" type="password" autocomplete="new-password" aria-label="New master password again" placeholder="Again">
+      <div class="err" id="err"></div>
+      <button class="m-btn primary" type="submit">Open my vault</button>
+      <button class="m-btn subtle" type="button" id="back">Back</button>
+      ${f.email === LOCAL ? `<button class="m-btn subtle" type="button" id="wipe">Delete this vault and start again</button>` : ""}
+    </form>`));
+  $("#back").onclick = back;
+  $("#wipe")?.addEventListener("click", async () => {
+    if (!(await ask(`Delete the vault on ${here}? Every password, code and passkey in it is gone for good.`, "Delete"))) return;
+    await platform.removeVault();
+    if (stayOn) await applyStay(false);
+    platform.quickUnlock.clear();
+    file = null;
+    signInScreen();
+  });
+  $<HTMLFormElement>("form", app).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const err = (t: string) => { $("#err").textContent = t; };
+    const bad = newMasterProblem($<HTMLInputElement>("#mp").value, $<HTMLInputElement>("#mp2").value);
+    if (bad) return err(bad);
+    const master = $<HTMLInputElement>("#mp").value;
+    let v: Vault;
+    try { v = Vault.unlockWithRecovery(f, $<HTMLTextAreaElement>("#code").value); } catch (e) { return err((e as Error).message); }
+    v.changeMaster(master);
+    signedInWith = { email: signedInWith?.email ?? f.email, password: signedInWith?.password ?? "", master };
+    if (done) return done(v);
+    vault = v;
+    await save();
+    homeScreen();
+  };
+}
+
+const MASTER_MIN = 10;
+function newMasterProblem(a: string, b: string): string {
+  if (a.length < MASTER_MIN) return `The master password needs at least ${MASTER_MIN} characters.`;
+  return a === b ? "" : "The passwords do not match.";
+}
+
+/** Settings > Master password: set one, or change it. Setting it gives the vault a new key and a new recovery kit. */
+/** The vault's lock (master password, recovery kit) changes only once the server has the change too: a kit written down
+ *  for a vault the server never got would open nothing. null when it couldn't be sent; the vault is then as it was. */
+async function changeLock(change: () => string): Promise<string | null> {
+  const v = vault!, before = v.toFile(), key = v.keyBytes();
+  if (!v.isLocal && !session) return null;
+  const code = change();
+  await save();
+  if (v.isLocal) return code;
+  for (let i = 0; i < 3 && vault === v && session && v.lockUnsent; i++) await sync();
+  if (vault !== v) return null;
+  if (!v.lockUnsent) return code;
+  vault = Vault.withKey(before, key);
+  await save();
+  return null;
+}
+const LOCK_OFFLINE = "Couldn't reach marobotic.dev, so nothing was changed. Try again when you're online.";
+
+function setMasterScreen() {
+  const has = vault!.hasMaster;
+  app.replaceChildren(h(`
+    <form class="gate" novalidate>
+      <div class="brand"><span class="logo"></span> Vault</div>
+      <h1>${has ? "Change the master password" : "Set a master password"}</h1>
+      <p>${has ? `Your other devices ask for the new one the next time they open the vault.`
+        : "Your vault opens only with this password from now on. It never leaves your devices, so nobody can reset it for you. You get a new recovery kit, and your other devices ask for this password once. <b>Update Vault on all of them first:</b> an older Vault can't open it."}</p>
+      ${has ? `<input id="cur" class="m-field" type="password" autocomplete="off" aria-label="Current master password" placeholder="Current master password">` : ""}
+      <input id="mp" class="m-field" type="password" autocomplete="new-password" aria-label="New master password" placeholder="New master password">
+      <input id="mp2" class="m-field" type="password" autocomplete="new-password" aria-label="New master password again" placeholder="Again">
+      <div class="err" id="err"></div>
+      <button class="m-btn primary" type="submit">${has ? "Change it" : "Set it"}</button>
+      <button class="m-btn subtle" type="button" id="back">Back</button>
+    </form>`));
+  if (!platform.isMobile) $<HTMLInputElement>(has ? "#cur" : "#mp").focus();
+  $("#back").onclick = () => homeScreen();
+  $<HTMLFormElement>("form", app).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const err = (t: string) => { $("#err").textContent = t; };
+    const next = $<HTMLInputElement>("#mp").value;
+    const bad = newMasterProblem(next, $<HTMLInputElement>("#mp2").value);
+    if (bad) return err(bad);
+    if (has && !vault!.opensWith($<HTMLInputElement>("#cur").value)) return err("The current master password is wrong.");
+    if (!has && vault!.opensWith(next)) return err("Choose another one: this is your account password.");
+    const btn = $<HTMLButtonElement>("button[type=submit]");
+    btn.disabled = true;
+    const code = await changeLock(() => (has ? (vault!.changeMaster(next), "") : vault!.setMaster(next)));
+    if (code === null) { btn.disabled = false; return vault ? err(LOCK_OFFLINE) : undefined; }
+    await sealAgain(next);
+    if (has) { homeScreen(); toast("Master password changed"); } else recoveryScreen(code, true);
+  };
+}
+
+/** After the master password changed: what quick unlock and Stay logged in keep has to follow. */
+async function sealAgain(master: string | undefined) {
+  if (signedInWith) signedInWith = { email: signedInWith.email, password: signedInWith.password, ...(master === undefined ? {} : { master }) };
+  if (platform.quickUnlock.state() === "saved") {
+    const r = signedInWith && (await platform.quickUnlock.save(signedInWith.email, sealedText(signedInWith)));
+    if (!r?.ok) platform.quickUnlock.clear();
+  }
+  if (stayOn) await applyStay(!!signedInWith);
+}
+
+/** The account password opens the vault again. It is checked with the account first: a typo would lock everyone out. */
+function dropMasterScreen() {
+  app.replaceChildren(h(`
+    <form class="gate" novalidate>
+      <div class="brand"><span class="logo"></span> Vault</div>
+      <h1>Turn off the master password</h1>
+      <p>Your marobotic password opens the vault again, on every device.</p>
+      <input id="pw" class="m-field" type="password" autocomplete="current-password" aria-label="Marobotic password" placeholder="Marobotic password">
+      <div class="err" id="err"></div>
+      <button class="m-btn primary" type="submit">Turn it off</button>
+      <button class="m-btn subtle" type="button" id="back">Back</button>
+    </form>`));
+  $("#back").onclick = () => homeScreen();
+  $<HTMLFormElement>("form", app).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const pw = $<HTMLInputElement>("#pw").value, btn = $<HTMLButtonElement>("button[type=submit]");
+    btn.disabled = true;
+    try { await account.start(vault!.email, pw); } catch (e) { btn.disabled = false; $("#err").textContent = (e as Error).message; return; }
+    if ((await changeLock(() => (vault!.setPassword(pw), ""))) === null) { btn.disabled = false; if (vault) $("#err").textContent = LOCK_OFFLINE; return; }
+    signedInWith = { email: vault!.email, password: pw };
+    await sealAgain(undefined);
+    homeScreen();
+    toast("Your marobotic password opens the vault again");
+  };
 }
 
 // Android: the open vault stays sealed on the phone until it restarts (platform.bootSession), so Android
@@ -383,9 +659,9 @@ function bootUnlock(): boolean {
   if (!open || !file || file.email !== open.email) return false;
   try { vault = Vault.withKey(file, fromBase64(open.key)); } catch { forgetBoot(); return false; }
   session = open.session; rev = open.rev;
-  localStorage.setItem("vault.email", open.email);
+  if (open.email !== LOCAL) localStorage.setItem("vault.email", open.email);
   homeScreen();
-  if (!session) setSyncState("offline");
+  if (!session && !vault.isLocal) setSyncState("offline");
   return true;
 }
 
@@ -440,7 +716,7 @@ function recoveryScreen(code: string, replaced = false) {
     <div class="gate">
       <div class="brand"><span class="logo"></span> Vault</div>
       <h1>Your recovery kit</h1>
-      <p>${replaced ? "This replaces your old recovery kit, which no longer opens your vault." : "Your vault is ready."} Write this down or print it and keep it somewhere safe: it is the <b>only</b> way back into your vault if your account password is ever reset. It is shown once; nobody, including the server, can show it again.</p>
+      <p>${replaced ? "This replaces your old recovery kit, which no longer opens your vault." : "Your vault is ready."} Write this down or print it and keep it somewhere safe: it is the <b>only</b> way back into your vault if ${vault?.hasMaster ? "you forget your master password" : "your account password is ever reset"}. It is shown once; nobody, including the server, can show it again.</p>
       <div class="kit">${esc(code)}</div>
       <button class="m-btn" id="copy"> Copy</button>
       <label class="check"><input type="checkbox" id="ok"> I have written it down</label>
@@ -470,6 +746,7 @@ function recoveryUnlockScreen(sealed: VaultFile, newPassword: string) {
     try {
       vault = Vault.unlockWithRecovery(sealed, $<HTMLTextAreaElement>("#code").value);
       vault.setPassword(newPassword);
+      if (joining) { vault.takeFrom(joining); joining = null; }
       await save();
       homeScreen();
       toast("Opened with the recovery kit; the vault now opens with your current password");
@@ -556,16 +833,16 @@ async function used(ids: string[]) {
 async function copy(text: string, said: string, clearAfter = 0): Promise<boolean> {
   try { await navigator.clipboard.writeText(text); } catch { toast("Couldn't copy - the clipboard is busy, try again"); return false; }
   toast(said);
-  if (clearAfter) setTimeout(async () => { try { if ((await navigator.clipboard.readText()) === text) await navigator.clipboard.writeText(""); } catch { /* clipboard not readable: leave it */ } }, clearAfter);
+  if (clearAfter) setTimeout(async () => { try { if (platform.isLinuxApp) await platform.clearClipboard(text); else if ((await navigator.clipboard.readText()) === text)await navigator.clipboard.writeText(""); } catch { /* clipboard not readable: leave it */ } }, clearAfter);
   return true;
 }
 
-const myEmail = () => file?.email || vault?.email || localStorage.getItem("vault.email") || "";
+const myEmail = () => (vault?.isLocal ? "" : (file?.email !== LOCAL && file?.email) || vault?.email || localStorage.getItem("vault.email") || "");
 let picShown: Promise<string | null> | null = null;   // the account picture, looked up once per change
 /** The account's picture in `node`, or its initial until (or unless) there is one; true when there is. */
 function showMe(node: HTMLElement): Promise<boolean> {
   const email = myEmail();
-  node.textContent = (email[0] || "?").toUpperCase();
+  node.textContent = (email[0] || "V").toUpperCase();
   picShown ??= account.pictureOf(email);
   return picShown.then((url) => {
     if (!url) return false;
@@ -581,7 +858,7 @@ function showMe(node: HTMLElement): Promise<boolean> {
 const GEAR = `<svg class="ecosystem-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.43 12.98 c0.04 -0.32 0.07 -0.64 0.07 -0.98 c0 -0.34 -0.03 -0.66 -0.07 -0.98 l2.11 -1.65 c0.19 -0.15 0.24 -0.42 0.12 -0.64 l-2.0 -3.46 c-0.09 -0.16 -0.26 -0.25 -0.44 -0.25 c-0.06 0 -0.12 0.01 -0.17 0.03 l-2.49 1 c-0.52 -0.4 -1.08 -0.73 -1.69 -0.98 l-0.38 -2.65 C14.46 2.18 14.25 2 14.0 2 h-4.0 c-0.25 0 -0.46 0.18 -0.49 0.42 l-0.38 2.65 c-0.61 0.25 -1.17 0.59 -1.69 0.98 l-2.49 -1.0 c-0.06 -0.02 -0.12 -0.03 -0.18 -0.03 c-0.17 0 -0.34 0.09 -0.43 0.25 l-2.0 3.46 c-0.13 0.22 -0.07 0.49 0.12 0.64 l2.11 1.65 c-0.04 0.32 -0.07 0.65 -0.07 0.98 c0 0.33 0.03 0.66 0.07 0.98 l-2.11 1.65 c-0.19 0.15 -0.24 0.42 -0.12 0.64 l2 3.46 c0.09 0.16 0.26 0.25 0.44 0.25 c0.06 0 0.12 -0.01 0.17 -0.03 l2.49 -1.0 c0.52 0.4 1.08 0.73 1.69 0.98 l0.38 2.65 c0.03 0.24 0.24 0.42 0.49 0.42 h4.0 c0.25 0 0.46 -0.18 0.49 -0.42 l0.38 -2.65 c0.61 -0.25 1.17 -0.59 1.69 -0.98 l2.49 1 c0.06 0.02 0.12 0.03 0.18 0.03 c0.17 0 0.34 -0.09 0.43 -0.25 l2 -3.46 c0.12 -0.22 0.07 -0.49 -0.12 -0.64 l-2.11 -1.65 z M17.45 11.27 c0.04 0.31 0.05 0.52 0.05 0.73 c0 0.21 -0.02 0.43 -0.05 0.73 l-0.14 1.13 l0.89 0.7 l1.08 0.84 l-0.7 1.21 l-1.27 -0.51 l-1.04 -0.42 l-0.9 0.68 c-0.43 0.32 -0.84 0.56 -1.25 0.73 l-1.06 0.43 l-0.16 1.13 l-0.2 1.35 h-1.4 l-0.19 -1.35 l-0.16 -1.13 l-1.06 -0.43 c-0.43 -0.18 -0.83 -0.41 -1.23 -0.71 l-0.91 -0.7 l-1.06 0.43 l-1.27 0.51 l-0.7 -1.21 l1.08 -0.84 l0.89 -0.7 l-0.14 -1.13 c-0.03 -0.31 -0.05 -0.54 -0.05 -0.74 s0.02 -0.43 0.05 -0.73 l0.14 -1.13 l-0.89 -0.7 l-1.08 -0.84 l0.7 -1.21 l1.27 0.51 l1.04 0.42 l0.9 -0.68 c0.43 -0.32 0.84 -0.56 1.25 -0.73 l1.06 -0.43 l0.16 -1.13 l0.2 -1.35 h1.39 l0.19 1.35 l0.16 1.13 l1.06 0.43 c0.43 0.18 0.83 0.41 1.23 0.71 l0.91 0.7 l1.06 -0.43 l1.27 -0.51 l0.7 1.21 l-1.07 0.85 l-0.89 0.7 l0.14 1.13 z M12.0 8.0 c-2.21 0 -4.0 1.79 -4.0 4.0 s1.79 4.0 4.0 4.0 s4.0 -1.79 4.0 -4.0 s-1.79 -4.0 -4.0 -4.0 z M12.0 14.0 c-1.1 0 -2.0 -0.9 -2.0 -2.0 s0.9 -2.0 2 -2.0 s2 0.9 2 2 s-0.9 2 -2.0 2 z"/></svg>`;
 
 function homeScreen() {
-  if (vault) platform.bridge.set(vault.email, toBase64(vault.keyBytes()), session);
+  if (vault && !vault.isLocal) platform.bridge.set(vault.email, toBase64(vault.keyBytes()), session);
   keepBoot();
   const codes = filter === "totp";
   app.replaceChildren(h(`
@@ -593,7 +870,7 @@ function homeScreen() {
         <div class="rail-me">
           <button class="me" id="me" type="button" title="Account" aria-label="Account"></button>
           <b class="who" title="${esc(myEmail())}">${esc(myEmail() || "This vault")}</b>
-          <div class="status"><div class="m-sync sync-line" id="sync" style="--state: var(--faint)">${session ? "Syncing…" : `Offline - saved on ${here}`}</div><span class="ver" data-ver hidden></span></div>
+          <div class="status"><div class="m-sync sync-line" id="sync" style="--state: var(--faint)">${syncText()}</div><span class="ver" data-ver hidden></span></div>
         </div>
       </aside>
       <main class="pane">
@@ -629,6 +906,7 @@ function homeScreen() {
     if (!typed) typed = requestAnimationFrame(() => { typed = 0; renderList(); });
   };
   renderList();
+  wakeMail();
   if (autoXlId) startAutoXl();
   if (session) void sync();
   // homeScreen() runs again for every 2FA codes / Passwords switch; the once-per-unlock work does not.
@@ -822,10 +1100,10 @@ function settingsModal() {
           <div class="acct group">
             <span class="me xl" id="mePic"></span>
             <div class="acct-txt">
-              <b>${esc(myEmail())}</b>
-              <span>${session ? "Your marobotic account. Its picture shows in Vault, Tasks and every other app." : "Offline: changes stay on this device until Vault reaches marobotic.dev."}</span>
+              <b>${esc(vault?.isLocal ? `Only on ${here}` : myEmail())}</b>
+              <span>${vault?.isLocal ? `This vault has no account and is sent nowhere. If you lose ${here}, it is gone. Sign in to have it on your other devices too.` : session ? "Your marobotic account. Its picture shows in Vault, Tasks and every other app." : "Offline: changes stay on this device until Vault reaches marobotic.dev."}</span>
               <div class="acct-btns">
-                <button class="m-btn compact" id="picSet">Change picture</button>
+                ${vault?.isLocal ? `<button class="m-btn compact" id="join">Sync with an account</button>` : `<button class="m-btn compact" id="picSet">Change picture</button>`}
                 <button class="m-btn subtle compact" id="picDel" hidden>Remove</button>
                 <button class="m-btn compact" id="lockNow">Lock now</button>
               </div>
@@ -854,12 +1132,17 @@ function settingsModal() {
               ${platform.webRemembered() ? `<button class="m-btn compact" id="forgetBrowser">Forget</button>` : ""}
             </div>` : ""}
             <div class="set">
-              <div><b>Recovery kit</b><span>The only way back into your vault if your account password is reset. Making a new one stops the old one working.</span></div>
+              <div><b>Master password</b><span>${vault?.hasMaster ? "On: this vault opens only with its own password, which never leaves your devices." : "Off: your marobotic password opens the vault. With a master password, only that one does, and it never leaves your devices."}</span></div>
+              ${vault?.hasMaster && !vault.isLocal ? `<button class="m-btn subtle compact" id="masterOff">Turn off</button>` : ""}
+              <button class="m-btn compact" id="masterSet">${vault?.hasMaster ? "Change" : "Set"}</button>
+            </div>
+            <div class="set">
+              <div><b>Recovery kit</b><span>The only way back into your vault if ${vault?.hasMaster ? "you forget the master password" : "your account password is reset"}. Making a new one stops the old one working.</span></div>
               <button class="m-btn compact" id="kit">New kit</button>
             </div>
           </div>
-          <div class="m-section">Filling</div>
-          <div class="group">
+          <div class="m-section" ${platform.isLinuxApp ? "hidden" : ""}>Filling</div>
+          <div class="group" ${platform.isLinuxApp ? "hidden" : ""}>
             ${platform.hasAutofill ? `
             <div class="set">
               <div><b>Autofill in apps and browsers</b><span id="afState"></span></div>
@@ -873,11 +1156,11 @@ function settingsModal() {
               <div><b>Keep Vault ready</b><span>Android pauses Vault in the background, so suggestions come late or not at all. Allow it to run without battery restrictions.</span></div>
               <button class="m-btn compact" id="ready">Allow</button>
             </div>` : ""}
-            <div class="set" ${platform.isMobile ? "hidden" : ""}>
+            <div class="set" ${platform.isMobile || platform.isLinuxApp ? "hidden" : ""}>
               <div><b>Browser extension</b><span>Vault for Chrome, Brave and Edge signs in with this same account and syncs on its own (this app doesn't need to be open). It fills logins and 2FA codes, saves new logins and passkeys, and signs in with passkeys; they show up here too.</span></div>
               ${platform.isDesktopApp ? `<button class="m-btn compact" id="extensionSetup">Set up</button>` : ""}
             </div>
-            ${platform.isDesktopApp ? `
+            ${platform.isDesktopApp && !platform.isLinuxApp ? `
             <div class="set">
               <div><b>Only Vault fills passwords</b><span>Brave, Chrome and Edge stop suggesting and filling the passwords they saved themselves, and their address and card autofill. Windows asks for administrator approval once. Nothing is deleted; the browser says it is "managed" while this is on. Restart the browser after changing it. Move its old passwords in first: export a .csv from the browser, then Import here.<br><span id="lockdownState"></span></span></div>
               <span class="m-switch" id="lockdown" role="switch" tabindex="0"></span>
@@ -903,7 +1186,7 @@ function settingsModal() {
   if (qs) qs.onclick = async () => {
     if (qs.classList.contains("on")) { platform.quickUnlock.clear(); localStorage.setItem(QUICK_OFF, "1"); qs.classList.remove("on"); return toast("Quick unlock is off"); }
     if (!signedInWith) return toast("Lock Vault and sign in with your password once, then turn this on");
-    const r = await platform.quickUnlock.save(signedInWith.email, signedInWith.password);
+    const r = await platform.quickUnlock.save(signedInWith.email, sealedText(signedInWith));
     if (r.ok) localStorage.removeItem(QUICK_OFF);
     qs.classList.toggle("on", r.ok);
     toast(r.ok ? "Quick unlock is on" : r.error === "cancelled" ? "Quick unlock stays off" : `Couldn't turn it on: ${r.error}`);
@@ -914,7 +1197,7 @@ function settingsModal() {
     if (turnOn && !signedInWith) return toast("Lock Vault and sign in with your password once, then turn this on");
     await applyStay(turnOn);
     ss.classList.toggle("on", stayOn);
-    toast(stayOn ? "Stay logged in is on: Vault starts with Windows and opens by itself" : "Stay logged in is off");
+    toast(stayOn ? `Stay logged in is on: Vault starts with ${platform.isLinuxApp ? "your session" : "Windows"} and opens by itself` : "Stay logged in is off");
   };
   const ld = $("#lockdown", back);
   if (ld) {
@@ -1008,13 +1291,16 @@ function settingsModal() {
       toast(image ? "Picture saved; other apps show it within a few minutes" : "Picture removed");
     } catch (e) { toast((e as Error).message); }
   };
-  $("#picSet", back).onclick = () => picFile.click();
+  $("#picSet", back)?.addEventListener("click", () => picFile.click());
+  $("#join", back)?.addEventListener("click", () => { close(); joining = vault; signInScreen(); });
+  $("#masterSet", back).onclick = () => { close(); setMasterScreen(); };
+  $("#masterOff", back)?.addEventListener("click", () => { close(); dropMasterScreen(); });
   picFile.onchange = () => { const f = picFile.files?.[0]; picFile.value = ""; if (f) void putPic(f); };
   $("#picDel", back).onclick = () => void putPic(null);
   $("#kit", back).onclick = async () => {
     if (!(await ask("Make a new recovery kit? Your current one stops working, so write the new one down right away."))) return;
-    const code = vault!.newRecoveryKit();
-    await save();
+    const code = await changeLock(() => vault!.newRecoveryKit());
+    if (code === null) return vault ? toast(LOCK_OFFLINE) : undefined;
     close();
     recoveryScreen(code, true);
   };
@@ -1051,15 +1337,16 @@ function renderList() {
     (i.data.favorite ? pinned : isFf ? ffRows : rest).push(cached("c" + i.id, `${i.updated}|${isFf}|${isFf && autoXlId === i.id}`, () => codeRow(i, isFf)));
   }
 
+  const mailRows = filter === "totp" && !query.trim() ? mailList.map(mailRow) : [];
   const total = { totp: ts.length, login: ls.length + ps.length };
   for (const [k, n] of Object.entries(total)) { const el = document.querySelector(`#filter [data-n=${k}]`); if (el) el.textContent = String(n); }
   const shown = pinned.length + ffRows.length + rest.length + keys.length;
   const count = $("#libraryCount");
   if (count) count.textContent = query.trim() ? `${shown} of ${total[filter]}` : String(total[filter]);
-  if (!shown) {
+  if (!shown && !mailRows.length) {
     const has = total[filter];
     const msg = has ? "Nothing matches your search." : filter === "totp" ? "No 2FA codes yet." : "No passwords yet.";
-    const hint = has ? "" : filter === "totp" ? `Scan a QR code${platform.isDesktopApp ? " on your screen" : platform.isMobile ? " with the camera" : ""}, type a setup key, or import from Google Authenticator.` : "Add a login, or import passwords from your browser or another app.";
+    const hint = has ? "" : filter === "totp" ? `Scan a QR code${platform.isDesktopApp && !platform.isLinuxApp ? " on your screen" : platform.isMobile ? " with the camera" : ""}, type a setup key, or import from Google Authenticator.` : "Add a login, or import passwords from your browser or another app.";
     list.replaceChildren(h(`<div class="empty"><div>${msg}</div>${hint ? `<div class="faint">${hint}</div>` : ""}
       ${has ? "" : filter === "totp" ? `<button class="m-btn primary" id="e2">&#xf023; Add 2FA</button>` : `<button class="m-btn primary" id="e1">&#xf084; New login</button>`}</div>`));
     $("#e1")?.addEventListener("click", () => loginEditor(null));
@@ -1068,7 +1355,7 @@ function renderList() {
   }
   closeMenu();
   // A section header over each group, once there is more than one.
-  const groups = ([["Pinned", pinned], ["FFXIV", ffRows], [filter === "totp" ? "Codes" : "Logins", rest], ["Passkeys", keys]] as const).filter(([, r]) => r.length);
+  const groups = ([["From your email", mailRows], ["Pinned", pinned], ["FFXIV", ffRows], [filter === "totp" ? "Codes" : "Logins", rest], ["Passkeys", keys]] as const).filter(([, r]) => r.length);
   const out: Node[] = [];
   for (const [title, rows] of groups) {
     if (groups.length > 1) out.push(h(`<div class="m-section grp">${title}<span class="detail">${rows.length}</span></div>`));
@@ -1076,6 +1363,49 @@ function renderList() {
   }
   list.replaceChildren(...out);
   tick();
+}
+
+// ------------------------------------------------------------------ codes from your email (Letterbox)
+// The desktop app's 2FA list shows sign-in codes that just came by email (any site: the app has no page to
+// match them to), for apps and launchers that ask for one. Asked for every 5 s for 3 minutes after the
+// window comes forward, so a window left open doesn't keep reading the mailbox.
+let mailList: MailCode[] = [];
+let mailUntil = 0, mailTimer = 0;
+function wakeMail() {
+  if (!platform.isDesktopApp) return;
+  mailUntil = Date.now() + 180_000;
+  if (!mailTimer) void mailTick();
+}
+async function mailTick() {
+  mailTimer = 0;
+  if (Date.now() > mailUntil || !vault || !session) return;
+  if (!document.hidden && filter === "totp") {
+    const list = (await fetchMailCodes(session)).filter((m) => m.code);
+    if (list.map((m) => m.key).join() !== mailList.map((m) => m.key).join()) { mailList = list; renderList(); }
+  }
+  mailTimer = window.setTimeout(() => void mailTick(), 5000);
+}
+addEventListener("focus", wakeMail);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) wakeMail(); });
+
+function mailRow(m: MailCode): HTMLElement {
+  const code = m.code ?? "";
+  const row = h(`
+    <div class="code-row card mail" title="Click to copy the code">
+      <div class="head">
+        <span class="tileslot"></span>
+        ${whoLines(m.domain, `From your email · ${ago(m.time)}`, false)}
+      </div>
+      <div class="now"><div class="code">${esc(code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code)}</div></div>
+    </div>`).firstElementChild as HTMLElement;
+  row.querySelector(".tileslot")!.replaceWith(entryIcon(m.domain, siteKey(m.domain)));
+  row.onclick = async () => {
+    if (!(await copy(code, `Code copied · ${m.domain}`))) return;
+    if (session) void markMailUsed(session, m.key);
+    mailList = mailList.filter((x) => x.key !== m.key);
+    renderList();
+  };
+  return row;
 }
 
 /** A passkey made by the Vault browser extension (or on the phone): the site's name, the account, delete. */
@@ -1555,11 +1885,11 @@ function addCodeModal() {
         <header>Import a 2FA code <button class="m-btn subtle compact" type="button" data-close title="Close">&#xf00d;</button></header>
         <div class="content">
           <div class="scan">
-            ${platform.isDesktopApp ? `<button class="m-btn primary" type="button" id="screen">&#xf125; Pick the QR code on screen</button>` : ""}
+            ${platform.isDesktopApp && !platform.isLinuxApp ? `<button class="m-btn primary" type="button" id="screen">&#xf125; Pick the QR code on screen</button>` : ""}
             ${platform.isMobile ? `<button class="m-btn primary" type="button" id="camera">&#xf030; Scan with the camera</button>` : ""}
             <button class="m-btn" type="button" id="pick">&#xf03e; From an image</button>
           </div>
-          <div class="faint hint">${platform.isDesktopApp ? "Open the site's QR code, then Pick: Vault steps aside and you drag a box around the code (Esc cancels). A screenshot works too (choose it, or paste it here with Ctrl+V)." : platform.isMobile ? "Point the camera at the QR code on the other screen, or choose a screenshot of it." : "Choose a screenshot of the QR code, or paste one here."}</div>
+          <div class="faint hint">${platform.isDesktopApp && !platform.isLinuxApp ? "Open the site's QR code, then Pick: Vault steps aside and you drag a box around the code (Esc cancels). A screenshot works too (choose it, or paste it here with Ctrl+V)." : platform.isMobile ? "Point the camera at the QR code on the other screen, or choose a screenshot of it." : "Choose a screenshot of the QR code, or paste one here."}</div>
           <input type="file" id="files" accept="image/*" multiple hidden>
           <div class="m-section">or paste the setup key</div>
           <label class="lab" for="key">Setup key <span class="faint">("copy code for manual entry" on the site)</span></label>
@@ -1727,7 +2057,7 @@ function importModal() {
           <input type="file" id="csv" accept=".csv,text/csv" hidden>
           <div class="drop" id="pick">&#xf029; 2FA codes from QR images<br><span class="faint">Google Authenticator's "Transfer accounts" QR codes: one screenshot per code</span></div>
           <input type="file" id="files" accept="image/*" multiple hidden>
-          ${platform.isDesktopApp ? `<button class="m-btn" type="button" id="screen">&#xf125; Pick transfer QR codes on screen</button>` : ""}
+          ${platform.isDesktopApp && !platform.isLinuxApp ? `<button class="m-btn" type="button" id="screen">&#xf125; Pick transfer QR codes on screen</button>` : ""}
           ${platform.isMobile ? `<button class="m-btn" type="button" id="camera">&#xf030; Scan a transfer QR code with the camera</button>` : ""}
           <label class="lab">or paste 2FA links (otpauth:// or otpauth-migration://), one per line</label>
           <textarea id="text" placeholder="otpauth://totp/GitHub:you?secret=...&#10;otpauth-migration://offline?data=..."></textarea>
@@ -1961,6 +2291,9 @@ document.addEventListener("visibilitychange", () => {
   else if (!vault) { if (platform.isIos) whenInFront(() => autoUnlock?.()); else autoUnlock?.(); }
 });
 addEventListener("vault-resume", () => { if (platform.isAndroid && !vault) autoUnlock?.(); });
+addEventListener("online", () => void retryConnection());
+addEventListener("focus", () => void retryConnection());
+setInterval(() => void retryConnection(), 30_000);
 // Desktop inactivity locks; Android uses the system prompt once per foreground while still locked.
 setInterval(() => {
   if (!platform.isAndroid && vault && lockAfterMin && Date.now() - lastActive > lockAfterMin * 60_000) signInScreen(`Locked after ${lockLabel(lockAfterMin).replace("After ", "")} without use.`, "signin");

@@ -38,6 +38,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string | null, 
 }
 
 const phoneLayout = window.matchMedia("(max-width: 720px)");
+const finePointer = window.matchMedia("(pointer: fine)");
 function placeMeButton() {
   const me = $("me");
   (phoneLayout.matches ? $("mobile-me-slot") : document.querySelector(".brand")!).append(me);
@@ -375,6 +376,7 @@ $("gate-form").onsubmit = async (e) => {
   }
 };
 async function signOut() {
+  await platform.pushSignOut();          // iPhone: no more alerts for this account
   await post("auth/logout", {}).catch(() => {});
   await platform.setSession("");
   if (platform.inApp) {
@@ -697,14 +699,18 @@ function paintStatus() {
   const s = platform.getNotifyStatus();
   const rows: HTMLElement[] = [];
   if (s) {
-    const row = settingRow("Push", `${s.push ? "Connected" : "Not connected"} · ${s.lastCheck ? `last mail check ${ago(s.lastCheck)}` : "no mail check yet"}`);
+    const when = platform.onIos()
+      ? (s.lastCheck ? `registered ${ago(s.lastCheck)}` : "not registered yet")
+      : (s.lastCheck ? `last mail check ${ago(s.lastCheck)}` : "no mail check yet");
+    const row = settingRow("Push", `${s.push ? "Connected" : "Not connected"} · ${when}`);
     if (s.lastError) row.firstElementChild!.append(el("span", "bad", s.lastError));
     rows.push(row);
     if (!s.notificationsAllowed) {
       const b = el("button", "m-btn compact", "Allow notifications");
       b.type = "button";
       b.onclick = () => platform.requestNotifications();
-      rows.push(settingRow("Notifications are blocked", "Android won't show Letterbox's alerts until you allow them.", b, "warn"));
+      if (platform.onIos()) b.onclick = platform.openNotificationSettings;   // iOS asks only once; after that, Settings
+      rows.push(settingRow("Notifications are blocked", `${platform.onIos() ? "Your iPhone" : "Android"} won't show Letterbox's alerts until you allow them.`, b, "warn"));
     }
   }
   statusBox.replaceChildren(...rows);
@@ -731,7 +737,7 @@ function renderNotifySettings() {
     if (cfg.notify) {
       rows.push(
         settingRow("Sound", null, switchControl(cfg.sound, "Sound", (v) => { cfg.sound = v; save(); })),
-        settingRow("Vibrate", null, switchControl(cfg.vibrate, "Vibrate", (v) => { cfg.vibrate = v; save(); })),
+        ...(platform.onIos() ? [] : [settingRow("Vibrate", null, switchControl(cfg.vibrate, "Vibrate", (v) => { cfg.vibrate = v; save(); }))]),
         settingRow("Show in notification", null, selectControl(cfg.content, CONTENT_CHOICES, "Show in notification", (v) => { cfg.content = v; save(); })),
         settingRow("Quiet hours", "No sound or vibration between these times.", switchControl(cfg.quietOn, "Quiet hours", (v) => { cfg.quietOn = v; again(); })),
       );
@@ -979,22 +985,25 @@ function pickAccount(id: string) {
   openFolder(keep ? state.current : inboxFolder());
 }
 function notifyNewMail(all: Mail[]) {
-  if ((globalThis as any).LetterboxAndroid) return;   // a native service owns them there
+  if (platform.onAndroid()) return;   // the phone apps (Android, iPhone): the server's push shows them there
   if (!notifyRules.on || (notifyRules.quietOn && inQuietHours(notifyRules.quietFrom, notifyRules.quietTo))) return;
-  const fresh = all.filter((m) => !notifyRules.muted.includes(m.account));
+  const fresh = all.filter((m) => !notifyRules.muted.includes(m.account)).sort((a, b) => a.time - b.time);
   if (!fresh.length) return;
-  if (fresh.length === 1) {
-    const m = fresh[0]!;
+  // One notification per mail, so a click on any of them opens that mail; past a handful, the rest are one line.
+  const SHOW = 4;
+  for (const m of fresh.slice(-SHOW)) {
     const from = m.from || m.fromAddress || "New message";
     const subj = m.subject || "(no subject)";
     const to = state.accounts.length > 1 ? ` · ${accountOf(m.account)?.email ?? ""}` : "";
     void platform.notify(from + to, m.summary ? `${subj} — ${m.summary}` : subj, {
       account: m.account, folderId: m.folderId, id: m.id, from, subject: subj,
     });
-    return;
   }
-  const body = fresh.slice(0, 3).map((m) => `${m.from || m.fromAddress}: ${m.subject || "(no subject)"}`).join("\n");
-  void platform.notify(`${fresh.length} new messages`, body);
+  if (fresh.length > SHOW) {
+    const rest = fresh.slice(0, -SHOW);
+    void platform.notify(`${rest.length} more new message${rest.length === 1 ? "" : "s"}`,
+      rest.slice(-3).map((m) => `${m.from || m.fromAddress}: ${m.subject || "(no subject)"}`).join("\n"));
+  }
 }
 
 async function countUnread(refreshList = true) {
@@ -1005,6 +1014,7 @@ async function countUnread(refreshList = true) {
     if (folderOperation || seq !== unreadCountSeq) return;
     tally("unread", page);
     renderFolders();
+    platform.setBadge(page.length);
     if (seenUnread === null) {
       seenUnread = new Set(page.map(keyOf));
       return;
@@ -1213,7 +1223,7 @@ ${new Date(m.time).toLocaleString()}${state.accounts.length > 1 ? `\nTo ${accoun
   r.append(box, env, from, text, info);
   r.onclick = () => openMessage(m);
   r.oncontextmenu = (e) => openContextMenu(e, m, r);
-  r.draggable = true;
+  r.draggable = finePointer.matches; // on a touch screen a held row opens its menu instead of lifting
   r.ondragstart = (e) => startDrag(e, m, r);
   r.ondragend = endDrag;
   return r;
@@ -1505,6 +1515,45 @@ document.addEventListener("contextmenu", (e) => {
   closeContextMenu();
   e.preventDefault();
 });
+// Press and hold = right-click. iOS Safari never sends contextmenu for a held finger, so after 450 ms without
+// moving, whatever row has a menu (oncontextmenu) gets one at the finger, and lifting the finger doesn't also
+// click it. Where the browser sends its own (Android), the first one wins and the other is swallowed.
+(() => {
+  const HOLD = 450, SLOP = 10;
+  let timer = 0, x = 0, y = 0, fired = 0;
+  const cancel = () => { clearTimeout(timer); timer = 0; };
+  const owner = (n: EventTarget | null) => {
+    for (let e = n instanceof HTMLElement ? n : null; e; e = e.parentElement) if (e.oncontextmenu) return e;
+    return null;
+  };
+  document.addEventListener("touchstart", (e) => {
+    cancel();
+    fired = 0;
+    const target = owner(e.target);
+    if (!target || e.touches.length !== 1) return;
+    const t = e.touches[0]!;
+    x = t.clientX; y = t.clientY;
+    timer = window.setTimeout(() => {
+      timer = 0;
+      fired = Date.now();
+      target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+    }, HOLD);
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    const t = e.touches[0];
+    if (timer && t && Math.hypot(t.clientX - x, t.clientY - y) > SLOP) cancel();
+  }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    cancel();
+    if (fired) e.preventDefault(); // no click on the row underneath
+  });
+  document.addEventListener("touchcancel", cancel);
+  document.addEventListener("contextmenu", (e) => {
+    if (!e.isTrusted) return;
+    if (timer) cancel(); // the browser's own came first
+    else if (fired && Date.now() - fired < 1500) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+})();
 $("list").addEventListener("scroll", closeContextMenu, { passive: true });
 window.addEventListener("resize", closeContextMenu);
 window.addEventListener("blur", closeContextMenu);
@@ -1794,9 +1843,11 @@ function letter(html: string, images = true) {
   // The message runs in a sandbox with no scripts; links open in a new tab.
   // break-word, not anywhere: anywhere lets table cells shrink to one letter wide, so a mail's layout table
   // wrapped "Status" a letter per line. A letter wider than the frame is shrunk to fit by fitFrame instead.
+  // text-size-adjust off: iOS Safari's text autosizing blew a mail's small text up past its fixed px
+  // line-height, so the lines piled on each other (a Steam sale mail).
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${images ? "https: http: data:" : "data:"}; style-src 'unsafe-inline' https:; font-src https: data:; media-src https: data:">
-<base target="_blank"><style>html{touch-action:pan-x pan-y}body{margin:18px;font:15px/1.5 system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:break-word}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
+<base target="_blank"><style>html{touch-action:pan-x pan-y}*{-webkit-text-size-adjust:100%!important;text-size-adjust:100%!important}body{margin:18px;font:15px/1.5 system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:break-word}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
 </head><body>${html}</body></html>`;
 }
 
@@ -2501,8 +2552,19 @@ function takeAndroidMail() {
     const raw = android?.takeMail?.();
     if (raw) openFromToast(JSON.parse(raw) as ToastMail);
   } catch { /* not ours */ }
+  // iPhone: Swift keeps the tapped alert's mail until it is taken (ios_push_take), and says when one comes in
+  void platform.takeOpenedMail().then((raw) => {
+    try { if (raw) openFromToast(JSON.parse(raw) as ToastMail); } catch { /* not ours */ }
+  });
 }
 window.addEventListener("letterbox-mail-ready", takeAndroidMail);
+void events?.listen?.<string>("ios-mail", () => takeAndroidMail());
+// iPhone: a mail alert arrived while Letterbox is open: the list and badges catch up now, not at the next timer.
+void events?.listen?.<null>("ios-mail-new", () => void countUnread());
+// A mail address tapped in a letter (lib.rs letter_links).
+void events?.listen?.<string>("ios-mailto", (e) => openCompose({ to: decodeURIComponent(String(e.payload)), account: state.open?.account }));
+// A click on a browser notification opens its mail too.
+platform.onNotificationClick((m) => openFromToast(m));
 
 // Android's back button (MainActivity): close what is open on top; false lets the app go to the
 // background, back to the app before it.
