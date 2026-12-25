@@ -1,0 +1,49 @@
+# Builds Letterbox for Windows (installer and uninstaller) and Linux.
+# Run by hand; nothing is published from here.
+name: Letterbox Windows and Linux
+on:
+  workflow_dispatch:
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: apps/letterbox/src-tauri -> target }
+      - run: npm install
+      - name: Inno Setup
+        shell: pwsh
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Build
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File apps\letterbox\installer\build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: letterbox-windows
+          path: ~\Documents\Project Exports\Letterbox\Windows\*.exe
+          if-no-files-found: error
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: apps/letterbox/src-tauri -> target }
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
+      - run: npm install
+      - run: node apps/letterbox/build.mjs
+      - name: Build
+        working-directory: apps/letterbox/src-tauri
+        run: cargo build --release --locked --features tauri/custom-protocol
+      - uses: actions/upload-artifact@v4
+        with:
+          name: letterbox-linux
+          path: apps/letterbox/src-tauri/target/release/letterbox
+          if-no-files-found: error
