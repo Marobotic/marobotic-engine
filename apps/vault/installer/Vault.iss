@@ -85,7 +85,7 @@ begin
   StringChangeEx(Exe, '\', '\\', True);
   SetArrayLength(Lines, 1);
   Lines[0] := '{"name":"dev.marobotic.vault","description":"Vault: signs the browser extension in while the app is unlocked","path":"' + Exe +
-    '","type":"stdio","allowed_origins":["chrome-extension://dhonkedgjnngkclmpofnejkddphdbnkp/"]}';
+    '","type":"stdio","allowed_origins":["chrome-extension://dhonkedgjnngkclmpofnejkddphdbnkp/","chrome-extension://hjfadomoiinccfomhfnlblpckgdnmmel/"]}';
   SaveStringsToFile(ExpandConstant('{app}\vault-host.json'), Lines, False);
 end;
 

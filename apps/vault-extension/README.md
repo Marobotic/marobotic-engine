@@ -39,8 +39,9 @@ hand in the extension stays independent. Only the app's unlocked status and emai
   for the address the browser reports for that frame; never for a look-alike.
 - Passkeys: `inject.js` (the page's world) hands `navigator.credentials` calls to Vault; Vault answers
   only after a real click in its own panel (a closed shadow root the page can't reach), only in the top
-  frame, and only for an `rpId` that is the page's own site. "Use another device or key" goes to the
-  browser's own passkey flow.
+  frame, and only for an `rpId` that is the page's own site. Passkeys are offered on their whole domain (one made
+  on `webtest.example.com` works on `example.com`), always signed for the page that asked. "Use another device or key" goes to the
+  browser's own passkey flow (its QR code). A site Vault has no passkey for gets Vault's panel too, saying so.
 
 ## Build and install
 

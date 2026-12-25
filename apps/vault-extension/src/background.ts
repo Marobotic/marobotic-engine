@@ -14,7 +14,7 @@ import { Vault, type VaultFile, type Item, type LoginItem, type TotpItem, type P
 import { codesFor, fillableUrl, loginsFor, siteKey } from "../../vault/src/domains.ts";
 import { generatePassword, hostOf, matchTotp } from "../../vault/src/passwords.ts";
 import { siteOf } from "../../vault/src/icons.ts";
-import { createPasskey, passkeysFor, rpIdFor, signIn as passkeySignIn, b64url, fromB64url } from "../../vault/src/passkeys.ts";
+import { createPasskey, passkeysFor, rpIdFor, sameDomain, signIn as passkeySignIn, b64url, fromB64url } from "../../vault/src/passkeys.ts";
 import { allCodes, mergeCodesIntoLogins } from "../../vault/src/merge.ts";
 import { recordUse, useCounts } from "../../vault/src/usage.ts";
 import { editCode } from "../../vault/src/codes.ts";
@@ -304,7 +304,7 @@ const codes = () => (vault ? allCodes(vault) : []) as TotpRow[];
 const standaloneCodes = () => (vault?.list("totp") ?? []) as TotpRow[];
 const passkeys = () => (vault?.list("passkey") ?? []) as PasskeyRow[];
 const codeName = (c: TotpRow) => c.data.label || c.data.otp.issuer || "2FA";
-const passkeyOn = (host: string) => (p: PasskeyRow) => host === p.data.rpId || host.endsWith(`.${p.data.rpId}`);
+const passkeyOn = (host: string) => (p: PasskeyRow) => sameDomain(host, p.data.rpId);
 
 /** A code with at least 3 seconds left: one about to expire is swapped for the next. */
 async function fresh(otp: OtpEntry) {
@@ -517,14 +517,14 @@ const toCreate = (o: PkCreate) => ({
 const toGet = (o: PkGet) => ({ rpId: o.rpId, challenge: fromB64url(o.challenge), allowCredentials: (o.allowCredentials ?? []).map((c) => ({ id: fromB64url(c.id) })) });
 const allPasskeys = () => passkeys().map((p) => p.data);
 
-/** Should Vault answer this WebAuthn call (and with which passkeys), or leave it to the browser? */
+/** Should Vault answer this WebAuthn call (and with which passkeys; none is an answer too), or leave it to the browser? */
 async function pkCheck(kind: "create" | "get", options: PkCreate | PkGet, s: chrome.runtime.MessageSender) {
   if (s.frameId !== 0 || !(await settings()).passkeys) return { use: false };
   if (!vault) return { use: true, locked: true };
   try {
     if (kind === "get") {
       const list = passkeysFor(toGet(options as PkGet), originOf(s), allPasskeys());
-      return { use: list.length > 0, passkeys: passkeys().filter((p) => list.includes(p.data)).map((p) => ({ id: p.id, rpId: p.data.rpId, username: p.data.username, displayName: p.data.displayName ?? "" })) };
+      return { use: true, rpId: rpIdFor(originOf(s), (options as PkGet).rpId), passkeys: list.map((d) => passkeys().find((p) => p.data === d)!).map((p) => ({ id: p.id, rpId: p.data.rpId, username: p.data.username, displayName: p.data.displayName ?? "" })) };
     }
     const o = options as PkCreate;
     return { use: true, rpId: rpIdFor(originOf(s), o.rp.id), username: o.user.name };

@@ -757,8 +757,11 @@ window.addEventListener("message", async (e) => {
       }));
     }, () => answer(d.id, { fallback: true }));
   }
-  showPanel("Sign in with a passkey", location.hostname, (list, done) => {
-    for (const p of check.passkeys ?? []) {
+  const keys = check.passkeys ?? [];
+  const site = check.rpId ?? location.hostname;
+  showPanel(keys.length ? "Sign in with a passkey" : "No passkey in Vault for this site", keys.length ? site : `Vault has no passkey for ${site}. Sign in another way, then add one in your account settings there and Vault will save it.`, (list, done) => {
+    list.parentElement!.querySelector(".row")!.append(button("Cancel", "", () => { done(); answer(d.id, { error: "Cancelled", name: "NotAllowedError" }); }));
+    for (const p of keys) {
       const it = document.createElement("div");
       it.className = "it";
       it.innerHTML = passkeyHtml(p);

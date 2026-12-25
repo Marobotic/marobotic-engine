@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const HOST_NAME: &str = "dev.marobotic.vault";
-pub const EXTENSION_ORIGIN: &str = "chrome-extension://dhonkedgjnngkclmpofnejkddphdbnkp/";
+/// The extension by its own key (Load unpacked), and the one from the Chrome Web Store.
+pub const EXTENSION_ORIGINS: [&str; 2] = ["chrome-extension://dhonkedgjnngkclmpofnejkddphdbnkp/", "chrome-extension://hjfadomoiinccfomhfnlblpckgdnmmel/"];
 /// Requests are tiny; anything bigger is not from the extension.
 const MAX_REQUEST: u32 = 64 * 1024;
 const BRIDGE_FILE: &str = "bridge.json";
@@ -170,7 +171,7 @@ pub fn ask_app(dir: &Path, _req: &Request) -> Value {
 /// `vault-host.exe`: the browser starts it with the calling extension's origin as the first argument.
 pub fn run_host(args: &[String]) -> i32 {
     if let Some(origin) = args.iter().find(|a| a.starts_with("chrome-extension://")) {
-        if origin != EXTENSION_ORIGIN {
+        if !EXTENSION_ORIGINS.contains(&origin.as_str()) {
             return 2;
         }
     }

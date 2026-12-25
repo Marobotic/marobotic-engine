@@ -43,6 +43,17 @@ test("a passkey made here signs in, and the site can check it with the public ke
   const ch2 = crypto.getRandomValues(new Uint8Array(32));
   assert.deepEqual(passkeysFor({}, "https://github.com/login", [reg.item]), [reg.item]);
   assert.deepEqual(passkeysFor({}, "https://gitlab.com/login", [reg.item]), []);
+  // the whole domain: made on a subdomain, offered on the main address (its own passkey first) and on other subdomains
+  const sub = { ...reg.item, rpId: "webtest.github.com", credentialId: "c3Vi" };
+  assert.deepEqual(passkeysFor({}, "https://github.com", [sub, reg.item]), [reg.item, sub]);
+  assert.deepEqual(passkeysFor({}, "https://app.github.com", [sub]), [sub]);
+  assert.deepEqual(passkeysFor({ allowCredentials: [{ id: reg.credentialId }] }, "https://github.com", [sub, reg.item]), [reg.item]);
+  assert.deepEqual(passkeysFor({}, "https://evilgithub.com", [sub]), []);
+  for (const host of ["github.io", "web.app", "workers.dev", "myshopify.com"]) assert.deepEqual(passkeysFor({}, `https://evil.${host}`, [{ ...sub, rpId: `maro.${host}` }]), []);
+  // ...and signed for the page that asked, not for where it was made
+  const viaSub = await signIn({ challenge: ch2 }, "https://github.com", sub);
+  assert.deepEqual(viaSub.authenticatorData.slice(0, 32), await sha256(enc("github.com")));
+  assert.equal(JSON.parse(new TextDecoder().decode(viaSub.clientDataJSON)).origin, "https://github.com");
   const a = await signIn({ challenge: ch2 }, "https://github.com", reg.item);
   assert.equal(new TextDecoder().decode(a.userHandle), "user-42");
   const pub = await crypto.subtle.importKey("spki", reg.publicKey as BufferSource, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);

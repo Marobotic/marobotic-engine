@@ -321,7 +321,7 @@ fn installed_browsers() -> Vec<(&'static str, &'static str)> {
 }
 
 #[cfg(windows)]
-const VAULT_EXTENSION_ID: &str = "dhonkedgjnngkclmpofnejkddphdbnkp";
+const VAULT_EXTENSION_IDS: [&str; 2] = ["dhonkedgjnngkclmpofnejkddphdbnkp", "hjfadomoiinccfomhfnlblpckgdnmmel"];
 
 #[cfg(windows)]
 /// The browser extension's folder: installed beside vault.exe ({app}\extension). A build run from the
@@ -357,8 +357,7 @@ fn extension_browsers() -> Vec<serde_json::Value> {
         let installed = fs::read_dir(&root).ok()?.filter_map(Result::ok).any(|entry| {
             ["Secure Preferences", "Preferences"].iter().any(|f| {
                 fs::read_to_string(entry.path().join(f)).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                    .and_then(|v| v.pointer(&format!("/extensions/settings/{VAULT_EXTENSION_ID}")).map(on))
-                    .unwrap_or(false)
+                    .is_some_and(|v| VAULT_EXTENSION_IDS.iter().any(|id| v.pointer(&format!("/extensions/settings/{id}")).is_some_and(on)))
             })
         });
         Some(serde_json::json!({ "id": id, "name": name, "installed": installed, "folder": extension_root().display().to_string() }))
