@@ -1,0 +1,44 @@
+# Installs the finished Android apps (from marobotic.dev, as people get them) on an emulator, over the version before, and
+# opens them: each must still be running after a while. The pictures are kept.
+name: Android apps open
+on:
+  workflow_dispatch:
+    inputs:
+      apps: { description: "package|old apk or -|new apk, separated by spaces", required: true }
+permissions:
+  contents: read
+jobs:
+  open:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - env: { APPS: "${{ inputs.apps }}" }
+        run: |
+          cat > try.sh <<'S'
+          bad=0; adb shell settings put global window_animation_scale 0
+          for x in $APPS; do
+            IFS='|' read -r pkg old new <<< "$x"
+            [ "$old" = - ] || { curl -fsSo old.apk "$old" && adb install old.apk; }
+            curl -fsSo new.apk "$new" && adb install -r new.apk || { echo "FAIL $pkg: not installed"; bad=1; continue; }
+            adb logcat -c; adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null; sleep 25
+            adb exec-out screencap -p > "$pkg.png"; adb logcat -d -b crash > "$pkg.crash.txt"
+            v=$(adb shell dumpsys package "$pkg" | grep -m1 versionName)
+            if adb shell pidof "$pkg" >/dev/null && ! grep -q "$pkg" "$pkg.crash.txt"; then echo "ok   $pkg $v"; else echo "FAIL $pkg $v"; head -40 "$pkg.crash.txt"; bad=1; fi
+            adb shell am force-stop "$pkg"
+          done
+          exit $bad
+          S
+      - uses: reactivecircus/android-emulator-runner@v2
+        env: { APPS: "${{ inputs.apps }}" }
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash try.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: android-opens, path: "dev.*" }
