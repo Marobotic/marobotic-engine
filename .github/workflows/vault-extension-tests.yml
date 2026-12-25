@@ -1,0 +1,32 @@
+# Vault's browser extension, tried in a real browser with made-up data. Nothing is built for release here.
+name: Vault extension tests
+on:
+  workflow_dispatch:
+  push:
+    paths: ["apps/vault-extension/**", "apps/vault/src/**", ".github/workflows/vault-extension-tests.yml"]
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [forms, suggest, popup, passkeys, mailcodes, master]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - run: npm install --no-audit --no-fund
+      - run: node --import tsx --test apps/vault/test/*.test.ts apps/vault-extension/test/*.test.ts
+        shell: bash
+      - run: node build.mjs --e2e
+        working-directory: apps/vault-extension
+      - run: node e2e/${{ matrix.test }}.test.mjs "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+        working-directory: apps/vault-extension
+        timeout-minutes: 4
+        env: { SHOTS: "${{ runner.temp }}" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "shots-${{ matrix.test }}", path: "${{ runner.temp }}/*.png", if-no-files-found: ignore }

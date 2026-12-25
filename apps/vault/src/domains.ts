@@ -67,7 +67,7 @@ export function sameSite(saved: string, pageUrl: string): boolean {
 
 /** The web pages a password may be filled on: http(s) only, and never http on a site saved as https. */
 export function fillableUrl(pageUrl: string): boolean {
-  try { const u = new URL(pageUrl); return u.protocol === "https:" || (u.protocol === "http:" && /^(localhost|127\.0\.0\.1|192\.168\.|10\.)/.test(u.hostname)); }
+  try { const u = new URL(pageUrl); return u.protocol === "https:" || (u.protocol === "http:" && /^(localhost|127\.0\.0\.1|192\.168(\.\d+){2}|10(\.\d+){3})$/.test(u.hostname)); }
   catch { return false; }
 }
 

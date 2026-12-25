@@ -26,7 +26,10 @@ const SHOP = `<!doctype html><title>Shop</title><style>body{font:14px sans-serif
 <iframe id=f1 src="http://localhost:PORT/el?cc-number"></iframe><iframe id=f2 src="http://localhost:PORT/el?cc-exp"></iframe><iframe id=f3 src="http://localhost:PORT/el?cc-csc"></iframe>
 <form id=signup><input name=email type=email placeholder=Email><input type=password name=pw autocomplete=new-password></form>
 <script>document.querySelector("[name=country]").onchange=e=>setTimeout(()=>{document.querySelector("[name=region]").innerHTML=e.target.value==="EG"?'<option value="">Choose<option value=CAI>Cairo<option value=ALX>Alexandria Governorate':'<option>California'},300)</script>`;
-const serve = (q, r) => { r.setHeader("content-type", "text/html"); const u = q.url; r.end(u.startsWith("/el?") ? `<style>body{margin:4px}</style><input autocomplete="${u.slice(4)}" style="height:28px;width:250px"><script>onmessage=e=>parent.postMessage([location.search,document.querySelector("input").value],"*")</script>` : u === "/thanks" ? "<title>Thanks</title><h1>Order placed</h1>" : SHOP.replaceAll("PORT", frames.address().port)); };
+/** A shop whose security code box hides its digits, like a password: named cvv, or only labelled. */
+const PW = (name) => `<!doctype html><title>Shop</title><form id=login onsubmit="return false"><label>Email<input name=email type=email></label><label>Password<input name=pass type=password></label><button id=in>Sign in</button></form>
+<form id=pay onsubmit="return false"><label>Card number<input name=cc_number></label><label>Name on card<input name=cc_name></label><label>Expiry<input name=expiry placeholder="MM/YY"></label><label>Security code<input type=password name=${name} maxlength=4></label><button id=payBtn>Pay now</button></form>`;
+const serve = (q, r) => { r.setHeader("content-type", "text/html"); const u = q.url; r.end(u.startsWith("/el?") ? `<style>body{margin:4px}</style><input autocomplete="${u.slice(4)}" style="height:28px;width:250px"><script>onmessage=e=>parent.postMessage([location.search,document.querySelector("input").value],"*")</script>` : u.startsWith("/pw") ? PW(u.slice(4)) : u === "/thanks" ? "<title>Thanks</title><h1>Order placed</h1>" : SHOP.replaceAll("PORT", frames.address().port)); };
 const server = createServer(serve), frames = createServer(serve);   // the card's frames come from another origin, like Stripe's
 await new Promise((r) => frames.listen(0, "127.0.0.1", r));
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -108,7 +111,10 @@ try {
     const all = (n) => [n, ...[...(n.children ?? []), ...(n.shadowRoots ?? []), ...(n.contentDocument ? [n.contentDocument] : [])].flatMap(all)];
     return all(root).filter((n) => cls(n) === "it" || cls(n) === "it sel" || cls(n) === "bar").map((n) => ({ text: text(n), id: n.nodeId, n, find: (label) => all(n).find((x) => x.nodeName === "BUTTON" && text(x) === label)?.nodeId }));
   }
-  async function tap(nodeId) { await sleep(250); const { model } = await shop.call("DOM.getBoxModel", { nodeId }); const x = (model.content[0] + model.content[2]) / 2, y = (model.content[1] + model.content[5]) / 2; for (const type of ["mousePressed", "mouseReleased"]) await shop.call("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }); }
+  async function tap(row, label) {
+    await sleep(450); let nodeId = row;
+    if (typeof row === "object") { const now = await until(async () => (await list()).find((x) => x.text === row.text), "still there: " + row.text); nodeId = label ? now.find(label) : now.id; }
+    const { model } = await shop.call("DOM.getBoxModel", { nodeId }); const x = (model.content[0] + model.content[2]) / 2, y = (model.content[1] + model.content[5]) / 2; for (const type of ["mousePressed", "mouseReleased"]) await shop.call("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }); }
   const focus = async (sel) => { await sleep(700); await shop.evaluate((s) => { document.activeElement?.blur(); const e = document.querySelector(s); e.scrollIntoView({ block: "center" }); e.focus(); }, sel); };
   const open = (n, what) => until(async () => { const l = await list(); return l.length >= n && l; }, what);
 
@@ -116,7 +122,7 @@ try {
   await focus("[name=address1]");
   const addr = await open(1, "address list"); await shot(shop, "form-address.png");
   assert.equal(addr[0].text, "June Reed Home · 12 Corniche Rd, Apt 4, Alexandria, Alexandria, 21500");
-  await tap(addr[0].id);
+  await tap(addr[0]);
   await until(async () => (await val("#ship")).region === "ALX", "the governorate, once the shop loaded it");
   let v = await val("#ship");
   assert.deepEqual([v.fullName, v.address1, v.city, v.country, v.postal, v.phone], ["June Reed", "12 Corniche Rd, Apt 4", "Alexandria", "EG", "21500", "+20 100 123 4567"]);
@@ -127,11 +133,11 @@ try {
   await focus("[name=cc_number]");
   const cards = await open(2, "card list"); await shot(shop, "form-card.png");
   assert.deepEqual(cards.map((c) => c.text), ["Visa •••• 4242 Everyday · expires 08/29", "Mastercard •••• 4444 Old one · expires 01/20 EXPIRED"]);
-  await tap(cards[0].id); await sleep(500);
+  await tap(cards[0]); await sleep(500);
   assert.deepEqual(await val("#pay"), { cc_number: "4242424242424242", cc_name: "June Reed", exp_month: "08", exp_year: "29", code: "123" });
 
   // 3. Four boxes, and the date in one
-  await focus("[name=cardnumber1]"); await tap((await open(2, "four boxes"))[0].id); await sleep(500);
+  await focus("[name=cardnumber1]"); await tap((await open(2, "four boxes"))[0]); await sleep(500);
   v = await val("#four"); assert.deepEqual([v.cardnumber1, v.cardnumber2, v.cardnumber3, v.cardnumber4, v.cvv, v.expiry], ["4242", "4242", "4242", "4242", "123", "08/29"]);
 
   // 4. Number, date and code each in a frame of another site (Stripe): one pick fills all three
@@ -139,7 +145,7 @@ try {
   const f1 = await shop.call("DOM.querySelector", { nodeId: (await shop.call("DOM.getDocument", { depth: 1 })).root.nodeId, selector: "#f1" }); await tap(f1.nodeId);
   const inFrame = await until(async () => { const l = await list(); return l.some((x) => /4242/.test(x.text)) && l; }, "the list inside the frame");
   {
-    await sleep(200); await shot(shop, "form-frame.png"); await tap(inFrame.find((x) => /4242/.test(x.text)).id); await sleep(700);
+    await sleep(200); await shot(shop, "form-frame.png"); await tap(inFrame.find((x) => /4242/.test(x.text))); await sleep(700);
     const got = await shop.evaluate(() => new Promise((done) => { const m = {}; onmessage = (e) => { m[e.data[0]] = e.data[1]; if (Object.keys(m).length === 3) done(m); }; for (const f of document.querySelectorAll("iframe")) f.contentWindow.postMessage(1, "*"); }));
     assert.deepEqual(got, { "?cc-number": "4242424242424242", "?cc-exp": "08/29", "?cc-csc": "123" });
   }
@@ -152,15 +158,32 @@ try {
   await shop.call("Page.navigate", { url: url + "thanks" });
   const bar = (await until(async () => { const b = (await list()).filter((x) => /Save this card/.test(x.text)); return b.length && b; }, "offer to save the card"))[0]; await shot(shop, "form-save.png");
   assert.match(bar.text, /Amex •••• 0005 · The security code isn't saved/);
-  await tap(bar.find("Save"));
+  await tap(bar, "Save");
   const saved = await until(async () => (await msg({ t: "list", q: "0005", site: false })).items?.find((i) => i.kind === "card"), "the saved card");
   const d = await msg({ t: "item", id: saved.id });
   assert.deepEqual([d.item.number, d.item.month, d.item.year, d.item.cvc], ["378282246310005", 7, 2028, undefined]);
 
+  // A security code that hides its digits is no password: never "Save this login?", and it is nowhere in what waits
+  for (const [name, number] of [["cvv", "6011111111111117"], ["code", "5105105105105100"]]) {
+    await shop.call("Page.navigate", { url: url + "pw?" + name }); await sleep(900);
+    await shop.evaluate((o) => { for (const [k, x] of Object.entries(o)) document.querySelector("#pay [name=" + k + "]").value = x; document.querySelector("#payBtn").click(); }, { cc_number: number, cc_name: "June Reed", expiry: "05/30", [name]: "987" });
+    const b2 = (await until(async () => { const b = (await list()).filter((x) => /Save this/.test(x.text)); return b.length && b; }, "an offer after paying with a hidden code: " + name))[0];
+    assert.match(b2.text, /Save this card/);
+    const waiting = JSON.stringify(await popup.evaluate(() => chrome.storage.session.get(null)));
+    assert.ok(!/"987"/.test(waiting) && !/"password":"987/.test(waiting), "the code isn't kept: " + name);
+    await tap(b2, "Save"); await until(async () => (await msg({ t: "list", q: number.slice(-4), site: false })).items?.some((i) => i.kind === "card"), "saved: " + name);
+  }
+  // On the same page the sign-in is still one
+  await shop.evaluate(() => { document.querySelector("[name=email]").value = "june@example.com"; document.querySelector("[name=pass]").value = "correct horse"; document.querySelector("#in").click(); });
+  const b3 = (await until(async () => { const b = (await list()).filter((x) => /Save this login/.test(x.text)); return b.length && b; }, "offer to save the login"))[0];
+  assert.match(b3.text, /june@example.com/); await tap(b3, "Save");
+  const login = await until(async () => (await msg({ t: "list", q: "june@", site: false })).items?.find((i) => i.kind === "login"), "the saved login");
+  assert.equal((await msg({ t: "item", id: login.id })).password, "correct horse");
+
   // 7. The popup: lists them, edits one
   await popup.call("Page.bringToFront");
   await popup.evaluate(() => { localStorage.setItem("view", JSON.stringify({ tab: "all", kind: "card" })); location.reload(); }); await sleep(900);
-  await until(() => popup.evaluate(() => document.querySelectorAll("#list .row").length === 3), "three cards in the popup"); await shot(popup, "popup-cards.png");
+  await until(() => popup.evaluate(() => document.querySelectorAll("#list .row").length === 5), "all five cards in the popup"); await shot(popup, "popup-cards.png");
   await popup.evaluate(() => [...document.querySelectorAll("#list .row")].find((r) => /Everyday/.test(r.innerText)).click());
   await until(() => popup.evaluate(() => !!document.querySelector("#exp")), "card editor"); await shot(popup, "popup-card.png");
   await popup.evaluate(() => { const e = document.querySelector("#exp"); e.value = "09/30"; e.dispatchEvent(new Event("input", { bubbles: true })); document.querySelector("#save").click(); });
