@@ -31,7 +31,9 @@ jobs:
         timeout-minutes: 4
         run: |
           $setup = Get-ChildItem "$HOME\Documents\Project Exports\Letterbox\Windows\*-setup.exe" | Select-Object -First 1
-          Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $s = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru   # -Wait would also wait for the app the setup starts
+          if (-not $s.WaitForExit(90000)) { throw "the setup did not finish" }
+          if ($s.ExitCode) { throw "setup: exit $($s.ExitCode)" }
           $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs","$env:LOCALAPPDATA\Letterbox" -Recurse -Filter letterbox.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $exe) { throw "letterbox.exe is not installed" }
           Get-Process letterbox -ErrorAction SilentlyContinue | Stop-Process -Force
