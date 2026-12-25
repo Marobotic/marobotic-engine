@@ -2,6 +2,8 @@
 // The toolbar popup: sign in, then everything in Vault (or just what belongs to the open page), each
 // item's details, new and edited logins, and the extension's own settings.
 import { entryIcon } from "../../vault/ui/widgets.ts";
+import { brandOf, countries, digits, expiryOf, groupCard, maskCard, readExpiry, validCard } from "../../vault/src/forms.ts";
+import type { AddressItem, CardItem } from "../../vault/src/vault.ts";
 import { send, type CodeInput, type Detail, type LoginInput, type Settings, type State, type Summary } from "./messages.ts";
 
 const app = document.getElementById("app")!;
@@ -234,13 +236,13 @@ async function listScreen() {
   clearInterval(ticker);
   screen++; selected = ""; dirty = () => false; codeRefresh = null;
   app.classList.remove("detail-open");
-  const kinds = { all: "All", login: "Logins", totp: "2FA", passkey: "Passkeys" } as const;
+  const kinds = { all: "All", login: "Logins", totp: "2FA", passkey: "Passkeys", card: "Cards", address: "Addresses" } as const;
   const pane = h(`<section class="list-pane"></section>`);
   pane.replaceChildren(
     h(`<div class="top">
       <span class="logo">&#xf023;</span>
       <input id="q" placeholder="Search Vault" value="${esc(view.q)}" autocomplete="off">
-      <button class="icon" id="new" title="New login">&#xf067;</button>
+      <button class="icon" id="new" title="Add a login, card or address">&#xf067;</button>
       <button class="icon" id="settings" title="Settings">&#xf013;</button>
       ${tabButton()}
     </div>`),
@@ -260,7 +262,11 @@ async function listScreen() {
   let t = 0;
   q.oninput = () => { view.q = q.value; clearTimeout(t); t = window.setTimeout(() => void fill(), 120); };
   q.focus();
-  $("#new").onclick = () => { if (canLeave()) void editScreen(null); };
+  $("#new").onclick = () => {
+    if (!canLeave()) return;
+    if (view.tab === "all" && (view.kind === "card" || view.kind === "address")) return formScreen(view.kind);
+    newScreen();
+  };
   $("#settings").onclick = () => { if (canLeave()) void settingsScreen(); };
   await fill();
 }
@@ -284,7 +290,7 @@ async function fill() {
     return;
   }
   const out: HTMLElement[] = [];
-  for (const [k, label] of [["login", "Logins"], ["totp", "2FA codes"], ["passkey", "Passkeys"]] as const) {
+  for (const [k, label] of [["login", "Logins"], ["totp", "2FA codes"], ["passkey", "Passkeys"], ["card", "Cards"], ["address", "Addresses"]] as const) {
     const of = items.filter((i) => (view.tab === "all" && view.kind === "totp" ? k === "totp" : i.kind === k));
     if (!of.length) continue;
     if (onSite || view.kind === "all") out.push(h(`<div class="group">${label}</div>`));
@@ -365,6 +371,7 @@ async function detailScreen(id: string) {
   app.querySelectorAll<HTMLElement>("[data-id]").forEach((r) => r.classList.toggle("selected", r.dataset.id === id));
   if (d.kind === "login") return editScreen(d);
   if (d.kind === "totp") return codeEditScreen(d);
+  if (d.kind === "card" || d.kind === "address") return formScreen(d.kind, d);
   const title = d.rpName;
   const bar = itemBar(title, d);
   const body = h(`<div class="scroll"></div>`);
@@ -387,12 +394,12 @@ function itemBar(title: string, d?: Detail) {
   });
   return bar;
 }
-function actions(d?: Detail) {
+function actions(d?: Detail, add = "Add login") {
   const acts = h(`<div class="actions">${d ? `<button class="danger" id="del">&#xf1f8; Delete</button>` : ""}<span class="grow"></span>
     ${d?.kind === "login" ? `<button id="fill">Fill</button>` : ""}
-    ${d?.kind !== "passkey" ? `<button class="primary" id="save" ${d ? "disabled" : ""}>${d ? "Save" : "Add login"}</button>` : ""}</div>`);
+    ${d?.kind !== "passkey" ? `<button class="primary" id="save" ${d ? "disabled" : ""}>${d ? "Save" : add}</button>` : ""}</div>`);
   $("#del", acts)?.addEventListener("click", async () => {
-    if (!confirm(`Delete ${d!.kind === "login" ? d!.name : d!.kind === "totp" ? d!.issuer : d!.rpName}? It's removed from every device.`)) return;
+    if (!confirm(`Delete ${d!.kind === "login" ? d!.name : d!.kind === "totp" ? d!.issuer : d!.kind === "passkey" ? d!.rpName : d!.kind === "card" ? d!.item.name || maskCard(d!.item) : d!.item.name || d!.item.line1}? It's removed from every device.`)) return;
     const r = await send<{ ok?: boolean; error?: string }>({ t: "delete", id: d!.id });
     if (!r.ok) return toast(r.error ?? "Couldn't delete.");
     dirty = () => false; void listScreen();
@@ -404,7 +411,7 @@ function actions(d?: Detail) {
   return acts;
 }
 function liveCode(d: Detail) {
-  if (d.kind === "passkey" || !d.code) return;
+  if ((d.kind !== "login" && d.kind !== "totp") || !d.code) return;
   const slot = h(`<div class="live-code"></div>`);
   $("form.edit").prepend(slot);
   const render = (c: NonNullable<Extract<Detail, { kind: "login" }>["code"]>) => slot.replaceChildren(codeField(c.code, c.remaining, c.period));
@@ -418,7 +425,7 @@ function liveCode(d: Detail) {
       const r = await send<Detail>({ t: "item", id: d.id });
       if (screen !== version) return;
       if (!("kind" in r)) return void start();
-      if (r.kind !== "passkey" && r.code) render(r.code);
+      if ((r.kind === "login" || r.kind === "totp") && r.code) render(r.code);
     } finally { refreshing = false; }
   };
 }
@@ -503,6 +510,72 @@ async function editScreen(d: Extract<Detail, { kind: "login" }> | null) {
   };
 }
 
+// ------------------------------------------------------------------ cards and addresses
+function newScreen() {
+  selected = "";
+  mount(itemBar("Add to Vault"), h(`<div class="scroll"><div class="pick">
+      <button data-n="login">&#xf084; Login</button><button data-n="card">&#xf09d; Card</button><button data-n="address">&#xf041; Address</button></div></div>`));
+  app.querySelectorAll<HTMLElement>("[data-n]").forEach((b) => b.onclick = () => (b.dataset.n === "login" ? void editScreen(null) : formScreen(b.dataset.n as "card" | "address")));
+}
+
+function formScreen(kind: "card" | "address", d?: Extract<Detail, { kind: "card" | "address" }>) {
+  clearInterval(ticker);
+  selected = d?.id ?? "";
+  const row = (id: string, label: string, value: string, attrs = "", title = label.toLowerCase()) =>
+    `<label for="${id}">${label}</label><div class="pwrow"><input id="${id}" value="${esc(value)}" autocomplete="off" ${attrs}>${d ? `<button type="button" class="icon" data-copy-input="${id}" title="Copy ${title}">&#xf0c5;</button>` : ""}</div>`;
+  const c = d?.kind === "card" ? d.item : null, a = d?.kind === "address" ? d.item : null;
+  const here = (navigator.language.split("-")[1] ?? "").toUpperCase(), country = a?.country || (/^[A-Z]{2}$/.test(here) ? here : "");
+  const title = d ? d.item.name || (c ? maskCard(c) : a!.line1) : kind === "card" ? "New card" : "New address";
+  mount(itemBar(title, d), h(`<div class="scroll"><form class="edit">${kind === "card" ? `
+      <label for="number">Card number <span id="brand"></span></label>
+      <div class="pwrow"><input id="number" value="${esc(c ? maskCard(c) : "")}" ${c ? "disabled" : ""} inputmode="numeric" autocomplete="off">${c ? `<button type="button" class="icon" id="copyNumber" title="Copy card number">&#xf0c5;</button><button type="button" class="icon" id="eye" title="Show card number">&#xf06e;</button>` : ""}</div>
+      ${row("holder", "Name on card", c?.holder ?? "")}
+      <div class="two"><div>${row("exp", "Expires", c ? expiryOf(c) : "", 'placeholder="MM/YY" inputmode="numeric" maxlength="7"', "expiry date")}</div><div>${row("cvc", "Security code", c?.cvc ?? "", 'type="password" inputmode="numeric" maxlength="4" placeholder="Optional"')}</div></div>
+      ${row("name", "Name in Vault", c?.name ?? "", 'placeholder="e.g. Everyday card"', "name")}` : `
+      <div class="two"><div>${row("first", "First name", a?.first ?? "")}</div><div>${row("last", "Last name", a?.last ?? "")}</div></div>
+      ${row("line1", "Street address", a?.line1 ?? "")}${row("line2", "Apartment, floor, building", a?.line2 ?? "", 'placeholder="Optional"', "apartment")}
+      <div class="two"><div>${row("city", "City", a?.city ?? "")}</div><div>${row("state", "State or governorate", a?.state ?? "")}</div></div>
+      <div class="two"><div>${row("zip", "Postal code", a?.zip ?? "")}</div><div><label for="country">Country</label><select id="country"><option value=""></option>${countries().map(([k, n]) => `<option value="${k}" ${k === country ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div></div>
+      ${row("phone", "Phone", a?.phone ?? "", 'type="tel"')}${row("email", "Email", a?.email ?? "", 'type="email"')}${row("company", "Company", a?.company ?? "", 'placeholder="Optional"')}
+      ${row("name", "Name in Vault", a?.name ?? "", 'placeholder="e.g. Home"', "name")}`}
+      <label for="notes">Notes</label><textarea id="notes">${esc(d?.item.notes ?? "")}</textarea>
+      <div class="err" id="err" role="alert"></div>
+    </form></div>`), actions(d, kind === "card" ? "Add card" : "Add address"));
+  const v = (id: string) => $<HTMLInputElement>(`#${id}`).value.trim();
+  const save = $<HTMLButtonElement>("#save"), form = $<HTMLFormElement>("form.edit");
+  const changed = d ? watch(form, save) : () => {};
+  form.onsubmit = (e) => { e.preventDefault(); if (!save.disabled) save.click(); };
+  wireCopies();
+  if (kind === "card") {
+    const n = $<HTMLInputElement>("#number"), exp = $<HTMLInputElement>("#exp"), brand = () => { $("#brand").textContent = c ? "" : digits(n.value).length > 3 ? `· ${brandOf(n.value)}` : ""; };
+    n.oninput = () => { n.value = groupCard(n.value.slice(0, 23)); brand(); };
+    exp.oninput = (e) => { const x = digits(exp.value); if ((e as InputEvent).inputType !== "deleteContentBackward" && x.length >= 2 && !exp.value.includes("/")) exp.value = `${x.slice(0, 2)}/${x.slice(2)}`; changed(); };
+    $("#eye")?.addEventListener("click", () => { const shown = n.value === groupCard(c!.number); n.value = shown ? maskCard(c!) : groupCard(c!.number); $("#eye").title = shown ? "Show card number" : "Hide card number"; });
+    $("#copyNumber")?.addEventListener("click", () => void copy(digits(c!.number), "Card number", 30_000));
+  }
+  if (!d) $<HTMLInputElement>(kind === "card" ? "#number" : "#first").focus();
+  save.onclick = async () => {
+    const version = screen, err = (t: string) => { $("#err").textContent = t; };
+    let item: CardItem | AddressItem;
+    if (kind === "card") {
+      const number = c?.number ?? digits(v("number")), e = v("exp") ? readExpiry(v("exp")) : null;
+      if (!validCard(number)) return err("That card number isn't right: check the digits.");
+      if (v("exp") && !e) return err("Write the expiry date as MM/YY.");
+      item = { type: "card", name: v("name"), holder: v("holder"), number, month: e?.month, year: e?.year, cvc: v("cvc") || undefined, notes: v("notes") };
+    } else {
+      item = { type: "address", name: v("name"), first: v("first"), last: v("last"), company: v("company"), line1: v("line1"), line2: v("line2"), city: v("city"), state: v("state"), zip: v("zip"), country: v("country"), phone: v("phone"), email: v("email"), notes: v("notes") };
+    }
+    save.disabled = true;
+    const r = await send<{ ok?: boolean; error?: string; locked?: boolean }>({ t: "saveForm", ...(d ? { id: d.id } : {}), item });
+    if (version !== screen) return;
+    if (r.locked) return void start();
+    if (!r.ok) { err(r.error ?? "Couldn't save."); save.disabled = false; changed(); return; }
+    dirty = () => false;
+    toast(d ? "Saved" : kind === "card" ? "Card added" : "Address added");
+    if (d) { await detailScreen(d.id); if ($("#list")) await fill(); } else { view.tab = "all"; view.kind = kind; keepView(); await listScreen(); }
+  };
+}
+
 // ------------------------------------------------------------------ edit a 2FA code
 function codeEditScreen(d: Extract<Detail, { kind: "totp" }>) {
   clearInterval(ticker);
@@ -569,7 +642,8 @@ async function settingsScreen() {
       ${sw("suggestCodes", "Suggest 2FA codes", "Under 2FA code fields, with the code for that site.")}
       ${sw("mailCodes", "Codes and links from your email", "When a site emails you a sign-in code or a verification link, Vault offers it on that site. Reads the last 15 minutes of your Letterbox inbox.")}
       ${sw("suggestPasswords", "Suggest strong passwords", "Under new-password fields when you sign up or change a password.")}
-      ${sw("offerSave", "Offer to save logins", "After you sign in with a login Vault doesn't have yet, or a changed password.")}
+      ${sw("forms", "Cards and addresses", "Under payment and address fields. A page sees a card only after you pick it. Turns up on encrypted pages only.")}
+      ${sw("offerSave", "Offer to save", "After you sign in with a login Vault doesn't have yet or a changed password, and after you pay or order with a new card or address.")}
       ${sw("passkeys", "Passkeys in Vault", "Save new passkeys in Vault and sign in with them, on every device. Off: the browser handles passkeys.")}
       <div class="group">Browser</div>
       ${sw("takeover", "Replace the browser's password manager", "Turns off the browser's own \"Save password?\" and its form autofill (typed names, addresses, cards). Passwords the browser saved before: export them as a .csv, import them in the Vault app, then delete them from the browser.")}

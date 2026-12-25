@@ -16,9 +16,16 @@ export type PasskeyItem = {
   displayName?: string; rpName?: string; created?: number; favorite?: boolean;
 };
 export type NoteItem = { type: "note"; title: string; body: string };
+/** A payment card. `name` is what its owner calls it ("Work Visa"); `cvc` only when they chose to keep it. */
+export type CardItem = { type: "card"; name: string; holder: string; number: string; month?: number; year?: number; cvc?: string; notes?: string; favorite?: boolean };
+/** A person at an address, for delivery and billing forms. `country` is the two-letter code. */
+export type AddressItem = {
+  type: "address"; name: string; first: string; last: string; company?: string; line1: string; line2?: string; city: string; state?: string; zip?: string; country: string;
+  phone?: string; email?: string; notes?: string; favorite?: boolean;
+};
 /** How often each login was picked on one device (src/usage.ts). Hidden: never listed. */
 export type UsageItem = { type: "usage"; counts: Record<string, number> };
-export type ItemData = TotpItem | LoginItem | PasskeyItem | NoteItem | UsageItem;
+export type ItemData = TotpItem | LoginItem | PasskeyItem | NoteItem | UsageItem | CardItem | AddressItem;
 export type Item = { id: string; updated: number; data: ItemData };
 
 /** What leaves the device for each item. */

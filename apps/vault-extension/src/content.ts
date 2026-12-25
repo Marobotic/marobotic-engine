@@ -5,7 +5,9 @@
 // shadow root, so the page can neither style nor read it.
 import { generatePassword } from "../../vault/src/passwords.ts";
 import { ago } from "../../vault/src/mailcodes.ts";
-import { send, type CodeHit, type LoginHit, type MailHit, type Matches, type Offer, type PasskeyHit, type PkCreate, type PkGet, type Settings } from "./messages.ts";
+import { addressValue, cardValue, digits, fieldKey, formKind, isCardKey, pickOption, readExpiry, validCard, type FormKey } from "../../vault/src/forms.ts";
+import type { AddressItem, CardItem } from "../../vault/src/vault.ts";
+import { send, type CodeHit, type FormHit, type LoginHit, type MailHit, type Matches, type Offer, type PasskeyHit, type PkCreate, type PkGet, type Settings } from "./messages.ts";
 
 type Kind = "username" | "password" | "newPassword" | "otp";
 
@@ -16,6 +18,8 @@ const NOT_OTP_RE = /zip|postal|promo|coupon|discount|country|area.?code|captcha|
 const USER_RE = /user|e-?mail|login|account|identifier|\bident|member|\bid\b|phone|mobile/i;
 const SIGNUP_RE = /sign.?up|register|registration|create.?account|join|new.?pass|confirm|change.?pass|reset|repeat|retype|again/i;
 const SUBMIT_RE = /log.?in|sign.?in|next|continue|submit|verify|save|register|sign.?up|create|update|change|weiter|anmelden|connexion/i;
+
+const PAY_RE = /\bpay|order|check.?out|purchase|buy|donate|ادفع|اطلب|bezahlen|payer|pagar/i;
 
 const visible = (el: HTMLElement) => {
   const r = el.getBoundingClientRect();
@@ -140,6 +144,7 @@ function digitBoxes(el: HTMLInputElement): HTMLInputElement[] {
 
 function kindOf(el: EventTarget | null): Kind | null {
   if (!(el instanceof HTMLInputElement) || el.disabled || el.readOnly) return null;
+  if (isCardKey(controlKey(el) ?? "name")) return null;   // a card's security code is no 2FA code
   const type = el.type.toLowerCase();
   const ac = (el.getAttribute("autocomplete") ?? "").toLowerCase();
   if (type === "password" && (ac.includes("one-time-code") || OTP_STRONG_RE.test(`${attrs(el)} ${nearText(el)}`))) return "otp";
@@ -153,6 +158,179 @@ function kindOf(el: EventTarget | null): Kind | null {
   const all = inputs(scopeOf(el));
   const next = all[all.indexOf(el) + 1];
   return next?.type === "password" ? "username" : null;
+}
+
+// ------------------------------------------------------------------ payment and address forms
+type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+const isControl = (n: unknown): n is Control => n instanceof HTMLInputElement || n instanceof HTMLSelectElement || n instanceof HTMLTextAreaElement;
+/** Every field somebody can see and use, in page order. What is hidden is never filled: a page can't collect what its
+ *  visitor doesn't see it asking for. */
+function inSight(el: HTMLElement): boolean {
+  if (!visible(el) || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+  let r: { left: number; top: number; right: number; bottom: number } = el.getBoundingClientRect();
+  // cut down by every box around it that hides what sticks out
+  for (let p = el.parentElement ?? (el.getRootNode() as ShadowRoot).host; p && p !== document.body && p !== document.documentElement; p = p.parentElement ?? (p.getRootNode() as ShadowRoot).host) {
+    const s = getComputedStyle(p);
+    if (s.position === "fixed") break;
+    if (/hidden|clip/.test(s.overflow + s.overflowX + s.overflowY) || s.clipPath !== "none" || (s.clip !== "auto" && s.clip !== "")) {
+      const b = p.getBoundingClientRect(), gone = s.clipPath !== "none" && /inset\((50|100)%|circle\(0/.test(s.clipPath);
+      r = gone ? { left: 0, top: 0, right: 0, bottom: 0 } : { left: Math.max(r.left, b.left), top: Math.max(r.top, b.top), right: Math.min(r.right, b.right), bottom: Math.min(r.bottom, b.bottom) };
+    }
+  }
+  const doc = document.documentElement;
+  return r.right - r.left >= 8 && r.bottom - r.top >= 8 && r.right + scrollX > 0 && r.bottom + scrollY > 0 && r.left + scrollX < Math.max(doc.scrollWidth, innerWidth);
+}
+function controls(scope: ParentNode): Control[] {
+  const out: Control[] = [];
+  (function walk(n: ParentNode) {
+    for (const c of n.children) {
+      if (isControl(c)) { if (!c.disabled && inSight(c) && !(c instanceof HTMLInputElement && (c.readOnly || /^(hidden|checkbox|radio|submit|button|file|image|reset|range|color)$/.test(c.type)))) out.push(c); }
+      else { walk(c); if (c.shadowRoot) walk(c.shadowRoot); }
+    }
+  })(scope);
+  return out;
+}
+function controlKey(el: Control): FormKey | null {
+  const input = el as HTMLInputElement;
+  if (input.type === "password" && !/\bcc-|cvc|cvv|csc|card/i.test(`${el.getAttribute("autocomplete")} ${el.name} ${el.id}`)) return null;
+  const own = [el.name, el.id, input.placeholder ?? "", el.getAttribute("aria-label") ?? "", labelOf(input), hostAttrsOf(input)];
+  return fieldKey(el.getAttribute("autocomplete") ?? "", own.some((t) => t.trim()) ? [...own, el.labels?.length ? "" : nearText(input)] : [nearText(input)]) ?? (input.type === "email" ? "email" : null);
+}
+type Field = { el: Control; key: FormKey };
+const fieldsIn = (scope: ParentNode): Field[] => {
+  const all = controls(scope).map((el) => ({ el, key: controlKey(el) }));
+  // "Security code" says nothing alone; next to a card number it is the card's
+  if (all.some((f) => f.key === "ccNumber") && !all.some((f) => f.key === "ccCvc")) {
+    const f = all.find((x) => !x.key && /security.?code|verification/i.test(`${attrs(x.el as HTMLInputElement)} ${nearText(x.el as HTMLInputElement)}`));
+    if (f) f.key = "ccCvc";
+  }
+  return all.filter((f): f is Field => !!f.key);
+};
+/** "billing", "shipping", "section-gift": which address the page itself says a field is for. */
+const partOf = (el: Element) => (el.getAttribute("autocomplete") ?? "").toLowerCase().split(/\s+/).filter((t) => /^(billing|shipping|section-.+)$/.test(t)).join(" ");
+/** A page with a delivery and a billing address repeats every key: from the top, a new group starts where a key comes up
+ *  again or the page names another part. The same key twice in a row is one question ("repeat your email", card boxes). */
+function groupsOf(all: Field[]): Field[][] {
+  const groups: Field[][] = [];
+  let seen = new Set<FormKey>(), last: Field | undefined;
+  for (const f of all) {
+    const again = f.key === last?.key, samePart = !last || partOf(f.el) === partOf(last.el);
+    if (!last || !samePart || (seen.has(f.key) && !again)) { groups.push([f]); seen = new Set([f.key]); }
+    else if (!again || f.key === "ccNumber" || f.key === "email" || f.key === "phone") { groups.at(-1)!.push(f); seen.add(f.key); }
+    last = f;
+  }
+  return groups;
+}
+/** The card or address form a field belongs to, with only its own fields. */
+function formOf(el: Element | null): { kind: "card" | "address"; fields: Field[] } | null {
+  if (!isControl(el)) return null;
+  const every = fieldsIn(scopeOf(el as HTMLInputElement)), own = every.find((f) => f.el === el);
+  if (!own) return null;
+  const card = isCardKey(own.key), fields = groupsOf(every.filter((f) => isCardKey(f.key) === card)).find((g) => g.includes(own));
+  if (!fields) return null;
+  const kind = formKind(fields.map((f) => f.key));
+  if (card) return kind.card || /\bcc-/.test(el.getAttribute("autocomplete") ?? "") ? { kind: "card", fields } : null;   // a frame may hold a single field of the card
+  if (!kind.address || (own.key === "email" && inputs(scopeOf(el as HTMLInputElement)).some((i) => i.type === "password"))) return null;
+  return { kind: "address", fields };
+}
+function setControl(el: Control, value: string) {
+  if (el instanceof HTMLInputElement) return setValue(el, value);
+  const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLTextAreaElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
+  for (const t of ["input", "change"]) el.dispatchEvent(new Event(t, { bubbles: true, composed: true }));
+}
+function fillFields(fields: Field[], card: CardItem | null, address: AddressItem | null, focused: Element | null) {
+  const boxes = fields.filter((f) => f.key === "ccNumber" && (f.el as HTMLInputElement).maxLength === 4);
+  const split = fields.some((f) => f.key === "line2");
+  for (const { el, key } of fields) {
+    if (!el.isConnected || (isCardKey(key) ? !card : !address)) continue;
+    if (el instanceof HTMLSelectElement) {
+      const i = pickOption([...el.options].map((o) => ({ value: o.value, text: o.text })), key, card, address);
+      if (i >= 0 && el.selectedIndex !== i) setControl(el, el.options[i]!.value);
+      continue;
+    }
+    if (el.value.trim() && el !== focused && !(isCardKey(key) && boxes.length)) continue;   // what somebody typed stays
+    const slot = { maxLength: el.maxLength, placeholder: el.placeholder, type: el.type, label: labelOf(el as HTMLInputElement) };
+    let v = isCardKey(key) ? cardValue(card!, key, slot) : addressValue(address!, key, slot);
+    if (key === "ccNumber" && boxes.length > 1) v = digits(v).slice(boxes.findIndex((b) => b.el === el) * 4).slice(0, 4);
+    if (key === "line1" && !split && address?.line2) v = el instanceof HTMLTextAreaElement ? `${v}\n${address.line2}` : `${v}, ${address.line2}`;
+    if (v) setControl(el, v);
+  }
+}
+async function fillForm(d: { card?: CardItem; address?: AddressItem }, field?: Control) {
+  const now = () => (field?.isConnected ? formOf(field)?.fields : undefined) ?? fieldsIn(document).filter((f) => isCardKey(f.key) === !!d.card);
+  const card = d.card ?? null, address = d.address ?? null;
+  // The country first: shops load that country's states and rename fields after it.
+  const country = address && now().find((f) => f.key === "country");
+  if (country) { fillFields([country], card, address, field ?? null); quiet(); await sleep(400); }
+  fillFields(now().filter((f) => f !== country), card, address, field ?? null);
+  quiet(400);   // short: the next thing somebody does is click the next empty box, maybe the card's
+  const waiting = () => now().filter((f) => f.key === "state" && f.el instanceof HTMLSelectElement && !f.el.value);
+  if (address?.state && waiting().length) { await sleep(700); fillFields(waiting(), card, address, null); }
+}
+/** In the page: the list for the frame that has the focus. */
+function offerFrame(m: { frame: number; site: string; kind?: "card" | "address"; hits?: FormHit[]; locked?: boolean; close?: boolean }) {
+  const at = getActiveElement();
+  if (m.close) { if (boxFor instanceof HTMLIFrameElement) closeBox(); return; }
+  if (!(at instanceof HTMLIFrameElement) || !inSight(at) || dismissed === at) return;
+  openBox(at, `${m.kind === "card" ? "pay with" : "address"} · ${m.site}`, (add) => {
+    if (m.locked) return add(lockedHtml, unlock);
+    for (const h of m.hits ?? []) add(formHtml(h), () => void send({ t: "formPick", id: h.id, frame: m.frame }));
+  });
+}
+const formHtml = (h: FormHit) => `<div class="txt"><b>${esc(h.title)}</b><span>${esc(h.sub)}</span></div>${h.expired ? `<div class="tag">EXPIRED</div>` : ""}`;
+/** True when the field is a card's or an address's: its list is shown, or there is nothing saved for it. */
+async function offerForm(field: Control, why: "focus" | "click" | "input"): Promise<boolean> {
+  const form = formOf(field);
+  if (!form || !(await settings()).forms) return !!form && form.kind === "card";
+  if (field.value.trim() && !(field instanceof HTMLSelectElement)) { closeBox(); return true; }
+  const r = await send<{ hits: FormHit[]; locked?: boolean }>({ t: "forms", kind: form.kind }).catch(() => ({ hits: [], locked: false }));
+  if (getActiveElement() !== field || Date.now() < quietUntil) return true;
+  if (!r.hits.length && !(r.locked && why !== "input")) { closeBox(); return form.kind === "card" || !!field.value; }
+  if (tooLow()) { away = field; void send({ t: "formList", kind: form.kind, hits: r.hits, ...(r.locked ? { locked: true } : {}) }); return true; }
+  openBox(field, form.kind === "card" ? "pay with" : "address", (add) => {
+    if (r.locked) return add(lockedHtml, unlock);
+    for (const h of r.hits) add(formHtml(h), async () => {
+      const d = await send<{ card?: CardItem; address?: AddressItem; error?: string }>({ t: "formPick", id: h.id });
+      if (!d.error) await fillForm(d, field);
+    });
+  });
+  return true;
+}
+/** What was typed into a payment or address form, when it is sent: maybe worth keeping. */
+let lastForm = "";
+function capturedForm(scope: ParentNode) {
+  const every = fieldsIn(scope), filled = (g: Field[]) => g.some((f) => f.el.value.trim()), first = (card: boolean) => groupsOf(every.filter((f) => isCardKey(f.key) === card)).find((g) => filled(g) && formKind(g.map((f) => f.key))[card ? "card" : "address"]) ?? [];
+  const fields = [...first(true), ...first(false)], kind = formKind(fields.map((f) => f.key));
+  if (!kind.card && !kind.address) return;
+  const text = (key: FormKey) => { const f = fields.find((x) => x.key === key && x.el.value.trim()); return !f ? "" : f.el instanceof HTMLSelectElement ? f.el.selectedOptions[0]?.text.trim() ?? "" : f.el.value.trim(); };
+  const raw = (key: FormKey) => fields.find((x) => x.key === key)?.el.value.trim() ?? "";
+  const number = fields.filter((f) => f.key === "ccNumber").map((f) => digits(f.el.value)).join("");
+  let card: CardItem | undefined, address: AddressItem | undefined;
+  if (kind.card && validCard(number)) {
+    const e = readExpiry(raw("ccExp")) ?? readExpiry(`${digits(raw("ccMonth")) || digits(text("ccMonth"))}/${digits(raw("ccYear")) || digits(text("ccYear"))}`);
+    card = { type: "card", name: "", holder: text("ccName") || `${text("ccFirst")} ${text("ccLast")}`.trim(), number, ...(e ?? {}) };
+  }
+  if (kind.address && text("line1") && text("city")) {
+    const [first = "", ...rest] = text("name").split(/\s+/), c = raw("country");
+    address = { type: "address", name: "", first: text("first") || first, last: text("last") || rest.join(" "), line1: text("line1"), city: text("city"), country: /^[A-Za-z]{2}$/.test(c) ? c.toUpperCase() : countryCode(text("country")),
+      ...Object.fromEntries((["company", "line2", "state", "zip", "phone", "email"] as const).map((k) => [k, text(k)]).filter(([, v]) => v)) } as AddressItem;
+  }
+  const key = JSON.stringify([card, address]);
+  if ((!card && !address) || key === lastForm) return;
+  lastForm = key;
+  void send({ t: "formSent", ...(card ? { card } : {}), ...(address ? { address } : {}) });
+}
+/** "Egypt" -> "EG", from the browser's own list of countries. */
+function countryCode(name: string): string {
+  const want = name.trim().toLowerCase();
+  if (!want) return "";
+  for (const lang of ["en", document.documentElement.lang || "en"]) {
+    let of: Intl.DisplayNames;
+    try { of = new Intl.DisplayNames([lang], { type: "region", fallback: "none" }); } catch { continue; }
+    for (let a = 65; a <= 90; a++) for (let b = 65; b <= 90; b++) { const c = String.fromCharCode(a, b); if (of.of(c)?.toLowerCase() === want) return c; }
+  }
+  return "";
 }
 
 /** The name field that goes with a password field (or the one focused). */
@@ -266,11 +444,17 @@ function shadow(): ShadowRoot {
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 let box: HTMLElement | null = null;
-let boxFor: HTMLInputElement | null = null;
+let boxFor: HTMLElement | null = null;   // the field, or the frame it is in
+/** Set in a frame too low for a list: the field whose list the page around shows. */
+let away: Control | null = null;
+const tooLow = () => window !== top && (innerHeight < 300 || innerWidth < 240);
 let items: { el: HTMLElement; run: () => void }[] = [];
 let sel = -1;
 
-function closeBox() { box?.remove(); box = null; boxFor = null; items = []; sel = -1; }
+function closeBox() {
+  box?.remove(); box = null; boxFor = null; items = []; sel = -1;
+  if (away) { away = null; void send({ t: "formListClose" }); }
+}
 
 function place() {
   if (!box || !boxFor) return;
@@ -284,7 +468,7 @@ function place() {
 addEventListener("scroll", place, true);
 addEventListener("resize", place);
 
-function openBox(field: HTMLInputElement, head: string, build: (add: (html: string, run: () => void) => void, msg: (text: string) => void) => void) {
+function openBox(field: HTMLElement, head: string, build: (add: (html: string, run: () => void) => void, msg: (text: string) => void) => void) {
   closeBox();
   const r = shadow();
   box = document.createElement("div");
@@ -316,7 +500,7 @@ async function matches(fresh = false): Promise<Matches> {
   return data;
 }
 let prefs: Settings | null = null;
-const settings = async () => (prefs ??= await send<Settings>({ t: "settings" }).catch(() => null)) ?? ({ suggest: true, suggestCodes: true, suggestPasswords: true } as Settings);
+const settings = async () => (prefs ??= await send<Settings>({ t: "settings" }).catch(() => null)) ?? ({ suggest: true, suggestCodes: true, suggestPasswords: true, forms: true } as Settings);
 
 const loginHtml = (l: LoginHit) => `<div class="txt"><b>${esc(l.email || l.username || l.name)}</b><span>${l.email && l.username ? `${esc(l.username)} · ` : ""}${esc(l.name)}${l.site ? ` · ${esc(l.site)}` : ""}</span></div>`;
 const passkeyHtml = (p: PasskeyHit) => `<div class="txt"><b>${esc(p.username || p.displayName)}</b><span>Passkey · ${esc(p.rpId)}</span></div><div class="tag">PASSKEY</div>`;
@@ -348,11 +532,13 @@ function fitting(field: HTMLInputElement, kind: Kind, logins: LoginHit[]): Login
 /** Right after Vault fills a field, focus moving around doesn't reopen it. A field clicked away from
  *  stays dismissed: focusing, clicking or typing in it does nothing until a double-click on it. */
 let quietUntil = 0;
-let dismissed: HTMLInputElement | null = null;
+let dismissed: HTMLElement | null = null;
 const quiet = (ms = 1500) => { quietUntil = Date.now() + ms; closeBox(); };
 
-async function offerFor(field: HTMLInputElement, why: "focus" | "click" | "input") {
+async function offerFor(field: Control, why: "focus" | "click" | "input") {
   if (Date.now() < quietUntil || dismissed === field) return;
+  if (await offerForm(field, why)) return;
+  if (!(field instanceof HTMLInputElement)) return;
   const kind = kindOf(field);
   if (!kind) return;
   const s = await settings();
@@ -405,16 +591,19 @@ async function fillFrom(id: string, field?: HTMLInputElement, submit = false) {
   if (submit && pw && r.password) await signIn(pw);
 }
 
+/** A field Vault has something for: a sign-in or code field, or part of a card or address form. */
+const offers = (t: EventTarget | null): t is Control => isControl(t) && !(t instanceof HTMLSelectElement) && (!!kindOf(t) || !!formOf(t));
+
 document.addEventListener("focusin", (e) => {
   const t = targetOf(e);
-  if (t instanceof HTMLInputElement && t !== boxFor) {
+  if (isControl(t) && !(t instanceof HTMLSelectElement) && t !== boxFor) {
     if (dismissed !== t) dismissed = null;
     void offerFor(t, "focus");
   }
 }, true);
 document.addEventListener("click", (e) => {
   const t = targetOf(e);
-  if (t instanceof HTMLInputElement && kindOf(t) && !(box && t === boxFor)) void offerFor(t, "click");
+  if (offers(t) && !(box && t === boxFor)) void offerFor(t, "click");
 }, true);
 // A click anywhere else closes the list, and that field stays dismissed (a different field opens as usual).
 document.addEventListener("pointerdown", (e) => {
@@ -427,13 +616,13 @@ document.addEventListener("pointerdown", (e) => {
 // Double-clicking a field shows the list again after it was dismissed.
 document.addEventListener("dblclick", (e) => {
   const t = targetOf(e);
-  if (t instanceof HTMLInputElement && kindOf(t)) { dismissed = null; quietUntil = 0; void offerFor(t, "click"); }
+  if (offers(t)) { dismissed = null; quietUntil = 0; void offerFor(t, "click"); }
 }, true);
 // Typing narrows the list, or closes it when nothing fits.
 let typing = 0;
 document.addEventListener("input", (e) => {
   const t = targetOf(e);
-  if (!(t instanceof HTMLInputElement) || !e.isTrusted || getActiveElement() !== t) return;
+  if (!isControl(t) || t instanceof HTMLSelectElement || !e.isTrusted || getActiveElement() !== t) return;
   clearTimeout(typing);
   typing = window.setTimeout(() => void offerFor(t, "input"), 120);
 }, true);
@@ -442,7 +631,7 @@ document.addEventListener("input", (e) => {
 let domScan = 0;
 new MutationObserver((records) => {
   const field = getActiveElement();
-  if (!(field instanceof HTMLInputElement) || field === boxFor || !visible(field) || !kindOf(field)) return;
+  if (!isControl(field) || field === boxFor || !visible(field) || !offers(field)) return;
   const changed = records.some((record) => record.type === "attributes"
     ? record.target === field
     : [...record.addedNodes].some((node) => node === field || (node instanceof Element && node.contains(field))));
@@ -455,8 +644,9 @@ new MutationObserver((records) => {
   attributes: true,
   attributeFilter: ["type", "name", "id", "placeholder", "aria-label", "aria-labelledby", "autocomplete", "disabled", "readonly"],
 });
-document.addEventListener("focusout", () => setTimeout(() => { if (box && getActiveElement() !== boxFor) closeBox(); }, 150), true);
+document.addEventListener("focusout", () => setTimeout(() => { if ((box && getActiveElement() !== boxFor) || (away && (getActiveElement() !== away || !document.hasFocus()))) closeBox(); }, 150), true);
 document.addEventListener("keydown", (e) => {
+  if (away && e.key === "Escape" && e.isTrusted) { dismissed = away; return closeBox(); }
   if (!box) return;
   const t = targetOf(e);
   if (t !== boxFor || !e.isTrusted) return;   // keys the page makes up never pick
@@ -557,6 +747,7 @@ window.setTimeout(lookForMailWait, 1200);
 // ------------------------------------------------------------------ noticing a sign-in, to save it
 let lastSent = { key: "", at: 0 };
 function captured(scope: ParentNode) {
+  capturedForm(scope);
   const pws = inputs(scope).filter((i) => i.type === "password" && i.value && kindOf(i) !== "otp");
   if (!pws.length) {
     const user = inputs(scope).find((i) => kindOf(i) === "username" && i.value);
@@ -588,7 +779,7 @@ document.addEventListener("click", (e) => {
   }
   if (!b) return;
   const text = `${b.textContent ?? ""} ${(b as HTMLInputElement).value ?? ""} ${b.getAttribute("aria-label") ?? ""} ${b.id}`;
-  if ((b as HTMLButtonElement).type === "submit" || SUBMIT_RE.test(text)) captured(scopeOf(b));
+  if ((b as HTMLButtonElement).type === "submit" || SUBMIT_RE.test(text) || PAY_RE.test(text)) captured(scopeOf(b));
 }, true);
 document.addEventListener("keydown", (e) => {
   const t = targetOf(e);
@@ -610,8 +801,9 @@ function offerSave(o: Offer) {
   barEl.className = "bar";
   barEl.dataset.id = o.id;
   const update = o.state === "changed";
-  barEl.innerHTML = `<div class="t">${update ? "Update the password in Vault?" : "Save this login to Vault?"}</div>
-    <div class="s">${esc(o.username || "(no username)")} · ${esc(o.name ?? o.site)}</div>
+  const title = o.form === "card" ? (update ? "Update this card's date in Vault?" : "Save this card to Vault?") : o.form ? "Save this address to Vault?" : update ? "Update the password in Vault?" : "Save this login to Vault?";
+  barEl.innerHTML = `<div class="t">${title}</div>
+    <div class="s">${esc(o.username || "(no username)")} · ${esc(o.form ? o.sub ?? "" : o.name ?? o.site)}</div>
     <div class="row"><button class="quiet" data-x>Not now</button>${update ? "" : `<button data-never>Never here</button>`}<button class="primary" data-save>${update ? "Update" : "Save"}</button></div>`;
   const done = () => { clearTimeout(barTimer); barEl?.remove(); barEl = null; };
   barEl.querySelector<HTMLElement>("[data-x]")!.onclick = (e) => { if (!e.isTrusted) return; void send({ t: "save", id: o.id, decision: "dismiss" }); done(); };
@@ -632,6 +824,8 @@ function offerSave(o: Offer) {
 chrome.runtime.onMessage.addListener((m: { t: string } & Record<string, string>, _sender, reply) => {
   if (m.t === "vaultPing") { reply({ ok: true }); return; }
   if (m.t === "offerSave" && window === top) offerSave(m as unknown as Offer);
+  if (m.t === "formListAt" && window === top) offerFrame(m as unknown as Parameters<typeof offerFrame>[0]);
+  if (m.t === "formFill") void fillForm(m as unknown as { card?: CardItem; address?: AddressItem });   // a frame beside this one, of the same site
   if (m.t === "doFill") {
     quiet();
     const active = getActiveElement();
@@ -645,8 +839,8 @@ chrome.runtime.onMessage.addListener((m: { t: string } & Record<string, string>,
     cache = null;
     quietUntil = 0;
     const active = getActiveElement();
-    const f = boxFor ?? (active instanceof HTMLInputElement ? active : null);
-    if (f && kindOf(f)) void offerFor(f, "click");
+    const f = boxFor ?? (isControl(active) ? active : null);
+    if (f && offers(f)) void offerFor(f, "click");
   }
 });
 
