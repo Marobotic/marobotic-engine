@@ -668,9 +668,14 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
       if (!vault.hasMaster) return { error: "Set a master password in the Vault app." };
       if (m.next.length < 10) return { error: "The master password needs at least 10 characters." };
       if (!vault.opensWith(m.current)) return { error: "The current master password is wrong." };
-      vault.changeMaster(m.next);
+      const v = vault, before = v.toFile(), key = v.keyBytes();
+      v.changeMaster(m.next);
       await save();
-      return { ok: true };
+      // It counts only once the server has it too (a vault that is only here has none to tell).
+      for (let i = 0; i < 3 && !v.isLocal && session && v.lockUnsent; i++) await sync();
+      if (v.isLocal || !v.lockUnsent) return { ok: true };
+      if (vault === v) { vault = Vault.withKey(before, key); await save(); }
+      return { error: "Couldn't reach marobotic.dev, so nothing was changed. Try again when you're online." };
     }
     case "lock": return bridgeTask(async () => { await mem.set({ handLocked: true }); await lock(); return { ok: true }; });
     case "signOut": return bridgeTask(async () => { await mem.set({ handLocked: true }); await lock(); await chrome.storage.local.remove(["file", "email"]); return { ok: true }; });

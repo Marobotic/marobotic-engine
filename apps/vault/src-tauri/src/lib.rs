@@ -700,6 +700,22 @@ fn appfill_code(_id: String, _code: String) {}
 #[tauri::command]
 fn appfill_hide() {}
 
+/// Linux: WebKitGTK lets a page touch the clipboard only during a click, so the page can't empty it 30
+/// seconds later. wl-clipboard does it, and only while the clipboard still holds what Vault put there.
+/// The text goes over pipes, never on a command line.
+#[cfg(target_os = "linux")]
+#[tauri::command(async)]
+fn clipboard_clear_if(text: String) {
+    use std::process::Command;
+    let Ok(now) = Command::new("wl-paste").args(["--no-newline", "--type", "text"]).env_remove("LD_PRELOAD").output() else { return };
+    if now.status.success() && now.stdout == text.as_bytes() {
+        let _ = Command::new("wl-copy").arg("--clear").env_remove("LD_PRELOAD").status();
+    }
+}
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+fn clipboard_clear_if() {}
+
 /// The otpauth:// link Vault was started with (Windows), handed to the window once.
 struct LaunchLink(std::sync::Mutex<Option<String>>);
 
@@ -809,7 +825,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_version, vault_path, load_vault, save_vault, remove_vault, xl_send, scan_screen, snip_shot, snip_show, snip_decode, snip_done, set_link_handler, take_launch_link, show_window, set_browser_lockdown, browser_lockdown_state, extension_browsers, open_extensions, open_extension_folder,
             unlock_save, unlock_open, unlock_clear, unlock_present,
-            stay_save, stay_open, stay_clear, stay_present, bridge_set, bridge_clear, set_desktop_fill, appfill_pick, appfill_code, appfill_save, appfill_hide
+            stay_save, stay_open, stay_clear, stay_present, bridge_set, bridge_clear, set_desktop_fill, appfill_pick, appfill_code, appfill_save, appfill_hide,
+            clipboard_clear_if
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vault");

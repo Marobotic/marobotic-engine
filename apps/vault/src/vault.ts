@@ -172,6 +172,8 @@ export class Vault {
   sent(sent: VaultFile) {
     if (sent.byPassword === this.file.byPassword && sent.byRecovery === this.file.byRecovery) this.headChanged = false;
   }
+  /** A changed password or recovery kit the server doesn't have yet. */
+  get lockUnsent(): boolean { return this.headChanged; }
   get hasMaster(): boolean { return !!this.file.master; }
   get isLocal(): boolean { return this.file.email === LOCAL; }
   /** Whether `password` is the one that opens this vault now. */

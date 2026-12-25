@@ -1,0 +1,32 @@
+# Builds the Vault app for Linux (the plain binaries: vault, and vault-host for the browser extension).
+# Run by hand; the PC it is for may be busy with a game.
+name: Vault Linux
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: apps/vault/src-tauri -> target }
+      - name: Libraries
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
+      - run: npm install
+      - run: node apps/vault/build.mjs
+      - name: Tests
+        run: node --import tsx --test "packages/*/test/*.test.ts" "apps/vault/test/*.test.ts" "apps/vault-extension/test/*.test.ts"
+      - name: Build
+        working-directory: apps/vault
+        run: npx tauri build --no-bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vault-linux
+          path: |
+            apps/vault/src-tauri/target/release/vault
+            apps/vault/src-tauri/target/release/vault-host
+          if-no-files-found: error
