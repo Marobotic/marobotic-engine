@@ -473,7 +473,7 @@ enum VaultStore {
     ASCredentialIdentityStore.shared.removeAllCredentialIdentities(nil)
   }
 
-  /** The QuickType bar's lists (no secrets in them): logins per site, passkeys per site, 2FA codes per site.
+  /** The QuickType bar's lists (no secrets in them): logins per site and passkeys per site.
    *  Only when Vault is on. */
   static func refreshIdentities() {
     guard let index = hints() else { return }
@@ -499,21 +499,9 @@ enum VaultStore {
         all.append(ASPasskeyCredentialIdentity(relyingPartyIdentifier: p.rpId, userName: p.username, credentialID: cred,
                                                userHandle: unb64url(p.userHandle) ?? Data(), recordIdentifier: p.record))
       }
-      if #available(iOS 18.0, *) {
-        for c in index.codes {
-          for s in index.sites(c.hosts) {
-            all.append(ASOneTimeCodeCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: s, type: .domain),
-                                                       label: c.account.isEmpty ? c.title : "\(c.title) (\(c.account))", recordIdentifier: c.record))
-          }
-        }
-        // Every site Vault has a login for: "Code from your email" over its code fields (VaultMail, Letterbox).
-        if mailSession() != nil {
-          for s in index.sites(index.logins.flatMap(\.hosts)) {
-            all.append(ASOneTimeCodeCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: s, type: .domain),
-                                                       label: "Code from your email", recordIdentifier: VaultMail.record))
-          }
-        }
-      }
+      // No 2FA or emailed codes here. iOS shows a code from this list over every text box of an app that belongs to the site, a post
+      // or a chat too, whatever that app asks for (tried 9 ways in FuzzNook on iOS 27.3; Maro, 2026-12-25: "Vault thinks its a password").
+      // They are in Vault's own list, which opens from the keyboard's key on a code field (prepareOneTimeCodeCredentialList).
       store.replaceCredentialIdentities(all, completion: nil)
     }
   }
