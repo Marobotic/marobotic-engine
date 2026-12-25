@@ -16,15 +16,15 @@ jobs:
       - env: { APPS: "${{ inputs.apps }}" }
         run: |
           cat > try.sh <<'S'
-          bad=0; adb shell settings put global window_animation_scale 0
+          bad=0; adb wait-for-device; adb shell settings put global window_animation_scale 0
           for x in $APPS; do
             IFS='|' read -r pkg old new <<< "$x"
             [ "$old" = - ] || { curl -fsSo old.apk "$old" && adb install old.apk; }
             curl -fsSo new.apk "$new" && adb install -r new.apk || { echo "FAIL $pkg: not installed"; bad=1; continue; }
             adb logcat -c; adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null; sleep 25
-            adb exec-out screencap -p > "$pkg.png"; adb logcat -d -b crash > "$pkg.crash.txt"
-            v=$(adb shell dumpsys package "$pkg" | grep -m1 versionName)
-            if adb shell pidof "$pkg" >/dev/null && ! grep -q "$pkg" "$pkg.crash.txt"; then echo "ok   $pkg $v"; else echo "FAIL $pkg $v"; head -40 "$pkg.crash.txt"; bad=1; fi
+            adb exec-out screencap -p > "$pkg.$(date +%s).png"; adb logcat -d -b crash > "$pkg.crash.txt"
+            v=$(adb shell dumpsys package "$pkg" | grep -m1 -o 'versionName=[0-9.]*')
+            if adb shell pidof "$pkg" >/dev/null && ! grep -q "$pkg" "$pkg.crash.txt"; then echo "ok   $pkg $v"; else echo "FAIL $pkg $v"; adb logcat -d > "$pkg.$v.log.txt"; grep -E "$pkg|AndroidRuntime|RustStd|DEBUG  *:|libc  *:|lowmemorykiller|panicked" "$pkg.$v.log.txt" | cut -c1-260 | tail -60; bad=1; fi
             adb shell am force-stop "$pkg"
           done
           exit $bad
