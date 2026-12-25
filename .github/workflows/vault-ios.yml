@@ -10,6 +10,11 @@ on:
     branches: [main]
     paths: ["apps/vault/**", "packages/**", ".github/workflows/vault-ios.yml"]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label"
+        required: false
+        default: macos-15-intel
 
 concurrency:
   group: vault-ios-${{ github.ref }}
@@ -17,7 +22,8 @@ concurrency:
 
 jobs:
   ipa:
-    runs-on: macos-15
+    # Intel macOS, like letterbox-ios.yml: the arm64 pool is often full and the run is never picked up
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
     permissions:
       contents: write
