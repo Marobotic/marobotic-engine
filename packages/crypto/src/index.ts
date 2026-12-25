@@ -83,6 +83,9 @@ export function open(key: Uint8Array, sealed: Sealed, context = ""): Uint8Array 
 }
 export const openText = (key: Uint8Array, sealed: Sealed, context = "") => new TextDecoder().decode(open(key, sealed, context));
 
+/** A name for a key that says nothing about it: two devices can tell whether they hold the same one. */
+export const keyId = (key: Uint8Array) => toBase64(s().crypto_generichash(16, utf8("marobotic-key-id"), key));
+
 export const randomKey = () => s().randombytes_buf(32);
 
 // ---- recovery kit: 32 random bytes written as 13 groups of 4 base32 letters, easy to type back ----

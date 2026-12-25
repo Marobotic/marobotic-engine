@@ -1,7 +1,7 @@
 // Vault's data: every item is sealed on its own with the vault key, so items sync one by one and
 // the server (or a copied file) shows nothing but ids and times. Even an item's type is inside its box.
 import {
-  KDF_V1, deriveKeys, newRecoveryCode, newVaultKey, openText, recoveryKeyFrom, seal, unwrapVaultKey,
+  KDF_V1, deriveKeys, keyId, newRecoveryCode, newVaultKey, openText, randomKey, recoveryKeyFrom, seal, unwrapVaultKey,
   type KdfParams, type Sealed,
 } from "@marobotic/crypto";
 import type { OtpEntry } from "@marobotic/otp";
@@ -29,12 +29,22 @@ export type VaultFile = {
   v: 1;
   email: string;
   kdf: KdfParams;
-  byPassword: Sealed;   // the vault key, sealed with the key from the account password
+  /** Set when the vault opens with a master password of its own, which never leaves the device: that password's
+   *  random salt. Without it the account password opens the vault. */
+  master?: string;
+  kid?: string;         // which vault key sealed this (keyId), since a master password makes a new one
+  byPassword: Sealed;   // the vault key, sealed with the key from the account password (or the master password)
   byRecovery: Sealed;   // the vault key, sealed with the printed recovery kit
   items: SealedItem[];
 };
 
 const newId = () => crypto.randomUUID();
+/** The "email" of a vault that belongs to no account: it stays on its device and is never sent. */
+export const LOCAL = "local";
+/** Another device gave the vault a new key (a master password was set there): this one has to be opened again. */
+export class OtherKey extends Error {}
+const wrapKeyOf = (f: Pick<VaultFile, "email" | "master" | "kdf">, password: string) => deriveKeys(f.master ? `master:${f.master}` : f.email, password, f.kdf).wrapKey;
+const newSalt = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 export class Vault {
   private items = new Map<string, Item>();
@@ -42,23 +52,23 @@ export class Vault {
   // Each item's sealed box, kept until the item changes: saving then seals only what changed
   // (sealing every item on every save made big vaults slow).
   private boxes = new Map<string, Sealed>();
+  private olds: Uint8Array[] = [];   // keys this vault had before (this session): items still sealed with one can be read
+  private headChanged = false;       // the password or recovery kit changed here and the server doesn't have it yet
 
   private constructor(private file: Omit<VaultFile, "items">, private key: Uint8Array, private clock: () => number) {}
 
   /** A brand-new vault. Show `recoveryCode` once and ask the user to print or write it down. */
-  static create(email: string, password: string, opts: { kdf?: KdfParams; clock?: () => number } = {}) {
-    const kdf = opts.kdf ?? KDF_V1;
-    const { wrapKey } = deriveKeys(email, password, kdf);
+  static create(email: string, password: string, opts: { kdf?: KdfParams; clock?: () => number; master?: boolean } = {}) {
+    const head = { email: email.trim().toLowerCase(), kdf: opts.kdf ?? KDF_V1, ...(opts.master ? { master: newSalt() } : {}) };
     const recovery = newRecoveryCode();
-    const k = newVaultKey(wrapKey, recovery.key);
-    const vault = new Vault({ format: "marobotic-vault", v: 1, email: email.trim().toLowerCase(), kdf, byPassword: k.byPassword, byRecovery: k.byRecovery }, k.vaultKey, opts.clock ?? Date.now);
+    const k = newVaultKey(wrapKeyOf(head, password), recovery.key);
+    const vault = new Vault({ format: "marobotic-vault", v: 1, ...head, kid: keyId(k.vaultKey), byPassword: k.byPassword, byRecovery: k.byRecovery }, k.vaultKey, opts.clock ?? Date.now);
     return { vault, recoveryCode: recovery.code };
   }
 
   static unlock(file: VaultFile, password: string, clock: () => number = Date.now): Vault {
-    const { wrapKey } = deriveKeys(file.email, password, file.kdf);
     let key: Uint8Array;
-    try { key = unwrapVaultKey(wrapKey, file.byPassword); } catch { throw new Error("wrong password"); }
+    try { key = unwrapVaultKey(wrapKeyOf(file, password), file.byPassword); } catch { throw new Error("wrong password"); }
     return Vault.load(file, key, clock);
   }
 
@@ -87,9 +97,13 @@ export class Vault {
 
   private take(s: SealedItem) {
     if (s.deleted || !s.box) { this.items.delete(s.id); this.boxes.delete(s.id); this.gone.set(s.id, s.updated); return; }
-    const data = JSON.parse(openText(this.key, s.box, `item:${s.id}`)) as ItemData;
-    this.items.set(s.id, { id: s.id, updated: s.updated, data });
-    this.boxes.set(s.id, s.box);
+    let text: string | null = null, mine = true;
+    for (const key of [this.key, ...this.olds]) {
+      try { text = openText(key, s.box, `item:${s.id}`); mine = key === this.key; break; } catch { /* the next key */ }
+    }
+    if (text === null) throw new Error("wrong key, or the data was changed");
+    this.items.set(s.id, { id: s.id, updated: s.updated, data: JSON.parse(text) as ItemData });
+    if (mine) this.boxes.set(s.id, s.box); else this.boxes.delete(s.id);   // sealed again with today's key
     this.gone.delete(s.id);
   }
 
@@ -136,17 +150,70 @@ export class Vault {
     return changed;
   }
 
+  /** Everything from another open copy of this vault, even one sealed with another key (this device's copy from before
+   *  a master password was set elsewhere). The newer edit of each item wins, as in merge(). */
+  takeFrom(other: Vault): number {
+    this.olds.push(other.key);
+    return this.merge(other.toFile().items);
+  }
+
+  /** The server's newer vault, saved by another device: its items, and its password and recovery kit unless they
+   *  were changed here since. (Taking only the items let the next save put an old kit back.) */
+  absorb(remote: VaultFile): number {
+    const id = remote.kid;
+    const older = !!id && this.olds.some((k) => keyId(k) === id);
+    if (id && !older && id !== keyId(this.key)) throw new OtherKey("Vault's lock was changed on another device. Sign in again.");
+    const changed = this.merge(remote.items);
+    if (older) this.headChanged = true;
+    else if (!this.headChanged) { const { items: _items, ...head } = remote; this.file = head; }
+    return changed;
+  }
+  /** The server has `sent`: later changes by other devices may be taken again. */
+  sent(sent: VaultFile) {
+    if (sent.byPassword === this.file.byPassword && sent.byRecovery === this.file.byRecovery) this.headChanged = false;
+  }
+  get hasMaster(): boolean { return !!this.file.master; }
+  get isLocal(): boolean { return this.file.email === LOCAL; }
+  /** Whether `password` is the one that opens this vault now. */
+  opensWith(password: string): boolean {
+    try { unwrapVaultKey(wrapKeyOf(this.file, password), this.file.byPassword); return true; } catch { return false; }
+  }
+  /** A vault from this device alone joins an account; it keeps its master password. */
+  joinAccount(email: string) { this.file = { ...this.file, email: email.trim().toLowerCase() }; this.headChanged = true; }
+
+  /** The vault opens with a master password from now on. Copies saved earlier were sealed for the account password,
+   *  so the vault gets a new key and every item is sealed again. Returns the new recovery code, to show once. */
+  setMaster(password: string): string {
+    this.olds.unshift(this.key);
+    this.key = randomKey();
+    this.boxes.clear();
+    const r = newRecoveryCode();
+    const head = { ...this.file, master: newSalt(), kid: keyId(this.key) };
+    this.file = { ...head, byPassword: seal(wrapKeyOf(head, password), this.key, "vault-key"), byRecovery: seal(r.key, this.key, "vault-key") };
+    this.headChanged = true;
+    return r.code;
+  }
+  /** Another master password for the same vault: only the vault key is sealed again. */
+  changeMaster(password: string) {
+    const head = { ...this.file, master: newSalt() };
+    this.file = { ...head, byPassword: seal(wrapKeyOf(head, password), this.key, "vault-key") };
+    this.headChanged = true;
+  }
+
   /** A fresh recovery kit: the vault key is sealed for a new code and the old code stops working.
    *  Returns the new code, to show once. */
   newRecoveryKit(): string {
     const r = newRecoveryCode();
     this.file = { ...this.file, byRecovery: seal(r.key, this.key, "vault-key") };
+    this.headChanged = true;
     return r.code;
   }
 
-  /** New account password (also after a reset + recovery): only the vault key is sealed again. */
+  /** The account password opens the vault (a new one, also after a reset + recovery, or instead of a master password):
+   *  only the vault key is sealed again. */
   setPassword(newPassword: string) {
-    const { wrapKey } = deriveKeys(this.file.email, newPassword, this.file.kdf);
-    this.file = { ...this.file, byPassword: seal(wrapKey, this.key, "vault-key") };
+    const { master: _master, ...head } = this.file;
+    this.file = { ...head, byPassword: seal(wrapKeyOf(head, newPassword), this.key, "vault-key") };
+    this.headChanged = true;
   }
 }
