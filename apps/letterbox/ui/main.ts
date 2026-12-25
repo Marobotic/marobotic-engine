@@ -2561,6 +2561,8 @@ window.addEventListener("letterbox-mail-ready", takeAndroidMail);
 void events?.listen?.<string>("ios-mail", () => takeAndroidMail());
 // iPhone: a mail alert arrived while Letterbox is open: the list and badges catch up now, not at the next timer.
 void events?.listen?.<null>("ios-mail-new", () => void countUnread());
+// A mail address tapped in a letter (lib.rs letter_links).
+void events?.listen?.<string>("ios-mailto", (e) => openCompose({ to: decodeURIComponent(String(e.payload)), account: state.open?.account }));
 // A click on a browser notification opens its mail too.
 platform.onNotificationClick((m) => openFromToast(m));
 

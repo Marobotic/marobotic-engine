@@ -138,6 +138,28 @@ fn open_url(url: String) -> Result<(), String> {
     if unsafe { letterbox_open_url(c.as_ptr()) } { Ok(()) } else { Err("iOS could not read that link".into()) }
 }
 
+/// A tapped link in a letter, on the iPhone. The letter's frame runs no scripts, and WebKit then runs no click
+/// handler in it either (wireFrameLinks in main.ts never hears the tap); the link asks for a new window, which wry
+/// has none of on iOS, so it went nowhere. Every navigation passes here first: web links go to Safari, a mail
+/// address to a new letter, and the page itself stays where it is.
+#[cfg(target_os = "ios")]
+fn letter_links() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    use tauri::Emitter;
+    tauri::plugin::Builder::new("letter-links")
+        .on_navigation(|webview, url| match url.scheme() {
+            "http" | "https" => {
+                let _ = open_url(url.to_string());
+                false
+            }
+            "mailto" => {
+                let _ = webview.app_handle().emit("ios-mailto", url.path());
+                false
+            }
+            _ => true,
+        })
+        .build()
+}
+
 #[cfg(not(target_os = "ios"))]
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
@@ -432,7 +454,7 @@ pub fn run() {
     ios_push::boot();
     let builder = tauri::Builder::default();
     #[cfg(target_os = "ios")]
-    let builder = builder.setup(|app| {
+    let builder = builder.plugin(letter_links()).setup(|app| {
         let _ = ios_push::APP.set(app.handle().clone());
         ios_push::boot();
         Ok(())
