@@ -2,10 +2,15 @@
 export type LoginHit = { id: string; name: string; username: string; email: string; site: string };
 export type CodeHit = { id: string; issuer: string; account: string; code: string; remaining: number; period: number };
 import type { AddressItem, CardItem } from "../../vault/src/vault.ts";
-export type { MailHit } from "../../vault/src/mailcodes.ts";
+import type { MailHit } from "../../vault/src/mailcodes.ts";
+export type { MailHit };
 export type PasskeyHit = { id: string; rpId: string; username: string; displayName: string };
 export type Matches = { logins?: LoginHit[]; codes?: CodeHit[]; passkeys?: PasskeyHit[]; locked?: boolean; error?: string; site?: string };
 /** A saved card or address as a page may see it: a card is only ever "Visa •••• 4242" until it is picked. */
+/** One row of the list under a field, as data. */
+export type Row = { k: "locked" } | { k: "form"; h: FormHit } | { k: "login"; h: LoginHit } | { k: "passkey"; h: PasskeyHit } | { k: "code"; h: CodeHit } | { k: "mail"; h: MailHit } | { k: "password"; pw: string };
+/** A list for a frame too low to hold it, shown by the page around the frame. */
+export type FrameList = { no: number; head: string; rows: Row[]; force?: boolean };
 export type FormHit = { id: string; title: string; sub: string; expired?: boolean };
 export type FormData_ = { card?: CardItem; address?: AddressItem };
 export type Offer = { form?: "card" | "address"; sub?: string } & { id: string; site: string; username: string; state: "new" | "changed"; name?: string; until?: number };
@@ -55,7 +60,7 @@ export type Msg =
   | { t: "mailCodes" } | { t: "mailUse"; key: string; what: "code" | "link" }
   | { t: "submitted"; username: string; password: string } | { t: "lastUser"; username: string }
   | { t: "pending" } | { t: "save"; id: string; decision: "save" | "never" | "dismiss" } | { t: "autoLogin" } | { t: "openPopup" } | { t: "settings" }
-  | { t: "forms"; kind: "card" | "address" } | { t: "formPick"; id: string; doc?: string } | { t: "formList"; kind: "card" | "address"; hits: FormHit[]; locked?: boolean } | { t: "formListClose" } | { t: "formSent"; card?: CardItem; address?: AddressItem }
+  | { t: "forms"; kind: "card" | "address" } | { t: "formPick"; id: string } | { t: "around"; list: FrameList | null; sel?: number } | { t: "listPick"; doc: string; no: number; i: number } | { t: "formSent"; card?: CardItem; address?: AddressItem }
   | { t: "pkCheck"; kind: "create" | "get"; options: PkCreate | PkGet }
   | { t: "pkCreate"; options: PkCreate } | { t: "pkGet"; options: PkGet; id: string }
   // the popup

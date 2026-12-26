@@ -7,7 +7,7 @@ import { generatePassword } from "../../vault/src/passwords.ts";
 import { ago } from "../../vault/src/mailcodes.ts";
 import { addressValue, cardValue, digits, fieldKey, formKind, isCardKey, pickOption, readExpiry, validCard, type FormKey } from "../../vault/src/forms.ts";
 import type { AddressItem, CardItem } from "../../vault/src/vault.ts";
-import { send, type CodeHit, type FormHit, type LoginHit, type MailHit, type Matches, type Offer, type PasskeyHit, type PkCreate, type PkGet, type Settings } from "./messages.ts";
+import { send, type CodeHit, type FormHit, type FrameList, type Row, type LoginHit, type MailHit, type Matches, type Offer, type PasskeyHit, type PkCreate, type PkGet, type Settings } from "./messages.ts";
 
 type Kind = "username" | "password" | "newPassword" | "otp";
 
@@ -302,17 +302,6 @@ async function fillForm(d: { card?: CardItem; address?: AddressItem }, field?: C
   const waiting = () => now().filter((f) => f.key === "state" && f.el instanceof HTMLSelectElement && !f.el.value);
   if (address?.state && waiting().length) { await sleep(700); fillFields(waiting(), card, address, null); }
 }
-/** In the page: the list for the frame that has the focus. */
-function offerFrame(m: { doc: string; site: string; kind?: "card" | "address"; hits?: FormHit[]; locked?: boolean; close?: boolean }) {
-  const at = getActiveElement();
-  if (m.close) { if (boxFor instanceof HTMLIFrameElement) closeBox(); return; }
-  if (!(at instanceof HTMLIFrameElement) || !inSight(at) || dismissed === at) return;
-  openBox(at, `${m.kind === "card" ? "pay with" : "address"} · ${m.site}`, (add) => {
-    if (m.locked) return add(lockedHtml, unlock);
-    for (const h of m.hits ?? []) add(formHtml(h), () => void send({ t: "formPick", id: h.id, doc: m.doc }));
-  }, true);
-}
-const formHtml = (h: FormHit) => `<div class="txt"><b>${esc(h.title)}</b><span>${esc(h.sub)}</span></div>${h.expired ? `<div class="tag">EXPIRED</div>` : ""}`;
 /** True when the field is a card's or an address's: its list is shown, or there is nothing saved for it. */
 async function offerForm(field: Control, why: "focus" | "click" | "input"): Promise<boolean> {
   const form = formOf(field);
@@ -321,10 +310,9 @@ async function offerForm(field: Control, why: "focus" | "click" | "input"): Prom
   const r = await send<{ hits: FormHit[]; locked?: boolean }>({ t: "forms", kind: form.kind }).catch(() => ({ hits: [], locked: false }));
   if (getActiveElement() !== field || Date.now() < quietUntil) return true;
   if (!r.hits.length && !(r.locked && why !== "input")) { closeBox(); return form.kind === "card" || !!field.value; }
-  if (tooLow()) { if (!document.hasFocus()) return true; away = field; void send({ t: "formList", kind: form.kind, hits: r.hits, ...(r.locked ? { locked: true } : {}) }); return true; }
   openBox(field, form.kind === "card" ? "pay with" : "address", (add) => {
-    if (r.locked) return add(lockedHtml, unlock);
-    for (const h of r.hits) add(formHtml(h), async () => {
+    if (r.locked) return add({ k: "locked" }, unlock);
+    for (const h of r.hits) add({ k: "form", h }, async () => {
       const d = await send<{ card?: CardItem; address?: AddressItem; error?: string }>({ t: "formPick", id: h.id });
       if (!d.error) await fillForm(d, field);
     });
@@ -481,8 +469,10 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 let box: HTMLElement | null = null;
 let boxFor: HTMLElement | null = null;   // the field, or the frame it is in
-/** Set in a frame too low for a list: the field whose list the page around shows. */
-let away: Control | null = null;
+/** Set in a frame too low for a list (Stripe's card box, Proton's username): the field whose list the page around shows, and
+ *  what its rows do. The rows are picked there and run here, so a frame gets what it could ask for itself and the page nothing. */
+let away: { field: HTMLElement; no: number; runs: (() => void)[]; guard: boolean } | null = null;
+let listNo = 0, forced = 0;
 const tooLow = () => window !== top && (innerHeight < 300 || innerWidth < 240);
 /** Whether the list is really on the screen (nothing over it, not see-through, also not the frame it is in): the browser says. */
 let seen = false, seenAt = 0;
@@ -493,7 +483,7 @@ let sel = -1;
 function closeBox() {
   eye.disconnect(); seen = false;
   box?.remove(); box = null; boxFor = null; items = []; sel = -1;
-  if (away) { away = null; void send({ t: "formListClose" }); }
+  if (away) { away = null; void send({ t: "around", list: null }); }
 }
 
 function place() {
@@ -509,7 +499,14 @@ addEventListener("scroll", place, true);
 addEventListener("resize", place);
 
 const hidden = () => { if (!box || box.querySelector(".msg")) return; const m = document.createElement("div"); m.className = "msg"; m.textContent = "This page covers or fades this list, so nothing was filled. Copy it from Vault in the toolbar."; box.append(m); };
-function openBox(field: HTMLElement, head: string, build: (add: (html: string, run: () => void) => void, msg: (text: string) => void) => void, guard = false) {
+function openBox(field: HTMLElement, head: string, build: (add: (row: Row, run: () => void) => void) => void, guard = false) {
+  if (tooLow()) {
+    if (!document.hasFocus()) return;
+    const rows: Row[] = [], runs: (() => void)[] = [];
+    build((row, run) => { rows.push(row); runs.push(run); });
+    away = { field, no: ++listNo, runs, guard }; sel = -1;
+    return void send({ t: "around", list: { no: away.no, head, rows, ...(Date.now() - forced < 1000 ? { force: true } : {}) } });
+  }
   closeBox();
   const r = shadow();
   box = document.createElement("div");
@@ -517,22 +514,31 @@ function openBox(field: HTMLElement, head: string, build: (add: (html: string, r
   box.innerHTML = `<div class="head"><b>&#x1F512;&#xFE0E;</b> Vault · ${esc(head)}</div>`;
   box.addEventListener("mousedown", (e) => e.preventDefault());   // keep the page field focused
   build(
-    (html, pick) => {
+    (row, pick) => {
       // A card or an address goes only where its list can be seen, and not on a click meant for what was there a moment ago.
       const run = () => { if (!guard || (seen && Date.now() - seenAt > 200)) { quiet(); pick(); } else if (!seen) hidden(); };
       const el = document.createElement("div");
       el.className = "it";
-      el.innerHTML = html;
+      el.innerHTML = rowHtml(row);
       el.onclick = (e) => { if (e.isTrusted) run(); };   // only a real click: a page can't pick for itself
       box!.append(el);
       items.push({ el, run });
     },
-    (text) => { const m = document.createElement("div"); m.className = "msg"; m.textContent = text; box!.append(m); },
   );
   r.append(box);
   boxFor = field;
   place();
   if (guard) eye.observe(box);
+}
+/** In the page: the list for the frame that has the focus. */
+function offerFrame(m: { doc: string; site: string; list: FrameList | null; sel?: number }) {
+  const at = getActiveElement();
+  if (m.sel !== undefined) { if (boxFor instanceof HTMLIFrameElement) items.forEach((it, i) => it.el.classList.toggle("sel", i === m.sel)); return; }
+  const list = m.list;
+  if (!list) { if (boxFor instanceof HTMLIFrameElement) closeBox(); return; }
+  if (list.force) dismissed = null;
+  if (!(at instanceof HTMLIFrameElement) || !inSight(at) || dismissed === at) return;
+  openBox(at, m.site ? `${list.head} · ${m.site}` : list.head, (add) => list.rows.forEach((row, i) => add(row, () => void send({ t: "listPick", doc: m.doc, no: list.no, i }))), true);
 }
 
 // ------------------------------------------------------------------ what to offer
@@ -554,6 +560,19 @@ const codeHtml = (c: CodeHit) => `<div class="txt"><b>${esc(c.account || c.issue
 const spaced = (c: string) => (c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c);
 const mailHtml = (h: MailHit) => `<div class="txt"><b>${esc(h.domain)}</b><span>${h.matched ? "From your email" : "Email for another site"} · ${ago(h.time)}</span></div>
   <div class="code">${esc(spaced(h.code ?? ""))}</div><div class="tag">EMAIL</div>`;
+const formHtml = (h: FormHit) => `<div class="txt"><b>${esc(h.title)}</b><span>${esc(h.sub)}</span></div>${h.expired ? `<div class="tag">EXPIRED</div>` : ""}`;
+/** A row as data, never as markup: it may come from a frame, and is drawn in the page around it. */
+function rowHtml(r: Row): string {
+  switch (r.k) {
+    case "locked": return lockedHtml;
+    case "form": return formHtml(r.h);
+    case "login": return loginHtml(r.h);
+    case "passkey": return passkeyHtml(r.h);
+    case "code": return codeHtml(r.h);
+    case "mail": return mailHtml(r.h);
+    case "password": return `<div class="txt"><b>Use a strong password</b><span class="pw">${esc(r.pw)}</span></div>`;
+  }
+}
 const lockedHtml = `<div class="txt"><b>Vault is locked</b><span>Click to unlock in the toolbar</span></div>`;
 const unlock = () => void send({ t: "openPopup" });
 
@@ -597,10 +616,10 @@ async function offerFor(field: Control, why: "focus" | "click" | "input") {
     const totp = s.suggestCodes ? codes : [];
     if (field.value.trim() || (!totp.length && !mail.length && !(m.locked && s.suggestCodes))) return closeBox();
     return openBox(field, "2FA code", (add) => {
-      for (const h of mail) if (h.matched) add(mailHtml(h), () => void useMailCode(h, field));
-      if (m.locked) return add(lockedHtml, unlock);
-      for (const c of totp) add(codeHtml(c), async () => { const r = await send<{ code?: string }>({ t: "code", id: c.id }); quiet(); if (r.code) fillCode(r.code, field); });
-      for (const h of mail) if (!h.matched) add(mailHtml(h), () => void useMailCode(h, field));   // after the site's own codes, below
+      for (const h of mail) if (h.matched) add({ k: "mail", h }, () => void useMailCode(h, field));
+      if (m.locked) return add({ k: "locked" }, unlock);
+      for (const c of totp) add({ k: "code", h: c }, async () => { const r = await send<{ code?: string }>({ t: "code", id: c.id }); quiet(); if (r.code) fillCode(r.code, field); });
+      for (const h of mail) if (!h.matched) add({ k: "mail", h }, () => void useMailCode(h, field));   // after the site's own codes, below
     });
   }
 
@@ -608,7 +627,7 @@ async function offerFor(field: Control, why: "focus" | "click" | "input") {
     if (field.value || !s.suggestPasswords) return closeBox();
     const pw = generatePassword({ length: 20 });
     return openBox(field, "new password", (add) => {
-      add(`<div class="txt"><b>Use a strong password</b><span class="pw">${esc(pw)}</span></div>`, () => { quiet(); fillNewPassword(pw, field); });
+      add({ k: "password", pw }, () => { quiet(); fillNewPassword(pw, field); });
     });
   }
 
@@ -618,9 +637,9 @@ async function offerFor(field: Control, why: "focus" | "click" | "input") {
   const lockedHint = m.locked && (s.suggest || conditional) && !field.value && why !== "input";
   if (!fit.length && !keys.length && !lockedHint) return closeBox();
   openBox(field, "sign in", (add) => {
-    if (m.locked) return add(lockedHtml, unlock);
-    for (const p of keys) add(passkeyHtml(p), () => { quiet(); void usePasskey(p.id); });
-    for (const l of fit) add(loginHtml(l), () => void fillFrom(l.id, field, false));
+    if (m.locked) return add({ k: "locked" }, unlock);
+    for (const p of keys) add({ k: "passkey", h: p }, () => { quiet(); void usePasskey(p.id); });
+    for (const l of fit) add({ k: "login", h: l }, () => void fillFrom(l.id, field, false));
   });
 }
 
@@ -660,7 +679,7 @@ document.addEventListener("pointerdown", (e) => {
 // Double-clicking a field shows the list again after it was dismissed.
 document.addEventListener("dblclick", (e) => {
   const t = targetOf(e);
-  if (offers(t)) { dismissed = null; quietUntil = 0; void offerFor(t, "click"); }
+  if (offers(t)) { dismissed = null; quietUntil = 0; forced = Date.now(); void offerFor(t, "click"); }
 }, true);
 // Typing narrows the list, or closes it when nothing fits.
 let typing = 0;
@@ -688,9 +707,21 @@ new MutationObserver((records) => {
   attributes: true,
   attributeFilter: ["type", "name", "id", "placeholder", "aria-label", "aria-labelledby", "autocomplete", "disabled", "readonly"],
 });
-document.addEventListener("focusout", () => setTimeout(() => { if ((box && getActiveElement() !== boxFor) || (away && (getActiveElement() !== away || !document.hasFocus()))) closeBox(); }, 150), true);
+document.addEventListener("focusout", () => setTimeout(() => { if ((box && getActiveElement() !== boxFor) || (away && (getActiveElement() !== away.field || !document.hasFocus()))) closeBox(); }, 150), true);
 document.addEventListener("keydown", (e) => {
-  if (away && e.key === "Escape" && e.isTrusted) { dismissed = away; return closeBox(); }
+  if (away && e.isTrusted && targetOf(e) === away.field) {
+    if (e.key === "Escape") { dismissed = away.field; return closeBox(); }
+    if (away.guard) return;   // a card is picked where its list can be seen
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      sel = (sel + (e.key === "ArrowDown" ? 1 : -1) + away.runs.length) % Math.max(1, away.runs.length);
+      void send({ t: "around", list: null, sel });
+    } else if (e.key === "Enter" && away.runs[sel]) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      const run = away.runs[sel]!; quiet(); run();
+    }
+    return;
+  }
   if (!box) return;
   const t = targetOf(e);
   if (t !== boxFor || !e.isTrusted) return;   // keys the page makes up never pick
@@ -866,7 +897,8 @@ function offerSave(o: Offer) {
 chrome.runtime.onMessage.addListener((m: { t: string } & Record<string, string>, _sender, reply) => {
   if (m.t === "vaultPing") { reply({ ok: true }); return; }
   if (m.t === "offerSave" && window === top) offerSave(m as unknown as Offer);
-  if (m.t === "formListAt" && window === top) offerFrame(m as unknown as Parameters<typeof offerFrame>[0]);
+  if (m.t === "listAt" && window === top) offerFrame(m as unknown as Parameters<typeof offerFrame>[0]);
+  if (m.t === "listPicked" && away && away.no === Number(m.no) && document.hasFocus()) { const run = away.runs[Number(m.i)]; quiet(); run?.(); }
   if (m.t === "formFill") { const f = getActiveElement(); void fillForm(m as unknown as { card?: CardItem; address?: AddressItem }, isControl(f) && formOf(f) ? f : undefined); }   // a frame beside this one, of the same site
   if (m.t === "doFill") {
     quiet();

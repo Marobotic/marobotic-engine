@@ -23,7 +23,7 @@ import * as account from "../../vault/ui/account.ts";
 import { fetchMailCodes, learn, mailFor, markMailUsed, matchedFor, ownMail, type MailCode, type Pairs } from "../../vault/src/mailcodes.ts";
 import { classify, pendingStore, PENDING_TTL, type PendingSave } from "./pending.ts";
 import { askApp, decide as decideBridge, type AppState } from "./bridge.ts";
-import { DEFAULTS, type CodeHit, type Detail, type LoginInput, type Msg, type PkCreate, type PkGet, type Settings, type State, type Summary } from "./messages.ts";
+import { DEFAULTS, type CodeHit, type Detail, type FrameList, type LoginInput, type Msg, type PkCreate, type PkGet, type Settings, type State, type Summary } from "./messages.ts";
 
 type LoginRow = Item & { data: LoginItem };
 type TotpRow = Item & { data: TotpItem };
@@ -394,22 +394,28 @@ async function formHits(kind: "card" | "address", s: chrome.runtime.MessageSende
 }
 /** Picked on a page: the whole card or address, for that frame, and for the frames beside it from the same site (Stripe
  *  draws the number, the date and the code each in a frame of its own). */
-async function formPick(id: string, s: chrome.runtime.MessageSender, asked?: string) {
-  const it = vault?.get(id), tab = s.tab?.id, away = asked !== undefined && s.frameId === 0;   // picked in the page's list for one of its frames
+async function formPick(id: string, s: chrome.runtime.MessageSender) {
+  const it = vault?.get(id), tab = s.tab?.id;
   if (!it || (it.data.type !== "card" && it.data.type !== "address") || !formFrom(it.data.type, s)) return { error: "not for this page" };
   // The documents as they are now, not the frames: one that went to another page since it asked gets nothing. (Not waiting for frames that never finish loading.)
-  const docs = (away || s.frameId) && tab !== undefined ? await chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, injectImmediately: true, func: () => ({ origin: self.origin, focus: document.hasFocus() }) }).catch(() => []) : [];
-  const to = away ? docs.find((d) => d.documentId === asked && d.result?.focus) : undefined, origin = away ? to?.result?.origin ?? "" : s.origin ?? new URL(s.url!).origin;
-  if (away && !formUrl(it.data.type, origin)) return { error: "not for this page" };
+  const docs = s.frameId && tab !== undefined ? await chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, injectImmediately: true, func: () => self.origin }).catch(() => []) : [];
+  const origin = s.origin ?? new URL(s.url!).origin;
   void used(id);
   const { notes: _notes, ...item } = it.data, data = item.type === "card" ? { card: item } : { address: item };
-  for (const d of docs) if (d.frameId !== 0 && d.documentId !== s.documentId && d.result?.origin === origin) void chrome.tabs.sendMessage(tab!, { t: "formFill", ...data }, { documentId: d.documentId }).catch(() => {});
-  return away ? {} : data;   // the page around the frame gets nothing
+  for (const d of docs) if (d.frameId !== 0 && d.documentId !== s.documentId && d.result === origin) void chrome.tabs.sendMessage(tab!, { t: "formFill", ...data }, { documentId: d.documentId }).catch(() => {});
+  return data;
 }
-/** A card box in a frame is too low to hold a list (Stripe's is 40 px): the page around it shows it, masked as always. */
-async function formList(s: chrome.runtime.MessageSender, list: { kind: "card" | "address"; hits: unknown[]; locked?: boolean } | null) {
+/** A frame can be too low to hold a list (Stripe's card box is 40 px, Proton's username 60): the page around it shows it. */
+async function listAround(s: chrome.runtime.MessageSender, list: FrameList | null, sel?: number) {
   if (s.tab?.id === undefined || !s.frameId) return {};
-  await chrome.tabs.sendMessage(s.tab.id, { t: "formListAt", doc: s.documentId, site: new URL(s.url ?? "about:blank").hostname, ...(list ? { kind: list.kind, hits: list.hits, locked: !!list.locked } : { close: true }) }, { frameId: 0 }).catch(() => {});
+  const site = siteKey(s.url ?? "") === siteKey(s.tab.url ?? "") ? "" : new URL(s.url ?? "about:blank").hostname;   // named when it is somebody else's
+  await chrome.tabs.sendMessage(s.tab.id, { t: "listAt", doc: s.documentId, site, list, ...(sel === undefined ? {} : { sel }) }, { frameId: 0 }).catch(() => {});
+  return {};
+}
+/** Picked there: the document that asked does it, with its own rights. One that went to another page since is gone. */
+async function listPicked(s: chrome.runtime.MessageSender, m: { doc: string; no: number; i: number }) {
+  if (s.tab?.id === undefined || s.frameId !== 0) return { error: "frame" };
+  await chrome.tabs.sendMessage(s.tab.id, { t: "listPicked", no: m.no, i: m.i }, { documentId: m.doc }).catch(() => {});
   return {};
 }
 /** What a sent form means for what is saved: nothing to ask, something new, or a card with a new date. */
@@ -747,9 +753,9 @@ async function handle(m: Msg, s: chrome.runtime.MessageSender): Promise<unknown>
     case "pending": { const p = s.frameId === 0 && url ? await saveInOrder(() => currentPending(tabId, url)) : undefined; return p ? offerOf(p) : s.frameId === 0 ? pendingForm(tabId) : null; }
     case "save": return saveInOrder(async () => (await decideForm(tabId, m.id, m.decision)) ?? decide(tabId, m.id, m.decision));
     case "forms": return formHits(m.kind, s);
-    case "formPick": return formPick(m.id, s, m.doc);
-    case "formList": return formList(s, m);
-    case "formListClose": return formList(s, null);
+    case "formPick": return formPick(m.id, s);
+    case "around": return listAround(s, m.list, m.sel);
+    case "listPick": return listPicked(s, m);
     case "formSent": return saveInOrder(async () => { if (!(await formSent(tabId, s, m.card))) await formSent(tabId, s, m.address); });
     case "autoLogin": return s.frameId === 0 ? autoLoginFor(tabId, url) : { id: null };
     case "openPopup": try { await chrome.action.openPopup(); return { ok: true }; } catch { return { ok: false }; }

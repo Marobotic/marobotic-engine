@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [forms, suggest, popup, passkeys, mailcodes, master]
+        test: [forms, frames, suggest, popup, passkeys, mailcodes, master]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
