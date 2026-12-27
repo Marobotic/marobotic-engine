@@ -632,7 +632,8 @@ async function unauthSession(): Promise<Auth | null> {
 }
 
 type Hv = { token: string; type: string; path: string };   // path: the request that asked for it
-const CAPTCHA_PROMPT = "Proton wants a CAPTCHA. Solve it on Proton's page, then press Continue here.";
+// Opened on its own, Proton's page never says it is done: it just stays there loading (WebClients applications/verify).
+const CAPTCHA_PROMPT = "Open Proton's puzzle, solve it and press Next. When its page only keeps loading, it's done: come back and press Continue.";
 
 function captchaStep(email: string, password: string, unauth: Auth | null, details: any, path: string, again = false): LoginStep {
   const token = String(details?.HumanVerificationToken ?? "");
@@ -641,7 +642,7 @@ function captchaStep(email: string, password: string, unauth: Auth | null, detai
   return {
     done: false, need: "captcha",
     url: `https://verify.proton.me/?methods=captcha&token=${encodeURIComponent(token)}`,
-    prompt: again ? "Proton hasn't got your answer to the check yet. Open it, finish it, then press Continue." : CAPTCHA_PROMPT,
+    prompt: again ? "Proton hasn't got your answer yet. Open the puzzle, solve it and press Next, wait a few seconds, then press Continue." : CAPTCHA_PROMPT,
     // Solved on verify.proton.me in a browser, the CAPTCHA is redeemed against Proton's own token, so the retry sends
     // that ("done"). Solved in an embedded frame instead, the frame hands back a token of its own: that goes as is.
     next: async (answer: string) => {
