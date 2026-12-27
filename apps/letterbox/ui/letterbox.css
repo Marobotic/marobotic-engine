@@ -83,10 +83,9 @@ input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: t
 #acct-menu .nav-sep { margin: 4px 2px; background: var(--border2); }
 .acct-err { flex: none; padding: 4px 12px; color: var(--accentText); font-size: 13px; line-height: 18px; cursor: pointer; }
 /* where a mailbox is from */
-.mark { display: inline-grid; place-items: center; width: 40px; height: 40px; flex: none; background: color-mix(in srgb, var(--tint) 16%, var(--surface)); color: var(--tint); }
-.mark svg { width: 24px; height: 24px; }
-.mark.zoho svg { width: 34px; height: 34px; }   /* a wide word in a square drawing */
-.mark .m-icon { --s: 20px; }
+.mark { display: inline-grid; place-items: center; width: 40px; height: 40px; flex: none; background: var(--surface3); }
+.mark img { display: block; width: 28px; height: 28px; }
+.mark.tuta img { width: 100%; height: 100%; }   /* its logo is a tile already */
 /* which mailbox a mail is in, in the combined lists */
 .dot { display: inline-block; width: 8px; height: 8px; margin-inline-end: 10px; flex: none; vertical-align: 1px; }
 
@@ -120,8 +119,7 @@ input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: t
 .settings .set.none { color: var(--muted); }
 .settings .pic { width: 40px; height: 40px; font-size: 16px; }
 .settings .mark { width: 24px; height: 24px; background: none; }
-.settings .mark svg { width: 20px; height: 20px; }
-.settings .mark.zoho svg { width: 26px; height: 26px; }
+.settings .mark img { width: 24px; height: 24px; }
 .settings select.m-field { flex: none; max-width: 48%; padding-right: 8px; cursor: pointer; }
 .settings .set .times { display: flex; align-items: center; gap: 8px; flex: none; color: var(--muted); font-size: 13px; }
 .settings .set .times i { font-style: normal; }
