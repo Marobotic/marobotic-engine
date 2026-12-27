@@ -104,6 +104,7 @@ $("drawer-scrim").onclick = closeMobileDrawer;
     mode = "wait";
   }, { passive: true });
   document.addEventListener("touchmove", (e) => {
+    if (mode === "wait" && !$("ctx").hidden) mode = "";   // held for its menu: the finger drifting isn't a drag
     if (!mode) return;
     const t = e.touches[0]!;
     const dx = t.clientX - x0, dy = t.clientY - y0;
@@ -1551,6 +1552,15 @@ document.addEventListener("contextmenu", (e) => {
     if (fired) e.preventDefault(); // no click on the row underneath
   });
   document.addEventListener("touchcancel", cancel);
+  // iPhone clicks the row anyway when the finger lifts: WebKit doesn't wait for touchend here (every touchstart
+  // listener is passive), and a row drawn again meanwhile (a badge changing) never passes its touchend on. That click
+  // closed the menu and the drawer. A tap of its own starts with a touchstart, which clears `fired`.
+  addEventListener("click", (e) => {
+    if (!fired || !e.isTrusted || (e as PointerEvent).pointerType === "mouse") return;
+    fired = 0;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
   document.addEventListener("contextmenu", (e) => {
     if (!e.isTrusted) return;
     if (timer) cancel(); // the browser's own came first
