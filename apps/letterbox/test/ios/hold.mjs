@@ -49,7 +49,8 @@ const touch = async (find, ms, drift = 0) => {
   await wd("POST", S + "/actions", { actions: [{ type: "pointer", id: "f", parameters: { pointerType: "touch" }, actions: [
     { type: "pointerMove", duration: 0, x: at[0], y: at[1], origin: "viewport" }, { type: "pointerDown", button: 0 }, { type: "pause", duration: ms },
     ...(drift ? [{ type: "pointerMove", duration: 200, x: at[0] + drift, y: at[1], origin: "viewport" }] : []), { type: "pointerUp", button: 0 }] }] });
-  // The simulator hands the lift to the page late: looking before it says nothing about what the lift does.
+  // The simulator hands the lift to the page only with the next request: looking before it says nothing about what the lift does.
+  await wd("DELETE", S + "/actions").catch(() => {});
   for (let i = 0; i < 40 && !(await js("return window.lifts")); i++) await sleep(250);
   if (!(await js("return window.lifts"))) throw new Error("the finger never lifted");
   await sleep(900);
@@ -72,7 +73,7 @@ async function run(name, port) {
     await wd("POST", S + "/url", { url: `http://localhost:${port}/` });
     await until(`document.querySelectorAll("#folders .m-nav").length > 4 && document.querySelectorAll("#list .mail").length`, "the mail loads");
     await sleep(500);
-    await js(`window.seen = []; for (const t of ["touchend", "touchcancel"]) addEventListener(t, () => window.lifts++, { capture: true, passive: true }); for (const t of ["touchstart", "touchend", "touchcancel", "click", "contextmenu", "blur", "resize"]) addEventListener(t, (e) => window.seen.push(t + (e.isTrusted ? "" : "(own)")), { capture: true, passive: true });`);
+    await js(`window.seen = []; for (const t of ["touchend", "touchcancel"]) addEventListener(t, () => window.lifts++, { capture: true, passive: true }); for (const t of ["touchstart", "touchend", "touchcancel", "click", "contextmenu", "blur", "resize"]) addEventListener(t, (e) => window.seen.push(t + (e.pointerType ? ":" + e.pointerType : "") + (e.isTrusted ? "" : "(own)")), { capture: true, passive: true });`);
   };
   for (const ms of [550, 800, 1500]) {
     await load();

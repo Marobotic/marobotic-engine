@@ -52,7 +52,12 @@ function placeMeButton() {
   if (phoneLayout.matches) $("app").append(compose);
   else document.querySelector(".brand")!.after(compose);
 }
+// A held row's menu is open under the finger: until it has lifted, and a second longer, nothing a phone sends on its own
+// (a leftover click, a blur, a resize, the folders drawn again) may close that menu or the drawer it is in.
+let heldUntil = 0;
+const held = () => performance.now() < heldUntil;
 function closeMobileDrawer() {
+  if (held()) return;
   document.querySelector(".m-sidebar")!.classList.remove("drawer-open");
   $("drawer-scrim").hidden = true;
   $("mobile-menu").setAttribute("aria-expanded", "false");
@@ -106,7 +111,7 @@ $("drawer-scrim").onclick = closeMobileDrawer;
     mode = "wait";
   }, { passive: true });
   document.addEventListener("touchmove", (e) => {
-    if (mode === "wait" && !$("ctx").hidden) mode = "";   // held for its menu: the finger drifting isn't a drag
+    if (held()) mode = "";   // held for its menu: the finger drifting isn't a drag
     if (!mode) return;
     const t = e.touches[0]!;
     const dx = t.clientX - x0, dy = t.clientY - y0;
@@ -1293,7 +1298,8 @@ dropZone($("drop-trash"), "delete");
 
 // ---------- context menu ----------
 let ctxRow: HTMLElement | null = null;
-function closeContextMenu() {
+function closeContextMenu() { if (!held()) dropContextMenu(); }
+function dropContextMenu() {
   const menu = $("ctx");
   if (!menu.hidden) menu.hidden = true;
   if (ctxRow) { ctxRow.classList.remove("ctx-open"); ctxRow = null; }
@@ -1305,7 +1311,8 @@ function ctxItem(pic: string, text: string, run: () => void, cls = "") {
   b.append(icon(pic, cls === "gold" ? "fill" : ""), el("span", null, text));
   b.onclick = (e) => {
     e.stopPropagation();
-    closeContextMenu();
+    heldUntil = 0;
+    dropContextMenu();
     run();
   };
   return b;
@@ -1313,7 +1320,7 @@ function ctxItem(pic: string, text: string, run: () => void, cls = "") {
 function openContextMenu(e: MouseEvent, m: Mail, rowEl: HTMLElement) {
   e.preventDefault();
   e.stopPropagation();
-  closeContextMenu();
+  dropContextMenu();
   ctxRow = rowEl;
   rowEl.classList.add("ctx-open");
   const targets = state.selected.has(keyOf(m)) && state.selected.size > 1
@@ -1365,7 +1372,7 @@ function placeMenu(menu: HTMLElement, e: MouseEvent) {
 function openFolderMenu(e: MouseEvent, f: Folder, rowEl: HTMLElement) {
   e.preventDefault();
   e.stopPropagation();
-  closeContextMenu();
+  dropContextMenu();
   ctxRow = rowEl;
   rowEl.classList.add("ctx-open");
   const menu = $("ctx");
@@ -1525,47 +1532,57 @@ document.addEventListener("contextmenu", (e) => {
 // moving, whatever row has a menu (oncontextmenu) gets one at the finger, and lifting the finger doesn't also
 // click it. Where the browser sends its own (Android), the first one wins and the other is swallowed.
 (() => {
-  const HOLD = 450, SLOP = 10;
-  let timer = 0, x = 0, y = 0, fired = 0;
+  const HOLD = 450, SLOP = 10, AFTER = 1000, LEFTOVER = 350;
+  let timer = 0, x = 0, y = 0, fired = 0, lifted = 0, down = false, fresh = false;
   const cancel = () => { clearTimeout(timer); timer = 0; };
   const owner = (n: EventTarget | null) => {
     for (let e = n instanceof HTMLElement ? n : null; e; e = e.parentElement) if (e.oncontextmenu) return e;
     return null;
   };
+  const hold = () => { fired = Date.now(); fresh = false; heldUntil = Infinity; };
+  const lift = () => {
+    cancel();
+    down = false;
+    if (heldUntil === Infinity) { lifted = performance.now(); heldUntil = lifted + AFTER; }
+  };
   document.addEventListener("touchstart", (e) => {
     cancel();
+    lift();           // whatever was held has lifted, also when its own end never got here
+    if (performance.now() - lifted > LEFTOVER) heldUntil = 0;   // a touch of its own, not what was left of the last one
     fired = 0;
+    fresh = down = true;
+    // The row may be drawn again meanwhile: its lift then only reaches the row itself.
+    e.target?.addEventListener("touchend", lift, { once: true });
+    e.target?.addEventListener("touchcancel", lift, { once: true });
     const target = owner(e.target);
     if (!target || e.touches.length !== 1) return;
     const t = e.touches[0]!;
     x = t.clientX; y = t.clientY;
     timer = window.setTimeout(() => {
       timer = 0;
-      fired = Date.now();
+      hold();
       target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
     }, HOLD);
-  }, { passive: true });
+  }, { passive: true, capture: true });
   document.addEventListener("touchmove", (e) => {
     const t = e.touches[0];
     if (timer && t && Math.hypot(t.clientX - x, t.clientY - y) > SLOP) cancel();
   }, { passive: true });
   document.addEventListener("touchend", (e) => {
-    cancel();
-    if (fired) e.preventDefault(); // no click on the row underneath
-  });
-  document.addEventListener("touchcancel", cancel);
-  // iPhone clicks the row anyway when the finger lifts: WebKit doesn't wait for touchend here (every touchstart
-  // listener is passive), and a row drawn again meanwhile (a badge changing) never passes its touchend on. That click
-  // closed the menu and the drawer. A tap of its own starts with a touchstart, which clears `fired`.
+    lift();
+    if (fired && e.cancelable) e.preventDefault(); // no click on the row underneath
+  }, { passive: false });
+  document.addEventListener("touchcancel", lift);
+  // The click a phone still sends for the finger that held, whatever it calls itself. Only a new touch may press a line of
+  // the menu: it opens under the finger, so the leftover click could land on one.
   addEventListener("click", (e) => {
-    if (!fired || !e.isTrusted || (e as PointerEvent).pointerType === "mouse") return;
-    fired = 0;
+    if (!held() || !e.isTrusted || (fresh && $("ctx").contains(e.target as Node))) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   }, true);
   document.addEventListener("contextmenu", (e) => {
     if (!e.isTrusted) return;
-    if (timer) cancel(); // the browser's own came first
+    if (timer) { cancel(); if (down) hold(); } // the browser's own came first
     else if (fired && Date.now() - fired < 1500) { e.preventDefault(); e.stopPropagation(); }
   }, true);
 })();
