@@ -162,7 +162,7 @@ const reply = (j: unknown, status = 200) => new Response(JSON.stringify(j), { st
 
 type Call = { method: string; path: string; query: URLSearchParams; headers: Record<string, string>; body: any };
 
-async function fakeProton(o: { password: string; captcha?: boolean; totp?: string; twoPass?: string }) {
+async function fakeProton(o: { password: string; captcha?: boolean; captchaUnsolved?: number; limited?: boolean; totp?: string; twoPass?: string }) {
   const salt = randomBytes(10);
   const keySalt = randomBytes(16).toString("base64");
   const keyPass = keyPassword(o.twoPass ?? o.password, keySalt);
@@ -198,6 +198,7 @@ async function fakeProton(o: { password: string; captcha?: boolean; totp?: strin
 
     if (route === "POST auth/v4/sessions") { assert.equal(headers["x-enforce-unauthsession"], "true"); return reply({ Code: 1000, UID: "unauth-1", AccessToken: "unauth-acc", RefreshToken: "unauth-ref" }); }
     if (route === "POST core/v4/auth/info") {
+      assert.equal(headers["x-pm-human-verification-token"], undefined, "the CAPTCHA's proof goes only to the request that asked");
       assert.equal(headers["x-pm-uid"], "unauth-1");
       st.b = toInt(randomBytes(256)) % (N - 1n);
       st.B = fromInt((multiplier(N) * v + modPow(2n, st.b, N)) % N);
@@ -207,6 +208,8 @@ async function fakeProton(o: { password: string; captcha?: boolean; totp?: strin
       if (o.captcha && !(headers["x-pm-human-verification-token"] === st.hvToken && headers["x-pm-human-verification-token-type"] === "captcha")) {
         return reply({ Code: 9001, Error: "Human verification required", Details: { HumanVerificationToken: st.hvToken, HumanVerificationMethods: ["captcha", "email"] } }, 422);
       }
+      if (o.captchaUnsolved && o.captchaUnsolved-- > 0) return reply({ Code: 12087, Error: "CAPTCHA validation failed" }, 422);
+      if (o.limited) return reply({ Code: 2028, Error: "Our systems detected unusual activity targeting your account. To protect you from potential compromise, we have temporarily limited access to it." }, 422);
       const A = Buffer.from(body.ClientEphemeral, "base64");
       const u = toInt(expandHash(Buffer.concat([A, st.B])));
       const S = fromInt(modPow((toInt(A) * modPow(v, u, N)) % N, st.b, N));
@@ -303,6 +306,17 @@ test("sign-in: unauth session, CAPTCHA, a wrong then right TOTP; the secret keep
   assert.equal(authCalls.length, 2);
   assert.equal(authCalls[1]!.headers["x-pm-human-verification-token"], "hv-token-123");
   assert.equal(authCalls[1]!.headers.authorization, "Bearer unauth-acc");
+});
+
+test("sign-in: Continue before the CAPTCHA is solved shows the same check again; a limited account says what to do", async () => {
+  const f = await fakeProton({ password: "pw", captcha: true, captchaUnsolved: 1 });
+  const { done, seen } = await signIn(await proton.login("me@proton.me", "pw"), { captcha: ["done", "done"] });
+  assert.deepEqual(seen.map((s) => !s.done && [s.need, s.url]), Array(2).fill(["captcha", "https://verify.proton.me/?methods=captcha&token=hv-token-123"]));
+  assert.ok(!seen[1]!.done && /hasn't got your answer/.test(seen[1]!.prompt ?? ""));
+  assert.equal(done.mailboxes.length, 2);
+  assert.equal(f.st.calls.filter((c) => c.path === "auth/v4/sessions").length, 1);
+  await fakeProton({ password: "pw", limited: true });
+  await assert.rejects(proton.login("me@proton.me", "pw"), (e: any) => e.status === 400 && /limiting this account/.test(e.message));
 });
 
 test("sign-in: wrong password, and the mailbox password asked for again until it unlocks", async () => {

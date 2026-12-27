@@ -588,12 +588,15 @@ const MIME: Record<string, string> = {
 const mimeOf = (name: string) => MIME[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream";
 
 
-/** Every mail group the user is a member of, with its address (GroupInfo.mailAddress) and name. */
+/** Every mail group the user is a member of, with its address and name. As in Tuta's client (SharedMailUtils.isUserMailbox):
+ *  a personal mailbox's address and name are on the user's own GroupInfo, and its mail group's has none; a shared
+ *  mailbox has them on the mail group's. */
 async function mailboxesOf(s: TutaSession): Promise<MailboxInfo[]> {
   return s.memo("mailboxes", FOLDERS_TTL, async () => {
     const out: MailboxInfo[] = [];
     for (const m of s.mailGroups()) {
-      const [l, e] = m.groupInfo as string[];
+      const group = await decode("sys", "Group", await s.get("sys", "Group", null, m.group), null);
+      const [l, e] = (group.user === s.userId ? s.user!.userGroup.groupInfo : m.groupInfo) as string[];
       const raw = await s.get("sys", "GroupInfo", l!, e!);
       let info: Instance;
       // The name is encrypted for the group's owner (an admin on business plans); the address never is.

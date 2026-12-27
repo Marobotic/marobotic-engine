@@ -253,9 +253,9 @@ async function account(opts: { totp?: boolean; twoMailboxes?: boolean } = {}) {
     ],
     successfulLogins: "SL", failedLogins: "FL", secondFactorAuthentications: "SF",
   });
-  const groupInfo = (gi: string, group: string, key: Uint8Array, address: string) => {
+  const groupInfo = (gi: string, group: string, key: Uint8Array, address: string | null, name = "Me Myself") => {
     const sk = c.random(32);
-    return encode("sys", "GroupInfo", { _id: [ids.giList, gi], _ownerGroup: group, _ownerEncSessionKey: c.encryptKey(key, sk), _ownerKeyVersion: "0", name: "Me Myself", mailAddress: address, created: 1, group, mailAddressAliases: [] }, { kind: "cbc", sessionKey: sk });
+    return encode("sys", "GroupInfo", { _id: [ids.giList, gi], _ownerGroup: group, _ownerEncSessionKey: c.encryptKey(key, sk), _ownerKeyVersion: "0", name, mailAddress: address, created: 1, group, mailAddressAliases: [] }, { kind: "cbc", sessionKey: sk });
   };
   const sealed = (type: string, key: Uint8Array, version: number, obj: Record<string, any>, aead = false) => {
     const sk = c.random(32);
@@ -314,7 +314,9 @@ async function account(opts: { totp?: boolean; twoMailboxes?: boolean } = {}) {
     .on("GET", /^\/rest\/sys\/session\//, ({ headers }) => (headers.accessToken === accessToken ? encode("sys", "Session", { _id: sessionIdOf(accessToken), accessKey, user: ids.user, challenges: [], state: "0", lastAccessTime: 1 }) : 401))
     .on("DELETE", /^\/rest\/sys\/session\//, () => null)
     .on("GET", /^\/rest\/sys\/user\//, ({ headers }) => (headers.accessToken === accessToken ? user() : 401))
-    .on("GET", /^\/rest\/sys\/groupinfo\//, ({ url }) => (url.pathname.endsWith("GIMAIL2") ? groupInfo("GIMAIL2", ids.mailGroup2, mailKey2, "shared@tuta.io") : groupInfo("GIMAIL1", ids.mailGroup, mailKeys[0]!, "me@tuta.io")))
+    .on("GET", /^\/rest\/sys\/groupinfo\//, ({ url }) => (url.pathname.endsWith("GIMAIL2") ? groupInfo("GIMAIL2", ids.mailGroup2, mailKey2, "shared@tuta.io")
+      : url.pathname.endsWith("GIUSER") ? groupInfo("GIUSER", ids.userGroup, userKey, "me@tuta.io")
+      : groupInfo("GIMAIL1", ids.mailGroup, mailKeys[0]!, null, "")))   // a personal mailbox: its address is only on the user's info
     .on("GET", /^\/rest\/sys\/group\//, ({ url }) => {
       const id = url.pathname.split("/").pop()!;
       const isUser = id === ids.userGroup, key = isUser ? userKey : mailKeys[0]!; // the user group has a key pair too: the TutaCrypt sender

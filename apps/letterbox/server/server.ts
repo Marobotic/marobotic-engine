@@ -396,7 +396,10 @@ export function createLetterboxServer(opts: {
   /** Where a Proton/Tuta sign-in is up to, for the client: added, or what it needs next. */
   function stepReply(owner: string, provider: "proton" | "tuta", step: LoginStep) {
     if (step.done) {
-      if (!step.mailboxes.length) throw fail(400, `That ${PROVIDER_NAMES[provider]} account has no address`);
+      if (!step.mailboxes.length) {
+        void passwordProviders[provider]?.logout(step.secret).catch(() => {});   // nothing kept opens it: end it there too
+        throw fail(400, `That ${PROVIDER_NAMES[provider]} account has no address`);
+      }
       const added: string[] = [];
       for (const m of step.mailboxes) {
         const { account, replaced } = store.put(owner, { provider, email: m.email, name: m.name, zohoId: m.id, accounts: provider, refreshToken: step.secret });
@@ -784,7 +787,7 @@ export function createLetterboxServer(opts: {
       send(404, { error: "not found" });
     } catch (e) {
       const err = e as Error & { status?: number; close?: boolean };
-      if (!err.status || err.status >= 500) console.error(req.method, path, err.message);
+      if (!err.status || err.status >= 500 || path.startsWith("/api/accounts/login")) console.error(req.method, path, err.message);
       if (!res.headersSent) send(err.status ?? 500, { error: err.status ? err.message : "something went wrong" }, err.close ? { connection: "close" } : {});
       else res.end();
     }

@@ -16,7 +16,8 @@
 //                                         -> {UID, AccessToken, RefreshToken, ServerProof, PasswordMode (2 = two passwords), 2FA:{Enabled (bit 1 TOTP, bit 2 FIDO2)}}
 //   POST core/v4/auth/2fa                 {TwoFactorCode}
 //   Code 9001 = human verification: Details {HumanVerificationToken, HumanVerificationMethods}. The person solves it
-//   at https://verify.proton.me/?methods=captcha&token=<token>, then the same request goes again with headers
+//   at https://verify.proton.me/?methods=captcha&token=<token>, then the request that asked (only that one: the proof
+//   is redeemed when it is used) goes again with headers
 //   x-pm-human-verification-token: <token> and x-pm-human-verification-token-type: captcha.
 //   Code 8002 = wrong password.
 //   POST auth/v4/refresh                  {UID, RefreshToken, ResponseType:"token", GrantType:"refresh_token", RedirectURI, State}
@@ -62,6 +63,7 @@ export const API = "https://mail.proton.me/api";
 /** What Letterbox says it is. Proton turns away web clients that fall too far behind: bump this to the newest
  *  proton-mail@<version> tag in github.com/ProtonMail/WebClients when sign-in starts failing. */
 export const APP_VERSION = "web-mail@5.0.145.0";
+const TOKEN_INVALID = 12087;   // WebClients' API_CUSTOM_ERROR_CODES.TOKEN_INVALID: "CAPTCHA validation failed"
 const PAGE_MAX = 150;   // go-proton-api's maxPageSize
 
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -626,37 +628,53 @@ async function unauthSession(): Promise<Auth | null> {
   } catch { return null; }
 }
 
-function captchaStep(email: string, password: string, unauth: Auth | null, details: any): LoginStep {
+type Hv = { token: string; type: string; path: string };   // path: the request that asked for it
+const CAPTCHA_PROMPT = "Proton wants a CAPTCHA. Solve it on Proton's page, then press Continue here.";
+
+function captchaStep(email: string, password: string, unauth: Auth | null, details: any, path: string, prompt = CAPTCHA_PROMPT): LoginStep {
   const token = String(details?.HumanVerificationToken ?? "");
   const methods: string[] = Array.isArray(details?.HumanVerificationMethods) ? details.HumanVerificationMethods : [];
   if (!token || !methods.includes("captcha")) throw fail(400, `Proton wants to check this sign-in in a way Letterbox can't show (${methods.join(", ") || "unknown"}). Sign in once at mail.proton.me, then try again.`);
   return {
     done: false, need: "captcha",
     url: `https://verify.proton.me/?methods=captcha&token=${encodeURIComponent(token)}`,
-    prompt: "Proton wants a CAPTCHA. Solve it on Proton's page, then type done here.",
+    prompt,
     // Solved on verify.proton.me in a browser, the CAPTCHA is redeemed against Proton's own token, so the retry sends
     // that ("done"). Solved in an embedded frame instead, the frame hands back a token of its own: that goes as is.
-    next: (answer: string) => {
+    next: async (answer: string) => {
       const a = answer.trim();
-      return attempt(email, password, unauth, { token: a.length >= 20 && a !== token ? a : token, type: "captcha" });
+      try {
+        return await attempt(email, password, unauth, { token: a.length >= 20 && a !== token ? a : token, type: "captcha", path });
+      } catch (e) {
+        // Continue pressed before Proton had the answer: the same check again, not a whole new sign-in (each of those
+        // counts towards Proton limiting the account).
+        if ((e as ProtonError).code !== TOKEN_INVALID) throw e;
+        return captchaStep(email, password, unauth, details, path, "Proton hasn't got your answer to the check yet. Open it, finish it, then press Continue.");
+      }
     },
   };
 }
 
-async function attempt(email: string, password: string, unauth: Auth | null, hv: { token: string; type: string } | null): Promise<LoginStep> {
+async function attempt(email: string, password: string, unauth: Auth | null, hv: Hv | null): Promise<LoginStep> {
   let auth: any;
+  let path = "core/v4/auth/info";
+  const hvFor = () => (hv?.path === path ? hv : null);
   try {
-    const info = await call("POST", "core/v4/auth/info", { json: { Username: email, Intent: "Proton" }, auth: unauth, hv, timeout: 15000 });
+    const info = await call("POST", path, { json: { Username: email, Intent: "Proton" }, auth: unauth, hv: hvFor(), timeout: 15000 });
     const proofs = await srpProofs(info, password);
-    auth = await call("POST", "core/v4/auth", {
+    path = "core/v4/auth";
+    auth = await call("POST", path, {
       json: { Username: email, ClientEphemeral: proofs.clientEphemeral, ClientProof: proofs.clientProof, SRPSession: info.SRPSession, PersistentCookies: 0 },
-      auth: unauth, hv, timeout: 20000,
+      auth: unauth, hv: hvFor(), timeout: 20000,
     });
     if (auth.ServerProof !== proofs.expectedServerProof) throw fail(502, "Proton's server proof didn't match, so Letterbox stopped the sign-in");
   } catch (e) {
     const err = e as ProtonError;
-    if (err.code === 9001) return captchaStep(email, password, unauth, err.details);
+    if (err.code === 9001) return captchaStep(email, password, unauth, err.details, path);
     if (err.code === 8002) throw fail(400, "That Proton email and password don't match");
+    if (err.http) console.error(`proton sign-in: ${path} -> ${err.http}, code ${err.code}${hv ? ", after a CAPTCHA" : ""}`);
+    // Proton's own protection of the account. Trying again here only prolongs it, so say what does help.
+    if (/temporarily limited access/i.test(err.message)) throw fail(400, "Proton is limiting this account for now, so it refuses new sign-ins. Check that you can get in at mail.proton.me first, and wait a while before trying here");
     throw e;
   }
   const s: Pending = { uid: String(auth.UID), access: String(auth.AccessToken), refresh: String(auth.RefreshToken) };
