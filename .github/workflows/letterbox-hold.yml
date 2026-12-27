@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix: { os: [macos-15, macos-15-intel] }   # whichever has a machine free first
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -24,6 +24,7 @@ jobs:
           ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
           xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b | tail -1
           sudo safaridriver --enable
+          xcrun simctl openurl "$ID" https://example.com; sleep 30   # Safari's slow first start
       - run: node apps/letterbox/test/ios/hold.mjs apps/letterbox/dist ../prev/apps/letterbox/dist
       - uses: actions/upload-artifact@v4
         if: always()

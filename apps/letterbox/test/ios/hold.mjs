@@ -33,7 +33,12 @@ const wd = async (method, path, body) => {
 for (let i = 0; ; i++) {
   try { await wd("GET", "/status"); break; } catch (e) { if (i > 60) throw e; await sleep(500); }
 }
-const session = await wd("POST", "/session", { capabilities: { alwaysMatch: { browserName: "Safari", platformName: "iOS", "safari:useSimulator": true, "safari:deviceType": "iPhone" } } });
+const open = () => wd("POST", "/session", { capabilities: { alwaysMatch: { browserName: "Safari", platformName: "iOS", "safari:useSimulator": true, "safari:deviceType": "iPhone" } } });
+// A fresh simulator's Safari can take longer to start than the driver waits.
+let session;
+for (let i = 1; !session; i++) {
+  try { session = await open(); } catch (e) { console.log(`Safari, try ${i}: ${e.message.slice(0, 160)}`); if (i === 5) { driver.kill(); throw e; } await sleep(5000); }
+}
 console.log("Safari", session.capabilities.browserVersion, "on", session.capabilities["safari:deviceName"] ?? "a simulator");
 const S = "/session/" + session.sessionId;
 const js = (script, ...args) => wd("POST", S + "/execute/sync", { script, args });
