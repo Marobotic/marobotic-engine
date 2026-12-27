@@ -20,6 +20,16 @@ export function icon(name: string, cls = ""): SVGSVGElement {
   return e;
 }
 
+/** Someone without a photo: a figure in the squares Letterbox's envelope is drawn in. Never an initial (Maro, 2026-12-27). */
+export function figure(): SVGSVGElement {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  e.setAttribute("viewBox", "0 0 9 9");
+  e.setAttribute("class", "figure");
+  e.setAttribute("aria-hidden", "true");
+  e.innerHTML = '<path fill="var(--gold)" d="M3 1h3v3H3z"/><path fill="var(--accent)" d="M2 5h5v1h1v3H1V6h1z"/>';
+  return e;
+}
+
 /** Puts `name`'s icon in front of (or in place of) what `node` says. */
 export function label(node: HTMLElement, name: string, text = ""): void {
   node.replaceChildren(icon(name), ...(text ? [document.createTextNode(text)] : []));

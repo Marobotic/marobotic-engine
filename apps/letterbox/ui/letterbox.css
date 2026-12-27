@@ -68,11 +68,18 @@ input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: t
 
 /* pictures: square, like every cover and avatar */
 .brand .me { margin-left: auto; }
-.me { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex: none; padding: 0; overflow: hidden; border: 1px solid var(--border2); background: var(--surface3); color: var(--fg); font: 700 14px/1 var(--ui); cursor: pointer; }
-.me.xl { width: 64px; height: 64px; font-size: 26px; cursor: default; }
-.me img, .pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.pic { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex: none; overflow: hidden; background: var(--surface3); color: #fff; font: 700 12px/1 var(--ui); }
+.me { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex: none; padding: 0; overflow: hidden; border: 1px solid var(--border2); background: var(--surface3); cursor: pointer; }
+.me.xl { width: 64px; height: 64px; cursor: default; }
+.me > img, .pic > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.figure { display: block; width: 72%; height: 72%; shape-rendering: crispEdges; }
+.pic { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; overflow: hidden; background: var(--surface3); }
 .pic .m-icon { --s: 16px !important; color: var(--soft); }
+/* a mailbox: the logo, over a line in its colour */
+.pic.mailbox { position: relative; }
+.pic.mailbox::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--box); }
+.pic .mark { width: 100%; height: 100%; padding-bottom: 3px; }
+.pic .mark img { width: 72%; height: auto; }
+.pic .mark.tuta { padding: 0; background: #850122; }
 .m-nav.acct.picker { height: 44px !important; margin-bottom: 4px; padding: 0 10px; border: 1px solid var(--border2); background: var(--bg); color: var(--fg); }
 .m-nav.acct.picker:hover { border-color: var(--faint); }
 .m-nav .caret { --s: 16px; color: var(--muted); }
@@ -117,9 +124,7 @@ input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: t
 .settings .set > div > span { display: block; color: var(--muted); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 .settings .set span.bad { color: var(--accentText); }
 .settings .set.none { color: var(--muted); }
-.settings .pic { width: 40px; height: 40px; font-size: 16px; }
-.settings .mark { width: 24px; height: 24px; background: none; }
-.settings .mark img { width: 24px; height: 24px; }
+.settings .pic.mailbox { width: 44px; height: 44px; }
 .settings select.m-field { flex: none; max-width: 48%; padding-right: 8px; cursor: pointer; }
 .settings .set .times { display: flex; align-items: center; gap: 8px; flex: none; color: var(--muted); font-size: 13px; }
 .settings .set .times i { font-style: normal; }

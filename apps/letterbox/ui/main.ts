@@ -5,7 +5,7 @@
 import type { Folder, Summary, Message, Upload, ProviderId as Provider } from "../server/mail.ts";
 import * as platform from "./platform.ts";
 import { appShell } from "../../../packages/ui/app-shell.ts";
-import { drawIcons, icon, label, mark } from "./icons.ts";
+import { drawIcons, figure, icon, label, mark } from "./icons.ts";
 import {
   prefs, savePrefs, REFRESH_CHOICES, signatureOf, signatureBlock, notifyRules, saveNotifyRules, inQuietHours,
 } from "./prefs.ts";
@@ -622,14 +622,14 @@ function renderSettings() {
     const txt = el("div");
     const b = el("b");
     const pic = el("span", "pic");
-    void showPicture(pic, a.email, colorOf(a.id));
+    void showMailbox(pic, a);
     b.append(document.createTextNode(a.email));
     const err = state.folderErrors.get(a.id);
     txt.append(b, el("span", err ? "bad" : null, err ?? (a.name ? `${a.name} · ${providerName(a.provider)}` : providerName(a.provider))));
     const rm = el("button", "m-btn subtle compact danger", "Remove");
     rm.type = "button";
     rm.onclick = () => void removeAccount(a);
-    row.append(pic, txt, mark(a.provider ?? "zoho"), rm);
+    row.append(pic, txt, rm);
     return row;
   }));
   if (!state.accounts.length) list.append(el("div", "set none", "No mailboxes yet."));
@@ -915,7 +915,7 @@ function accountRow(id: string, label: string) {
   const row = el("div", "m-nav acct" + (state.account === id ? " current" : ""));
   const pic = el("span", "pic");
   if (id === ALL) pic.append(icon("accounts"));
-  else void showPicture(pic, accountOf(id)!.email, colorOf(id));
+  else void showMailbox(pic, accountOf(id)!);
   row.append(pic, el("span", "name", label));
   const n = badge("unread", id);
   if (n) row.append(el("span", "badge", n));
@@ -1086,10 +1086,9 @@ function pictureOf(email: string, fresh = false): Promise<string | null> {
   pictures.set(key, p);
   return p;
 }
-/** The picture in `node`, or the email's first letter (on `color`) until, or unless, there is one. */
-async function showPicture(node: HTMLElement, email: string, color = "var(--surface2)"): Promise<boolean> {
-  node.textContent = (email[0] || "?").toUpperCase();
-  node.style.background = color;
+/** The picture in `node`, or `none` until, or unless, there is one. */
+async function showPicture(node: HTMLElement, email: string, none: Element = figure()): Promise<boolean> {
+  node.replaceChildren(none);
   const url = await pictureOf(email);
   if (!url) return false;
   const img = new Image();
@@ -1097,6 +1096,12 @@ async function showPicture(node: HTMLElement, email: string, color = "var(--surf
   img.src = url;
   node.replaceChildren(img);
   return true;
+}
+/** A mailbox: its picture or its provider's logo, over a line in the colour its mail has in the lists. */
+function showMailbox(node: HTMLElement, a: Account): Promise<boolean> {
+  node.style.setProperty("--box", colorOf(a.id));
+  node.classList.add("mailbox");
+  return showPicture(node, a.email, mark(a.provider ?? "zoho"));
 }
 async function setPicture(image: Blob | null) {
   try {
