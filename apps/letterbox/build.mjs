@@ -21,10 +21,10 @@ await build({
   logLevel: "warning",
 });
 for (const f of ["index.html", "letterbox.css", "icon.svg", "manifest.json", "icons"]) cpSync(here(`./ui/${f}`), here(`./dist/${f}`), { recursive: true });
-for (const f of ["marochy.css", "engine.css", "fonts"]) cpSync(here(`../../packages/ui/${f}`), here(`./dist/${f}`), { recursive: true });
+for (const f of ["marochy.css", "fonts.css", "fonts"]) cpSync(here(`../../packages/ui/marochy2/${f}`), here(`./dist/${f}`), { recursive: true });
 // Cloudflare keeps .js and .css for hours: an address that changes with the content gets every release through at once.
 const tag = (f) => createHash("sha256").update(readFileSync(`${dist}${f}`)).digest("hex").slice(0, 10);
-const page = readFileSync(`${dist}index.html`, "utf8").replace(/(href|src)="((?:marochy|engine|letterbox)\.css|main\.js)"/g, (_, a, f) => `${a}="${f}?v=${tag(f)}"`);
+const page = readFileSync(`${dist}index.html`, "utf8").replace(/(href|src)="((?:marochy|fonts|letterbox)\.css|main\.js)"/g, (_, a, f) => `${a}="${f}?v=${tag(f)}"`);
 if (page.split("?v=").length !== 5) throw new Error("index.html: expected 4 files to tag");
 writeFileSync(`${dist}index.html`, page);
 console.log("built apps/letterbox/dist");

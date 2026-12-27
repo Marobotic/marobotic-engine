@@ -15,13 +15,13 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Letterbox">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="marochy.css">
-  <link rel="stylesheet" href="engine.css">
   <link rel="stylesheet" href="letterbox.css">
 </head>
 <body>
   <div id="gate" class="signin" hidden>
-    <svg class="pixel" width="63" height="49" viewBox="0 0 63 49" aria-hidden="true">
+    <svg class="pixel" width="63" height="49" viewBox="0 0 63 49" aria-hidden="true"><g id="lb-mark">
       <rect x="0" y="0" width="63" height="7" fill="var(--accent)"/>
       <rect x="0" y="7" width="7" height="35" fill="var(--accent)"/>
       <rect x="56" y="7" width="7" height="35" fill="var(--accent)"/>
@@ -33,101 +33,101 @@
       <rect x="21" y="21" width="7" height="7" fill="var(--gold)"/>
       <rect x="35" y="21" width="7" height="7" fill="var(--gold)"/>
       <rect x="28" y="28" width="7" height="7" fill="var(--gold)"/>
-    </svg>
+    </g></svg>
     <div class="title">Letterbox</div>
     <div class="tag">Your mail, on every device.</div>
     <form class="card" id="gate-form" novalidate>
-      <div class="switch" id="gate-switch">
+      <div class="m-seg" id="gate-switch">
         <button type="button" data-mode="signin" class="on">Sign in</button>
         <button type="button" data-mode="create">Create account</button>
       </div>
       <div class="lead" id="gate-lead" hidden>Forgot your password? Enter your email and we'll send you a link to choose a new one.</div>
       <label class="lab" for="em">Email</label>
-      <input id="em" class="m-field" type="email" autocomplete="username" inputmode="email" autocapitalize="off">
+      <div class="in"><i data-i="mail"></i><input id="em" class="m-field tall" type="email" autocomplete="username" inputmode="email" autocapitalize="off" placeholder="you@example.com"></div>
       <label class="lab" id="pw-lab" for="pw">Password</label>
-      <input id="pw" class="m-field" type="password" autocomplete="current-password">
+      <div class="in" id="pw-in"><i data-i="lock"></i><input id="pw" class="m-field tall" type="password" autocomplete="current-password"><button type="button" class="m-ibtn compact peek" data-for="pw" title="Show password" aria-label="Show password"></button></div>
       <label class="lab" id="pw2-lab" for="pw2" hidden>Confirm password</label>
-      <input id="pw2" class="m-field" type="password" autocomplete="new-password" hidden>
+      <div class="in" id="pw2-in" hidden><i data-i="lock"></i><input id="pw2" class="m-field tall" type="password" autocomplete="new-password"></div>
       <a href="#" class="forgot" id="toForgot">Forgot password?</a>
       <div class="hint" id="gate-hint">The same account as Hourglass and Jukebox.</div>
       <div class="notice" id="gate-notice"></div>
       <div class="err" id="gate-error"></div>
-      <button class="m-btn primary" type="submit" id="signin">Sign in</button>
+      <button class="m-btn primary tall" type="submit" id="signin">Sign in</button>
     </form>
     <div class="other"><span id="flip-text">New here? </span><a href="#" id="flip">Create an account</a></div>
   </div>
 
   <div class="app" id="app" hidden>
     <header class="mobile-bar">
-      <button type="button" class="mobile-menu" id="mobile-menu" aria-label="Open folders" aria-expanded="false">&#xf0c9;</button>
+      <button type="button" class="mobile-menu" id="mobile-menu" aria-label="Open folders" aria-expanded="false"><i data-i="menu"></i></button>
       <span class="mobile-title" id="mobile-title">Letterbox</span>
       <div class="mobile-me-slot" id="mobile-me-slot"></div>
     </header>
     <button type="button" class="drawer-scrim" id="drawer-scrim" aria-label="Close folders" hidden></button>
     <aside class="m-sidebar side">
-      <div class="brand"><span class="logo">&#xf0e0;</span> Letterbox<button type="button" class="me" id="me" title="Settings" aria-label="Settings"></button></div>
-      <button class="m-btn primary compose-btn" id="compose">&#xf040; Compose</button>
+      <div class="brand"><svg class="logo" width="27" height="21" viewBox="0 0 63 49" aria-hidden="true"><use href="#lb-mark"/></svg><b>Letterbox</b><button type="button" class="me" id="me" title="Settings" aria-label="Settings"></button></div>
+      <button class="m-btn primary tall compose-btn" id="compose"><i data-i="edit"></i>Compose</button>
       <nav id="folders"></nav>
       <footer class="side-foot">
         <div id="email" class="faint"></div>
         <div id="sync" class="m-sync" style="--state: var(--faint)">Connecting</div>
         <div class="foot-btns">
-          <button class="m-btn subtle compact" id="open-settings">&#xf013; Settings</button>
-          <button class="m-btn subtle compact" id="signout">&#xf08b; Sign out</button>
+          <button class="m-btn subtle compact" id="open-settings"><i data-i="gear"></i>Settings</button>
+          <button class="m-btn subtle compact" id="signout"><i data-i="signout"></i>Sign out</button>
         </div>
       </footer>
     </aside>
     <main class="main">
       <section id="welcome" class="view welcome" hidden>
         <div class="welcome-box">
-          <span class="logo">&#xf0e0;</span>
+          <svg class="logo" width="63" height="49" viewBox="0 0 63 49" aria-hidden="true"><use href="#lb-mark"/></svg>
           <h1>Bring your mail in</h1>
-          <p>Add your mail accounts (Zoho, Outlook, Proton, Tuta) and Letterbox shows them all in one place: one inbox for everything, and each account's own folders.</p>
-          <button class="m-btn primary" id="welcome-add">&#xf067; Add account</button>
+          <p>Zoho, Outlook, Tuta and Proton, in one inbox.</p>
+          <button class="m-btn primary" id="welcome-add"><i data-i="plus"></i>Add account</button>
         </div>
       </section>
       <section id="listview" class="view">
         <header class="top">
           <label class="check" title="Select all"><input type="checkbox" id="all"><span></span></label>
-          <h2 class="m-section" id="title">INBOX</h2>
-          <form id="search" class="search" role="search">
-            <span class="ico">&#xf002;</span>
+          <h1 id="title">Inbox</h1>
+          <form id="search" class="search m-search" role="search">
+            <i data-i="search"></i>
             <input id="q" class="m-field" type="search" placeholder="Search mail" autocomplete="off" enterkeyhint="search" aria-label="Search mail">
-            <button type="button" class="m-btn subtle compact" id="q-clear" title="Clear search" hidden>&#xf00d;</button>
+            <button type="button" class="m-ibtn compact" id="q-clear" title="Clear search" aria-label="Clear search" hidden><i data-i="x"></i></button>
           </form>
-          <button class="m-btn subtle compact" id="refresh" title="Refresh">&#xf021;<span class="wide"> Refresh</span></button>
+          <button class="m-ibtn" id="refresh" title="Refresh" aria-label="Refresh"><i data-i="refresh"></i></button>
         </header>
         <div class="bulk" id="bulk" hidden>
           <span id="count" class="count"></span>
-          <button class="m-btn subtle compact" data-act="important">&#xf005;<span class="wide"> Important</span></button>
-          <button class="m-btn subtle compact" data-act="unimportant" hidden>&#xf006;<span class="wide"> Unstar</span></button>
-          <button class="m-btn subtle compact" data-act="read">&#xf2b6;<span class="wide"> Mark read</span></button>
-          <button class="m-btn subtle compact" data-act="unread">&#xf0e0;<span class="wide"> Mark unread</span></button>
-          <button class="m-btn subtle compact" data-act="spam">&#xf05e;<span class="wide"> Spam</span></button>
-          <button class="m-btn subtle compact" data-act="notspam">&#xf00c;<span class="wide"> Not spam</span></button>
-          <button class="m-btn subtle compact danger" data-act="delete">&#xf1f8;<span class="wide" id="delete-label"> Delete</span></button>
-          <button class="m-btn subtle compact clear" id="clear" title="Clear selection">&#xf00d;</button>
+          <button class="m-btn subtle compact" data-act="important"><i data-i="star" class="fill"></i><span class="wide">Important</span></button>
+          <button class="m-btn subtle compact" data-act="unimportant" hidden><i data-i="star"></i><span class="wide">Unstar</span></button>
+          <button class="m-btn subtle compact" data-act="read"><i data-i="mail-open"></i><span class="wide">Mark read</span></button>
+          <button class="m-btn subtle compact" data-act="unread"><i data-i="mail"></i><span class="wide">Mark unread</span></button>
+          <button class="m-btn subtle compact" data-act="spam"><i data-i="ban"></i><span class="wide">Spam</span></button>
+          <button class="m-btn subtle compact" data-act="notspam"><i data-i="check"></i><span class="wide">Not spam</span></button>
+          <button class="m-btn subtle compact danger" data-act="delete"><i data-i="trash"></i><span class="wide" id="delete-label">Delete</span></button>
+          <button class="m-ibtn compact clear" id="clear" title="Clear selection" aria-label="Clear selection"><i data-i="x"></i></button>
         </div>
         <div id="list" class="list"><div class="more"><span class="faint" id="more" hidden>Loading more…</span></div></div>
       </section>
 
       <section id="reader" class="view reader" hidden>
         <header class="rtop">
-          <button class="m-btn subtle compact" id="back" title="Back (Esc)">&#xf060;<span class="wide"> Back</span></button>
+          <button class="m-ibtn" id="back" title="Back (Esc)" aria-label="Back"><i data-i="back"></i></button>
           <span class="grow"></span>
-          <button class="m-btn subtle compact" id="r-reply">&#xf112;<span class="wide"> Reply</span></button>
-          <button class="m-btn subtle compact" id="r-forward">&#xf064;<span class="wide"> Forward</span></button>
-          <button class="m-btn subtle compact" id="r-important">&#xf005;<span class="wide" id="r-important-label"> Set as Important</span></button>
-          <button class="m-btn subtle compact" id="r-unread">&#xf0e0;<span class="wide"> Mark unread</span></button>
-          <button class="m-btn subtle compact" id="r-spam">&#xf05e;<span class="wide"> Spam</span></button>
-          <button class="m-btn subtle compact" id="r-notspam">&#xf00c;<span class="wide"> Not spam</span></button>
-          <button class="m-btn subtle compact danger" id="r-delete">&#xf1f8;<span class="wide"> Delete</span></button>
+          <button class="m-btn subtle compact" id="r-reply"><i data-i="reply"></i><span class="wide">Reply</span></button>
+          <button class="m-btn subtle compact" id="r-forward"><i data-i="forward"></i><span class="wide">Forward</span></button>
+          <button class="m-btn subtle compact" id="r-important"><i data-i="star" class="fill"></i><span class="wide" id="r-important-label">Set as Important</span></button>
+          <button class="m-btn subtle compact" id="r-unread"><i data-i="mail"></i><span class="wide">Mark unread</span></button>
+          <button class="m-btn subtle compact" id="r-spam"><i data-i="ban"></i><span class="wide">Spam</span></button>
+          <button class="m-btn subtle compact" id="r-notspam"><i data-i="check"></i><span class="wide">Not spam</span></button>
+          <button class="m-btn subtle compact danger" id="r-delete"><i data-i="trash"></i><span class="wide">Delete</span></button>
         </header>
         <div class="rhead" id="rhead">
           <div class="rtitle">
-            <button type="button" class="star" id="r-star" title="Set as Important">&#xf006;</button>
+            <button type="button" class="star" id="r-star" title="Set as Important"><i data-i="star"></i></button>
             <h1 id="r-subject" dir="auto"></h1>
-            <button type="button" class="m-btn subtle compact rtoggle" id="r-toggle" aria-controls="r-details" aria-expanded="true" title="Hide details">&#xf106;</button>
+            <button type="button" class="m-ibtn compact rtoggle" id="r-toggle" aria-controls="r-details" aria-expanded="true" title="Hide details"><i data-i="up"></i></button>
           </div>
           <div class="fold closed-only"><div class="rline" id="r-line" dir="auto"></div></div>
           <div class="fold open-only" id="r-details">
@@ -149,8 +149,8 @@
 
   <div id="settings" class="settings-page" hidden>
     <header class="sp-head">
-      <button class="m-btn subtle compact sp-back" type="button" id="s-back" title="Back (Esc)" aria-label="Back">&#xf060;</button>
-      <b>Settings</b>
+      <button class="m-ibtn sp-back" type="button" id="s-back" title="Back (Esc)" aria-label="Back"><i data-i="back"></i></button>
+      <h1>Settings</h1>
     </header>
     <div class="sp-body">
       <div class="content">
@@ -158,11 +158,11 @@
           <span class="me xl" id="s-pic"></span>
           <div class="acct-txt">
             <b id="s-email"></b>
-            <span>Your marobotic account, the same as Hourglass, Jukebox and Vault. Its picture shows in every app; the mail accounts below belong to it, on every device you sign in on.</span>
+            <span>Your marobotic account, the same as Hourglass, Jukebox and Vault</span>
             <div class="acct-btns">
               <button class="m-btn compact" id="s-pic-set">Change picture</button>
               <button class="m-btn subtle compact" id="s-pic-del" hidden>Remove</button>
-              <button class="m-btn subtle compact" id="s-signout">&#xf08b; Sign out</button>
+              <button class="m-btn subtle compact" id="s-signout"><i data-i="signout"></i>Sign out</button>
             </div>
             <input type="file" id="s-pic-file" accept="image/*" hidden>
           </div>
@@ -170,7 +170,7 @@
         <h2 class="m-section">Mail accounts</h2>
         <div class="settings" id="s-accounts"></div>
         <div class="add">
-          <button class="m-btn primary" id="s-add">&#xf067; Add account</button>
+          <button class="m-btn primary" id="s-add"><i data-i="plus"></i>Add account</button>
           <span class="faint" id="s-add-note"></span>
         </div>
         <h2 class="m-section next">Notifications</h2>
@@ -183,7 +183,7 @@
 
   <div id="composer" class="overlay" hidden>
     <form class="m-modal compose" id="compose-form" novalidate>
-      <header><span id="c-title">New message</span><button type="button" class="m-btn subtle compact" id="c-close" title="Close">&#xf00d;</button></header>
+      <header><span id="c-title">New message</span><button type="button" class="m-ibtn compact" id="c-close" title="Close" aria-label="Close"><i data-i="x"></i></button></header>
       <div class="content">
         <div class="line" id="c-fromline" hidden><label for="c-from">From</label><select id="c-from" class="m-field"></select></div>
         <div class="line"><label for="c-to">To</label><input id="c-to" class="m-field" autocomplete="off" placeholder="name@example.com, ..."><button type="button" class="m-btn subtle compact" id="c-ccbtn">Cc/Bcc</button></div>
@@ -196,9 +196,9 @@
       </div>
       <footer>
         <input type="file" id="c-file" multiple hidden>
-        <button type="button" class="m-btn subtle" id="c-attach">&#xf0c6; Attach files</button>
+        <button type="button" class="m-btn subtle" id="c-attach"><i data-i="clip"></i>Attach files</button>
         <span class="grow faint drop-hint">or drop files here</span>
-        <button class="m-btn primary" id="c-send">&#xf1d8; Send</button>
+        <button class="m-btn primary" id="c-send"><i data-i="send"></i>Send</button>
       </footer>
     </form>
   </div>
@@ -206,17 +206,17 @@
   <div id="adder" class="overlay ask adder" hidden>
     <!-- data-maro-rc-note: recaptcha.js adds its notice under every password form; this one isn't a marobotic sign-in -->
     <form class="m-modal" id="adder-form" data-maro-rc-note="off" role="dialog" aria-modal="true" aria-labelledby="adder-title" novalidate>
-      <header><span id="adder-title">Add a mail account</span><button type="button" class="m-btn subtle compact" id="adder-close" title="Close" aria-label="Close">&#xf00d;</button></header>
+      <header><span id="adder-title">Add a mail account</span><button type="button" class="m-ibtn compact" id="adder-close" title="Close" aria-label="Close"><i data-i="x"></i></button></header>
       <div class="sub" id="adder-text"></div>
       <div class="kinds" id="adder-kinds"></div>
       <div class="fields" id="adder-fields" hidden>
         <label class="lab" for="adder-email" id="adder-email-lab">Email</label>
-        <input id="adder-email" class="m-field" type="email" autocomplete="off" inputmode="email" autocapitalize="off" spellcheck="false">
+        <input id="adder-email" class="m-field tall" type="email" autocomplete="off" inputmode="email" autocapitalize="off" spellcheck="false">
         <label class="lab" for="adder-pw" id="adder-pw-lab">Password</label>
-        <input id="adder-pw" class="m-field" type="password" autocomplete="off">
-        <a id="adder-link" class="m-btn subtle" target="_blank" rel="noopener" hidden>&#xf35d; Open the check</a>
+        <input id="adder-pw" class="m-field tall" type="password" autocomplete="off">
+        <a id="adder-link" class="m-btn subtle" target="_blank" rel="noopener" hidden><i data-i="external"></i>Open the check</a>
         <label class="lab" for="adder-answer" id="adder-answer-lab" hidden>Code</label>
-        <input id="adder-answer" class="m-field" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" hidden>
+        <input id="adder-answer" class="m-field tall" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" hidden>
         <div id="adder-error" class="error-text" hidden></div>
       </div>
       <footer id="adder-foot" hidden><button type="button" class="m-btn subtle" id="adder-back">Back</button><button class="m-btn primary" id="adder-go">Sign in</button></footer>
@@ -233,22 +233,22 @@
 
   <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Picture" hidden>
     <div class="lb-stage" id="lb-stage"><img id="lb-img" alt="" referrerpolicy="no-referrer"></div>
-    <button type="button" class="lb-nav prev" id="lb-prev" title="Previous (&#x2190;)" aria-label="Previous picture">&#xf053;</button>
-    <button type="button" class="lb-nav next" id="lb-next" title="Next (&#x2192;)" aria-label="Next picture">&#xf054;</button>
+    <button type="button" class="lb-nav prev" id="lb-prev" title="Previous (&#x2190;)" aria-label="Previous picture"><i data-i="left"></i></button>
+    <button type="button" class="lb-nav next" id="lb-next" title="Next (&#x2192;)" aria-label="Next picture"><i data-i="right"></i></button>
     <footer class="lb-bar">
       <span class="lb-name" id="lb-name" dir="auto"></span>
       <span class="lb-count" id="lb-count"></span>
       <span class="grow"></span>
-      <button type="button" class="m-btn subtle compact" id="lb-open" title="Open in your browser">&#xf08e;<span class="wide"> Open</span></button>
-      <button type="button" class="m-btn subtle compact" id="lb-save" title="Save">&#xf019;<span class="wide"> Save</span></button>
-      <button type="button" class="m-btn subtle compact" id="lb-close" title="Close (Esc)" aria-label="Close">&#xf00d;</button>
+      <button type="button" class="m-btn subtle compact" id="lb-open" title="Open in your browser"><i data-i="external"></i><span class="wide">Open</span></button>
+      <button type="button" class="m-btn subtle compact" id="lb-save" title="Save"><i data-i="download"></i><span class="wide">Save</span></button>
+      <button type="button" class="m-ibtn compact" id="lb-close" title="Close (Esc)" aria-label="Close"><i data-i="x"></i></button>
     </footer>
   </div>
 
   <div id="ctx" class="m-menu" role="menu" hidden></div>
   <div id="acct-menu" class="m-menu" role="menu" hidden></div>
   <div id="toast" class="m-toast" hidden></div>
-  <div id="drop-trash" hidden><span class="ico"></span><span class="lbl">Move to Trash</span></div>
+  <div id="drop-trash" hidden><i data-i="trash"></i><span class="lbl">Move to Trash</span></div>
   <!-- marobotic.dev/letterbox only: adds a reCAPTCHA v3 token to sign-in (absent in the apps, where it 404s harmlessly) -->
   <script src="/recaptcha.js"></script>
   <script src="main.js"></script>

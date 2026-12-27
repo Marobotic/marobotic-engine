@@ -5,6 +5,7 @@
 import type { Folder, Summary, Message, Upload, ProviderId as Provider } from "../server/mail.ts";
 import * as platform from "./platform.ts";
 import { appShell } from "../../../packages/ui/app-shell.ts";
+import { drawIcons, icon, label, mark } from "./icons.ts";
 import {
   prefs, savePrefs, REFRESH_CHOICES, signatureOf, signatureBlock, notifyRules, saveNotifyRules, inQuietHours,
 } from "./prefs.ts";
@@ -13,13 +14,14 @@ type Account = { id: string; email: string; name: string; color: number; provide
 type Mail = Summary & { account: string; body?: Message };
 type Page = { messages: Mail[]; next: string | null; errors: { account: string; error: string }[] };
 
+drawIcons();
 if (platform.inApp) appShell("#r-body, .plain");
 
 const PAGE = 50;
 const MAX_FILE = 20 * 1024 * 1024;
 const ICONS: Record<string, string> = {
-  Inbox: "\uf01c", Drafts: "\uf044", Templates: "\uf15c", Snoozed: "\uf017", Sent: "\uf1d8",
-  Spam: "\uf05e", Trash: "\uf1f8", Outbox: "\uf093", Archive: "\uf187",
+  Inbox: "inbox", Drafts: "edit", Templates: "file-text", Snoozed: "clock", Sent: "send",
+  Spam: "ban", Trash: "trash", Outbox: "upload", Archive: "archive",
 };
 // Each mailbox's colour, by its place in the person's list (the server hands out 0-5).
 const COLORS = ["var(--accent)", "var(--teal)", "var(--gold)", "var(--orange)", "#8E6BBF", "var(--grey)"];
@@ -317,9 +319,9 @@ function showGate(message = "", mode: GateMode = "signin") {
   $("gate-lead").hidden = !forgot;
   const em = $<HTMLInputElement>("em"), pw = $<HTMLInputElement>("pw"), pw2 = $<HTMLInputElement>("pw2");
   if (!em.value) em.value = localStorage.getItem("letterbox.email") || "";
-  $("pw-lab").hidden = pw.hidden = forgot;
+  $("pw-lab").hidden = $("pw-in").hidden = forgot;
   pw.autocomplete = create ? "new-password" : "current-password";
-  $("pw2-lab").hidden = pw2.hidden = !create;
+  $("pw2-lab").hidden = $("pw2-in").hidden = !create;
   $("toForgot").hidden = create || forgot;
   $("gate-hint").hidden = forgot;
   $("gate-hint").textContent = create ? "At least 8 characters." : "The same account as Hourglass and Jukebox.";
@@ -332,6 +334,19 @@ function showGate(message = "", mode: GateMode = "signin") {
 }
 for (const b of $("gate-switch").querySelectorAll<HTMLButtonElement>("button[data-mode]")) {
   b.onclick = () => showGate("", b.dataset.mode as GateMode);
+}
+// Show or hide what was typed; hidden again whenever the screen changes.
+for (const b of document.querySelectorAll<HTMLButtonElement>(".peek")) {
+  const field = $<HTMLInputElement>(b.dataset.for!);
+  const paint = (show: boolean) => {
+    field.type = show ? "text" : "password";
+    label(b, show ? "eye-off" : "eye");
+    b.title = show ? "Hide password" : "Show password";
+    b.setAttribute("aria-label", b.title);
+  };
+  paint(false);
+  b.onclick = () => { paint(field.type === "password"); field.focus(); };
+  field.form?.addEventListener("submit", () => paint(false));
 }
 $("toForgot").onclick = (e) => { e.preventDefault(); showGate("", "forgot"); };
 $("flip").onclick = (e) => { e.preventDefault(); showGate("", gateMode === "signin" ? "create" : "signin"); };
@@ -431,9 +446,7 @@ function openAdder() {
     b.type = "button";
     const t = el("span", "k-text");
     t.append(el("span", "k-name", KINDS[p].name), el("span", "k-note", KINDS[p].note));
-    const go = el("span", "k-go", "\uf105");
-    go.setAttribute("aria-hidden", "true");
-    b.append(t, go);
+    b.append(mark(p), t, icon("right", "k-go"));
     b.onclick = () => {
       if (p === "zoho") { closeAdder(); void addAccount(p); }
       else if (p === "outlook") void addAccount(p);
@@ -453,7 +466,8 @@ function adderError(text: string | null) {
 function showPasswordStep(p: "proton" | "tuta") {
   adding = { provider: p, step: null, need: null };
   $("adder-title").textContent = `Add ${KINDS[p].name}`;
-  $("adder-text").textContent = "Letterbox's server keeps the session and keys it needs to read this mail. Your password is never stored.";
+  $("adder-text").textContent = "Letterbox's server keeps the session and keys it needs to read this mail. Your password is never stored."
+    + (p === "proton" ? " Letterbox is a third-party app, not officially supported by Proton." : "");
   $("adder-kinds").hidden = true;
   $("adder-fields").hidden = $("adder-foot").hidden = false;
   for (const id of ["adder-email-lab", "adder-email", "adder-pw-lab", "adder-pw"]) $(id).hidden = false;
@@ -483,7 +497,7 @@ function showAnswerStep(need: string, prompt: string | null, url: string | null)
   answer.autocomplete = need === "totp" ? "one-time-code" : "off";
   const link = $<HTMLAnchorElement>("adder-link");
   link.hidden = !url;
-  link.textContent = need === "paste" ? " Open Microsoft's sign-in" : " Open the check";
+  label(link, "external", need === "paste" ? "Open Microsoft's sign-in" : "Open the check");
   if (url) {
     link.href = url;
     link.onclick = (e) => { if (platform.inApp) { e.preventDefault(); void platform.openUrl(url); } };
@@ -609,19 +623,19 @@ function renderSettings() {
     const b = el("b");
     const pic = el("span", "pic");
     void showPicture(pic, a.email, colorOf(a.id));
-    b.append(pic, document.createTextNode(a.email));
+    b.append(document.createTextNode(a.email));
     const err = state.folderErrors.get(a.id);
     txt.append(b, el("span", err ? "bad" : null, err ?? (a.name ? `${a.name} · ${providerName(a.provider)}` : providerName(a.provider))));
     const rm = el("button", "m-btn subtle compact danger", "Remove");
     rm.type = "button";
     rm.onclick = () => void removeAccount(a);
-    row.append(txt, rm);
+    row.append(pic, txt, mark(a.provider ?? "zoho"), rm);
     return row;
   }));
   if (!state.accounts.length) list.append(el("div", "set none", "No mailboxes yet."));
   $<HTMLButtonElement>("s-add").disabled = !state.canAdd;
   $("s-add-note").textContent = state.canAdd
-    ? `Add as many as you like: ${state.providers.map((p) => KINDS[p].name).join(", ")}. Each signs in its own way, and Letterbox reads and sends your mail for you.`
+    ? state.providers.map((p) => KINDS[p].name).join(", ")
     : "Adding accounts isn't switched on for this server yet.";
   renderNotifySettings();
   renderPrefs();
@@ -887,9 +901,9 @@ function bump(kind: Tally, list: Pick<Mail, "account" | "id">[], delta: 1 | -1) 
   renderFolders();
 }
 
-function navRow(f: Folder, icon: string, sub = false, iconCls = "") {
+function navRow(f: Folder, pic: string, sub = false, iconCls = "") {
   const row = el("div", "m-nav" + (sub ? " sub" : "") + (f.id.toLowerCase() === state.current.id.toLowerCase() ? " current" : ""));
-  row.append(el("span", "ico" + (iconCls ? ` ${iconCls}` : ""), icon), el("span", "name", f.name));
+  row.append(icon(pic, iconCls), el("span", "name", f.name));
   row.onclick = () => { closeMobileDrawer(); openFolder(f); };
   if (f !== IMPORTANT) row.oncontextmenu = (e) => openFolderMenu(e, f, row);
   if (f === UNREAD) dropZone(row, "unread");
@@ -897,28 +911,10 @@ function navRow(f: Folder, icon: string, sub = false, iconCls = "") {
   else if (f.type === "Trash" && !sub) dropZone(row, "delete");
   return row;
 }
-// All accounts: two envelopes, one behind the other, drawn rather than a font glyph so it always shows.
-function allAccountsAvatar(pic: HTMLElement) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 22 22");
-  svg.setAttribute("aria-hidden", "true");
-  const path = (d: string, attrs: Record<string, string>) => {
-    const p = document.createElementNS(ns, "path");
-    p.setAttribute("d", d);
-    for (const [k, v] of Object.entries(attrs)) p.setAttribute(k, v);
-    svg.append(p);
-  };
-  const line = { fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linejoin": "round", "stroke-linecap": "round" };
-  path("M7.5 6.5h8a1 1 0 0 1 1 1v5.5", { ...line, opacity: "0.55" });            // the one behind
-  path("M5.5 9h9a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z", line);
-  path("M4.8 9.6l5.2 4 5.2-4", line);
-  pic.replaceChildren(svg);
-}
 function accountRow(id: string, label: string) {
   const row = el("div", "m-nav acct" + (state.account === id ? " current" : ""));
   const pic = el("span", "pic");
-  if (id === ALL) allAccountsAvatar(pic);
+  if (id === ALL) pic.append(icon("accounts"));
   else void showPicture(pic, accountOf(id)!.email, colorOf(id));
   row.append(pic, el("span", "name", label));
   const n = badge("unread", id);
@@ -935,7 +931,7 @@ function accountPicker() {
   btn.classList.add("picker");
   btn.querySelector(".badge")?.remove();   // Unread right below says it; the name gets the room
   btn.title = "Switch account";
-  btn.append(el("span", "caret", "\uf107"));
+  btn.append(icon("down", "caret"));
   btn.onclick = (e) => { e.stopPropagation(); $("acct-menu").hidden ? openAccountMenu(btn) : closeAccountMenu(); };
   return btn;
 }
@@ -946,7 +942,9 @@ function openAccountMenu(anchor: HTMLElement) {
   if (state.accounts.length > 1 && picked !== ALL) menu.append(accountRow(ALL, "All accounts"));
   for (const a of state.accounts) if (a.id !== picked) menu.append(accountRow(a.id, a.email));
   const add = el("div", "m-nav acct add");
-  add.append(el("span", "pic", "\uf067"), el("span", "name", "Add account"));
+  const plus = el("span", "pic");
+  plus.append(icon("plus"));
+  add.append(plus, el("span", "name", "Add account"));
   add.onclick = () => { closeAccountMenu(); openAdder(); };
   menu.append(el("div", "nav-sep"), add);
   const r = anchor.getBoundingClientRect();
@@ -963,10 +961,10 @@ function renderFolders() {
   nav.replaceChildren();
   if (!state.accounts.length) return;
   nav.append(accountPicker(), el("div", "nav-sep"));
-  const unread = navRow(UNREAD, "\uf0e0");
+  const unread = navRow(UNREAD, "mail");
   const u = badge("unread");
   if (u) unread.append(el("span", "badge", u));
-  const important = navRow(IMPORTANT, "\uf005", false, "gold");
+  const important = navRow(IMPORTANT, "star", false, "gold fill");
   const i = badge("important");
   if (i) important.append(el("span", "badge gold", i));
   nav.append(unread, important, el("div", "nav-sep"));
@@ -978,7 +976,7 @@ function renderFolders() {
   }
   for (const f of visibleFolders()) {
     const sub = (f.path || "").split("/").filter(Boolean).length > 1;   // /Inbox/Receipts is a sub folder
-    const row = navRow(f, sub ? "\uf07b" : ICONS[f.type] ?? "\uf07b", sub);
+    const row = navRow(f, sub ? "folder" : ICONS[f.type] ?? "folder", sub);
     const n = f.type === "Spam" && !sub ? badge("spam") : null;
     if (n) row.append(el("span", "badge", n));
     nav.append(row);
@@ -1064,9 +1062,8 @@ function openFolder(f: Folder) {
   state.selected.clear();
   if (f !== SEARCH) { state.query = ""; $<HTMLInputElement>("q").value = ""; }
   $("q-clear").hidden = f !== SEARCH;
-  const where = state.account !== ALL && state.accounts.length > 1 ? ` · ${accountOf(state.account)?.email ?? ""}` : "";
-  $("title").textContent = (f === SEARCH ? "SEARCH" : f.name.toUpperCase()) + where;
-  $("mobile-title").textContent = $("title").textContent || "Letterbox";
+  const where = state.account !== ALL && state.accounts.length > 1 ? accountOf(state.account)?.email ?? "" : "";
+  for (const id of ["title", "mobile-title"]) $(id).replaceChildren(f.name, ...(where ? [el("span", "detail", where)] : []));
   closeContextMenu();
   closeReader();
   renderFolders();
@@ -1137,7 +1134,7 @@ function renderList() {
       : state.current === IMPORTANT ? "Nothing marked important yet."
       : state.current === SEARCH ? `Nothing matches "${state.query}".`
       : "Nothing in this folder.";
-    list.append(el("div", "empty", state.loading ? "Loading..." : none));
+    list.append(el("div", "empty", state.loading ? "Loading…" : none));
   }
   let group: string | null = null;
   state.messages.forEach((m) => {
@@ -1184,7 +1181,8 @@ ${new Date(m.time).toLocaleString()}${state.accounts.length > 1 ? `\nTo ${accoun
     renderList();
   };
   // Closed envelope = unread, open = read; a click flips it, like Zoho's.
-  const env = el("button", "env", m.unread ? "\uf0e0" : "\uf2b6");
+  const env = el("button", "env");
+  env.append(icon(m.unread ? "mail" : "mail-open"));
   env.type = "button";
   env.title = m.unread ? "Mark as read" : "Mark as unread";
   env.setAttribute("aria-label", env.title);
@@ -1198,7 +1196,8 @@ ${new Date(m.time).toLocaleString()}${state.accounts.length > 1 ? `\nTo ${accoun
   const who = SENT_LIKE.has(typeOf(m)) && m.to ? m.to.replace(/<[^>]*>/g, "").trim() || m.to : m.from;
   const text = el("div", "text");
   if (m.flagged) {
-    const star = el("button", "star", "\uf005");
+    const star = el("button", "star");
+    star.append(icon("star", "fill"));
     star.type = "button";
     star.title = "Remove from Important";
     star.setAttribute("aria-label", star.title);
@@ -1220,7 +1219,7 @@ ${new Date(m.time).toLocaleString()}${state.accounts.length > 1 ? `\nTo ${accoun
     if (f) info.append(el("span", "m-chip", f.name));
   }
   if (m.threadCount > 1) info.append(el("span", "count", `(${m.threadCount})`));
-  if (m.attachment) info.append(el("span", null, "\uf0c6"));
+  if (m.attachment) info.append(icon("clip"));
   info.append(el("span", null, when(m.time)));
   const from = el("span", "from");
   if (state.accounts.length > 1 && state.account === ALL) from.append(dot(m.account));
@@ -1298,11 +1297,11 @@ function closeContextMenu() {
   if (!menu.hidden) menu.hidden = true;
   if (ctxRow) { ctxRow.classList.remove("ctx-open"); ctxRow = null; }
 }
-function ctxItem(icon: string, label: string, run: () => void, cls = "") {
+function ctxItem(pic: string, text: string, run: () => void, cls = "") {
   const b = el("button", "r" + (cls ? ` ${cls}` : ""));
   b.type = "button";
   b.setAttribute("role", "menuitem");
-  b.append(el("span", "ico", icon), el("span", null, label));
+  b.append(icon(pic, cls === "gold" ? "fill" : ""), el("span", null, text));
   b.onclick = (e) => {
     e.stopPropagation();
     closeContextMenu();
@@ -1325,27 +1324,27 @@ function openContextMenu(e: MouseEvent, m: Mail, rowEl: HTMLElement) {
   menu.append(head);
   if (targets.length === 1) {
     menu.append(
-      ctxItem("\uf112", "Reply", () => void replyMessage(m)),
-      ctxItem("\uf064", "Forward", () => void forwardMessage(m)),
+      ctxItem("reply", "Reply", () => void replyMessage(m)),
+      ctxItem("forward", "Forward", () => void forwardMessage(m)),
       el("div", "sep"),
     );
   }
   const allImportant = targets.every((x) => x.flagged);
   menu.append(
     allImportant
-      ? ctxItem("\uf006", "Remove from Important", () => void act("unimportant", targets))
-      : ctxItem("\uf005", "Set as Important", () => void act("important", targets), "gold"),
+      ? ctxItem("star", "Remove from Important", () => void act("unimportant", targets))
+      : ctxItem("star", "Set as Important", () => void act("important", targets), "gold"),
   );
-  if (targets.some((x) => x.unread)) menu.append(ctxItem("\uf2b6", "Mark as read", () => void act("read", targets)));
-  if (targets.some((x) => !x.unread)) menu.append(ctxItem("\uf0e0", "Mark as unread", () => void act("unread", targets)));
+  if (targets.some((x) => x.unread)) menu.append(ctxItem("mail-open", "Mark as read", () => void act("read", targets)));
+  if (targets.some((x) => !x.unread)) menu.append(ctxItem("mail", "Mark as unread", () => void act("unread", targets)));
   const t = typeOf(targets[0]!);
   const inSpam = t === "Spam";
   menu.append(
     inSpam
-      ? ctxItem("\uf00c", "Not spam", () => void act("notspam", targets))
-      : ctxItem("\uf05e", "Move to Spam", () => void act("spam", targets)),
+      ? ctxItem("check", "Not spam", () => void act("notspam", targets))
+      : ctxItem("ban", "Move to Spam", () => void act("spam", targets)),
     el("div", "sep"),
-    ctxItem("\uf1f8", t === "Trash" || inSpam ? "Delete forever" : "Delete", () => void act("delete", targets), "danger"),
+    ctxItem("trash", t === "Trash" || inSpam ? "Delete forever" : "Delete", () => void act("delete", targets), "danger"),
   );
   placeMenu(menu, e);
 }
@@ -1354,9 +1353,9 @@ function placeMenu(menu: HTMLElement, e: MouseEvent) {
   menu.style.left = "0px";
   menu.style.top = "0px";
   menu.hidden = false;
-  const rect = menu.getBoundingClientRect();
-  const x = Math.max(8, Math.min(e.clientX, window.innerWidth - rect.width - 8));
-  const y = Math.max(8, Math.min(e.clientY, window.innerHeight - rect.height - 8));
+  // offsetWidth, not its rectangle: it is still growing into place
+  const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 8));
+  const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 8));
   menu.style.left = `${x}px`;
   menu.style.top = `${y}px`;
 }
@@ -1370,9 +1369,9 @@ function openFolderMenu(e: MouseEvent, f: Folder, rowEl: HTMLElement) {
   rowEl.classList.add("ctx-open");
   const menu = $("ctx");
   menu.replaceChildren(el("div", "t", f.name));
-  menu.append(ctxItem("\uf2b6", "Mark all as read", () => void folderAction("readall", f)));
-  if (f.type === "Spam") menu.append(el("div", "sep"), ctxItem("\uf1f8", "Delete all spam", () => void folderAction("empty", f), "danger"));
-  if (f.type === "Trash") menu.append(el("div", "sep"), ctxItem("\uf1f8", "Empty trash", () => void folderAction("empty", f), "danger"));
+  menu.append(ctxItem("mail-open", "Mark all as read", () => void folderAction("readall", f)));
+  if (f.type === "Spam") menu.append(el("div", "sep"), ctxItem("trash", "Delete all spam", () => void folderAction("empty", f), "danger"));
+  if (f.type === "Trash") menu.append(el("div", "sep"), ctxItem("trash", "Empty trash", () => void folderAction("empty", f), "danger"));
   placeMenu(menu, e);
 }
 type FolderItem = { account: string; id: string };
@@ -1391,7 +1390,7 @@ function setReadState(items: FolderItem[], unread: boolean) {
     if (!keys.has(row.dataset.key ?? "")) continue;
     row.classList.toggle("unread", unread);
     const env = row.querySelector<HTMLButtonElement>(".env")!;
-    env.textContent = unread ? "\uf0e0" : "\uf2b6";
+    label(env, unread ? "mail" : "mail-open");
     env.title = unread ? "Mark as read" : "Mark as unread";
     env.setAttribute("aria-label", env.title);
   }
@@ -1662,7 +1661,8 @@ $("refresh").onclick = () => {
   const list = $("list");
   // The square only slides; the arrow inside it turns (one element doing both swung it round in a loop).
   const pull = el("div", "pull");
-  const arrow = el("span", "pull-ico", "");
+  const arrow = el("span", "pull-ico");
+  arrow.append(icon("refresh"));
   pull.append(arrow);
   pull.setAttribute("aria-hidden", "true");
   list.before(pull);
@@ -1819,7 +1819,7 @@ function paintDetails() {
   const open = detailsOpen();
   $("rhead").classList.toggle("open", open);
   const btn = $("r-toggle");
-  btn.textContent = open ? "" : "";
+  label(btn, open ? "up" : "down");
   btn.title = open ? "Hide details" : "Show details";
   btn.setAttribute("aria-expanded", String(open));
 }
@@ -1854,6 +1854,8 @@ function withoutRemoteImages(html: string): { html: string; hidden: boolean } {
   if (/url\(\s*["']?\s*(https?:)?\/\//i.test(html)) hidden = true;
   return { html: t.innerHTML, hidden };
 }
+const LETTER_FONT = [400, 700].flatMap((w) => [["latin-ext", "U+0100-02BA,U+1E00-1EFF"], ["latin", "U+0000-00FF,U+2000-206F,U+20AC,U+2122"]].map(([set, range]) =>
+  `@font-face{font-family:"Reddit Sans";font-weight:${w};font-display:swap;src:url(${new URL(`fonts/rs-${set}-${w}.woff2`, document.baseURI).href}) format("woff2");unicode-range:${range}}`)).join("");
 function letter(html: string, images = true) {
   // The message runs in a sandbox with no scripts; links open in a new tab.
   // break-word, not anywhere: anywhere lets table cells shrink to one letter wide, so a mail's layout table
@@ -1861,8 +1863,8 @@ function letter(html: string, images = true) {
   // text-size-adjust off: iOS Safari's text autosizing blew a mail's small text up past its fixed px
   // line-height, so the lines piled on each other (a Steam sale mail).
   return `<!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${images ? "https: http: data:" : "data:"}; style-src 'unsafe-inline' https:; font-src https: data:; media-src https: data:">
-<base target="_blank"><style>html{touch-action:pan-x pan-y}*{-webkit-text-size-adjust:100%!important;text-size-adjust:100%!important}a,img{-webkit-touch-callout:none}body{margin:18px;font:15px/1.5 system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:break-word}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${images ? "https: http: data:" : "data:"}; style-src 'unsafe-inline' https:; font-src https: data: ${location.origin}; media-src https: data:">
+<base target="_blank"><style>${LETTER_FONT}html{touch-action:pan-x pan-y}*{-webkit-text-size-adjust:100%!important;text-size-adjust:100%!important}a,img{-webkit-touch-callout:none}body{margin:18px;font:15px/1.6 "Reddit Sans",system-ui,sans-serif;color:#1d1d1d;background:#fff;overflow-wrap:break-word}img{max-width:100%;height:auto}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:3px solid #ccc;color:#555}</style>
 </head><body>${html}</body></html>`;
 }
 
@@ -1999,12 +2001,12 @@ function showLetter(html: string | null, images = true) {
 function syncReaderStar() {
   const on = Boolean(state.open?.flagged);
   const star = $("r-star");
-  star.textContent = on ? "\uf005" : "\uf006";
+  label(star, "star");
   star.classList.toggle("on", on);
   star.title = on ? "Remove from Important" : "Set as Important";
   const btn = $("r-important");
   btn.classList.toggle("on", on);
-  $("r-important-label").textContent = on ? " Important" : " Set as Important";
+  $("r-important-label").textContent = on ? "Important" : "Set as Important";
 }
 
 // ---------- lightbox ----------
@@ -2200,7 +2202,8 @@ async function openMessage(m: Mail) {
     if (body.cc) $("r-to").textContent = `To ${body.to}  ·  Cc ${body.cc}`;
     showLetter(body.html || '<p style="color:#888">(This message has no text.)</p>', prefs.remoteImages);
     $("r-files").replaceChildren(...body.attachments.map((a, i) => {
-      const link = el("a", "m-chip file", `\uf0c6 ${a.name} · ${size(a.size)}`);
+      const link = el("a", "file");
+      link.append(icon("clip"), el("span", "ell", a.name), el("span", "faint", size(a.size)));
       const url = platform.apiUrl(`api/attachment?${qs({ account: m.account, folder: m.folderId, id: m.id, att: a.id, name: a.name })}`);
       link.href = url;
       link.setAttribute("download", a.name);
@@ -2269,7 +2272,13 @@ async function ensureBody(m: Mail): Promise<Message | null> {
   }
 }
 function htmlToText(html: string): string {
-  return new DOMParser().parseFromString(html, "text/html").body.innerText.trim();
+  const body = new DOMParser().parseFromString(html, "text/html").body;
+  // A page nobody shows has no lines of its own (innerText gives one run, styles and all): put them where blocks end.
+  for (const e of body.querySelectorAll("style, script, title")) e.remove();
+  for (const e of body.querySelectorAll("br")) e.replaceWith("\n");
+  for (const e of body.querySelectorAll("p, h1, h2, h3, h4, ul, ol, table, blockquote")) e.append("\n\n");
+  for (const e of body.querySelectorAll("div, li, tr")) e.append("\n");
+  return (body.textContent ?? "").replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 async function replyMessage(m: Mail) {
   const body = await ensureBody(m);
@@ -2368,8 +2377,11 @@ $("c-from").onchange = () => {
 
 function renderFiles() {
   $("c-files").replaceChildren(...draft.files.map((f) => {
-    const chip = el("span", "m-chip file" + (f.error ? " bad" : ""), `\uf0c6 ${f.name} · ${f.error ?? (f.ref ? size(f.size) : "uploading…")}`);
-    const x = el("button", "x", "\uf00d");
+    const chip = el("span", "file" + (f.error ? " bad" : ""));
+    chip.append(icon("clip"), el("span", "ell", f.name), el("span", "faint", f.error ?? (f.ref ? size(f.size) : "Uploading…")));
+    const x = el("button", "x");
+    x.append(icon("x"));
+    x.setAttribute("aria-label", `Remove ${f.name}`);
     x.type = "button";
     x.title = "Remove";
     x.onclick = () => { draft.files = draft.files.filter((g) => g !== f); renderFiles(); };
@@ -2448,7 +2460,7 @@ form.onsubmit = async (e) => {
     err.hidden = false;
   } finally {
     btn.disabled = false;
-    btn.textContent = "\uf1d8 Send";
+    label(btn, "send", "Send");
   }
 };
 

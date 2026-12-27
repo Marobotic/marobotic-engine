@@ -3,7 +3,7 @@
 // Sources read to write this (2026-11): github.com/ProtonMail/go-proton-api, ProtonMail/go-srp and ProtonMail/WebClients
 // (packages/shared/lib/api/*.ts, packages/shared/lib/keys, packages/mail-composer/src/helpers/send).
 //
-// Every request: base https://mail.proton.me/api, headers `x-pm-appversion: web-mail@<version>` (APP_VERSION below)
+// Every request: base https://mail.proton.me/api, headers `x-pm-appversion: Other` (APP_VERSION below)
 // and `accept: application/vnd.protonmail.v1+json`; signed-in ones add `x-pm-uid: <UID>` and
 // `authorization: Bearer <AccessToken>`. Replies are JSON with `Code` 1000 (1001 for batches); errors carry
 // `Code`, `Error` and `Details`.
@@ -60,9 +60,12 @@ import { parseMime, leaves, mimeBody, textToHtml, charset } from "./proton/mime.
 import { inlineCid, imageType } from "./zoho.ts";
 
 export const API = "https://mail.proton.me/api";
-/** What Letterbox says it is. Proton turns away web clients that fall too far behind: bump this to the newest
- *  proton-mail@<version> tag in github.com/ProtonMail/WebClients when sign-in starts failing. */
-export const APP_VERSION = "web-mail@5.0.145.0";
+/** What Letterbox says it is: not one of Proton's own apps. Proton forbids others posing as those (the README of
+ *  github.com/ProtonDriveApps/sdk, "Identify your application"), and Letterbox did until 2026-12-27, as web-mail@...
+ *  Proton has registered names for outside Drive apps only ("external-mail-..." is refused, code 5002); for mail it takes
+ *  "Other", as hydroxide sends. Never set this to a Proton app's name to get past a refusal. */
+export const APP_VERSION = "Other";
+const USER_AGENT = "Letterbox (third-party mail app)";
 const TOKEN_INVALID = 12087;   // WebClients' API_CUSTOM_ERROR_CODES.TOKEN_INVALID: "CAPTCHA validation failed"
 const PAGE_MAX = 150;   // go-proton-api's maxPageSize
 
@@ -116,7 +119,7 @@ type Req = { query?: Record<string, string | number | undefined>; json?: unknown
 async function request(method: string, path: string, o: Req = {}): Promise<Response> {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(o.query ?? {})) if (v !== undefined) q.set(k, String(v));
-  const headers: Record<string, string> = { accept: "application/vnd.protonmail.v1+json", "x-pm-appversion": APP_VERSION, ...o.headers };
+  const headers: Record<string, string> = { accept: "application/vnd.protonmail.v1+json", "x-pm-appversion": APP_VERSION, "user-agent": USER_AGENT, ...o.headers };
   if (o.auth) { headers["x-pm-uid"] = o.auth.uid; headers.authorization = `Bearer ${o.auth.access}`; }
   if (o.hv) { headers["x-pm-human-verification-token"] = o.hv.token; headers["x-pm-human-verification-token-type"] = o.hv.type; }
   if (o.json !== undefined) headers["content-type"] = "application/json";

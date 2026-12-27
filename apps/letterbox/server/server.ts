@@ -166,11 +166,10 @@ export function createLetterboxServer(opts: {
     open: (refresh, save) => new Outlook(microsoft, refresh, save),
   };
   const passwordProviders = opts.passwordProviders ?? {};
-  /** Which kinds of account can be added here, in the order Settings offers them. Not Proton: it refuses Letterbox's
-   *  sign-in (code 2028, see proton.ts). */
+  /** Which kinds of account can be added here, in the order Settings offers them. */
   const addable = (): ProviderId[] => [
     ...(zoho ? ["zoho" as const] : []), "outlook" as const,
-    ...(passwordProviders.tuta ? ["tuta" as const] : []),
+    ...(passwordProviders.proton ? ["proton" as const] : []), ...(passwordProviders.tuta ? ["tuta" as const] : []),
   ];
   const users = new Set((opts.users ?? []).map((u) => u.trim().toLowerCase()).filter(Boolean));
   const allowed = (email: string) => !users.size || users.has(email);
