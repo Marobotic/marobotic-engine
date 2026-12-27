@@ -204,8 +204,9 @@
   </div>
 
   <div id="adder" class="overlay ask adder" hidden>
-    <form class="m-modal" id="adder-form" role="dialog" aria-modal="true" aria-labelledby="adder-title" novalidate>
-      <header><span id="adder-title">Add a mail account</span><button type="button" class="m-btn subtle compact" id="adder-close" title="Close">&#xf00d;</button></header>
+    <!-- data-maro-rc-note: recaptcha.js adds its notice under every password form; this one isn't a marobotic sign-in -->
+    <form class="m-modal" id="adder-form" data-maro-rc-note="off" role="dialog" aria-modal="true" aria-labelledby="adder-title" novalidate>
+      <header><span id="adder-title">Add a mail account</span><button type="button" class="m-btn subtle compact" id="adder-close" title="Close" aria-label="Close">&#xf00d;</button></header>
       <div class="sub" id="adder-text"></div>
       <div class="kinds" id="adder-kinds"></div>
       <div class="fields" id="adder-fields" hidden>

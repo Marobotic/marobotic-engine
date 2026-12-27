@@ -414,10 +414,10 @@ async function loadAccounts() {
 
 // ---------- add account: pick the kind, then its own sign-in ----------
 const KINDS: Record<Provider, { name: string; note: string }> = {
-  zoho: { name: "Zoho Mail", note: "Zoho's own sign-in. Any plan, any region." },
-  outlook: { name: "Outlook", note: "Microsoft's own sign-in page, then you paste back the address it ends on. Outlook.com, Hotmail, Live." },
-  proton: { name: "Proton Mail", note: "Your Proton email and password, here. Letterbox's server keeps the session and keys to read it." },
-  tuta: { name: "Tuta Mail", note: "Your Tuta email and password, here. Letterbox's server keeps the session and keys to read it." },
+  zoho: { name: "Zoho Mail", note: "Any plan, any region" },
+  outlook: { name: "Outlook", note: "Outlook.com, Hotmail and Live" },
+  proton: { name: "Proton Mail", note: "Email and password" },
+  tuta: { name: "Tuta Mail", note: "Email and password" },
 };
 const providerName = (p: Provider | undefined) => KINDS[p ?? "zoho"].name;
 let adding: { provider: "proton" | "tuta" | "outlook"; step: string | null; need: string | null } | null = null;
@@ -425,13 +425,15 @@ function openAdder() {
   closeMobileDrawer();
   adding = null;
   $("adder-title").textContent = "Add a mail account";
-  $("adder-text").textContent = state.providers.length ? "Which kind?" : "Adding accounts isn't switched on for this server yet.";
+  $("adder-text").textContent = state.providers.length ? "" : "Adding accounts isn't switched on for this server yet.";
   $("adder-kinds").replaceChildren(...state.providers.map((p) => {
-    const b = el("button", "m-btn subtle");
+    const b = el("button", "m-btn");
     b.type = "button";
-    const t = el("span");
+    const t = el("span", "k-text");
     t.append(el("span", "k-name", KINDS[p].name), el("span", "k-note", KINDS[p].note));
-    b.append(t);
+    const go = el("span", "k-go", "\uf105");
+    go.setAttribute("aria-hidden", "true");
+    b.append(t, go);
     b.onclick = () => {
       if (p === "zoho") { closeAdder(); void addAccount(p); }
       else if (p === "outlook") void addAccount(p);
@@ -451,7 +453,7 @@ function adderError(text: string | null) {
 function showPasswordStep(p: "proton" | "tuta") {
   adding = { provider: p, step: null, need: null };
   $("adder-title").textContent = `Add ${KINDS[p].name}`;
-  $("adder-text").textContent = KINDS[p].note + " Your password itself is never stored.";
+  $("adder-text").textContent = "Letterbox's server keeps the session and keys it needs to read this mail. Your password is never stored.";
   $("adder-kinds").hidden = true;
   $("adder-fields").hidden = $("adder-foot").hidden = false;
   for (const id of ["adder-email-lab", "adder-email", "adder-pw-lab", "adder-pw"]) $(id).hidden = false;
