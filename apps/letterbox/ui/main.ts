@@ -1097,12 +1097,8 @@ async function showPicture(node: HTMLElement, email: string, none: Element = fig
   node.replaceChildren(img);
   return true;
 }
-/** A mailbox: its picture or its provider's logo, over a line in the colour its mail has in the lists. */
-function showMailbox(node: HTMLElement, a: Account): Promise<boolean> {
-  node.style.setProperty("--box", colorOf(a.id));
-  node.classList.add("mailbox");
-  return showPicture(node, a.email, mark(a.provider ?? "zoho"));
-}
+/** A mailbox: its picture, or its provider's logo. */
+const showMailbox = (node: HTMLElement, a: Account) => showPicture(node, a.email, mark(a.provider ?? "zoho"));
 async function setPicture(image: Blob | null) {
   try {
     await api("api/avatar", { method: image ? "POST" : "DELETE", ...(image ? { body: image, headers: { "content-type": image.type || "application/octet-stream" } } : {}) });
