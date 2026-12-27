@@ -315,6 +315,8 @@ test("sign-in: Continue before the CAPTCHA is solved shows the same check again;
   assert.ok(!seen[1]!.done && /hasn't got your answer/.test(seen[1]!.prompt ?? ""));
   assert.equal(done.mailboxes.length, 2);
   assert.equal(f.st.calls.filter((c) => c.path === "auth/v4/sessions").length, 1);
+  await fakeProton({ password: "pw", captcha: true, captchaUnsolved: 2 });
+  await assert.rejects(signIn(await proton.login("me@proton.me", "pw"), { captcha: ["done", "done"] }), /CAPTCHA validation failed/);   // once more, not forever
   await fakeProton({ password: "pw", limited: true });
   await assert.rejects(proton.login("me@proton.me", "pw"), (e: any) => e.status === 400 && /limiting this account/.test(e.message));
 });

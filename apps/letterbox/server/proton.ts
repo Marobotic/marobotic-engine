@@ -631,14 +631,14 @@ async function unauthSession(): Promise<Auth | null> {
 type Hv = { token: string; type: string; path: string };   // path: the request that asked for it
 const CAPTCHA_PROMPT = "Proton wants a CAPTCHA. Solve it on Proton's page, then press Continue here.";
 
-function captchaStep(email: string, password: string, unauth: Auth | null, details: any, path: string, prompt = CAPTCHA_PROMPT): LoginStep {
+function captchaStep(email: string, password: string, unauth: Auth | null, details: any, path: string, again = false): LoginStep {
   const token = String(details?.HumanVerificationToken ?? "");
   const methods: string[] = Array.isArray(details?.HumanVerificationMethods) ? details.HumanVerificationMethods : [];
   if (!token || !methods.includes("captcha")) throw fail(400, `Proton wants to check this sign-in in a way Letterbox can't show (${methods.join(", ") || "unknown"}). Sign in once at mail.proton.me, then try again.`);
   return {
     done: false, need: "captcha",
     url: `https://verify.proton.me/?methods=captcha&token=${encodeURIComponent(token)}`,
-    prompt,
+    prompt: again ? "Proton hasn't got your answer to the check yet. Open it, finish it, then press Continue." : CAPTCHA_PROMPT,
     // Solved on verify.proton.me in a browser, the CAPTCHA is redeemed against Proton's own token, so the retry sends
     // that ("done"). Solved in an embedded frame instead, the frame hands back a token of its own: that goes as is.
     next: async (answer: string) => {
@@ -646,10 +646,10 @@ function captchaStep(email: string, password: string, unauth: Auth | null, detai
       try {
         return await attempt(email, password, unauth, { token: a.length >= 20 && a !== token ? a : token, type: "captcha", path });
       } catch (e) {
-        // Continue pressed before Proton had the answer: the same check again, not a whole new sign-in (each of those
+        // Continue pressed before Proton had the answer: the same check once more, not a whole new sign-in (every try
         // counts towards Proton limiting the account).
-        if ((e as ProtonError).code !== TOKEN_INVALID) throw e;
-        return captchaStep(email, password, unauth, details, path, "Proton hasn't got your answer to the check yet. Open it, finish it, then press Continue.");
+        if (again || (e as ProtonError).code !== TOKEN_INVALID) throw e;
+        return captchaStep(email, password, unauth, details, path, true);
       }
     },
   };
@@ -674,7 +674,7 @@ async function attempt(email: string, password: string, unauth: Auth | null, hv:
     if (err.code === 8002) throw fail(400, "That Proton email and password don't match");
     if (err.http) console.error(`proton sign-in: ${path} -> ${err.http}, code ${err.code}${hv ? ", after a CAPTCHA" : ""}`);
     // Proton's own protection of the account. Trying again here only prolongs it, so say what does help.
-    if (/temporarily limited access/i.test(err.message)) throw fail(400, "Proton is limiting this account for now, so it refuses new sign-ins. Check that you can get in at mail.proton.me first, and wait a while before trying here");
+    if (/temporarily limited access/i.test(err.message)) throw fail(400, "Proton is limiting this account for now, so it refuses new sign-ins. Wait until mail.proton.me lets you in");
     throw e;
   }
   const s: Pending = { uid: String(auth.UID), access: String(auth.AccessToken), refresh: String(auth.RefreshToken) };
