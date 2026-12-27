@@ -13,6 +13,7 @@ export type Prefs = {
   compact: boolean;                     // denser rows
   confirmDelete: boolean;               // ask before every delete, not only before deleting for good
   remoteImages: boolean;                // load pictures from the web inside a letter
+  proton: boolean;                      // the Proton Mail link in the sidebar
   signatures: Record<string, string>;   // by mailbox id
 };
 
@@ -28,7 +29,7 @@ function write(key: string, value: unknown) {
   try { localStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value)); } catch { /* private mode: lasts until the page closes */ }
 }
 
-export const prefs: Prefs = read<Prefs>(PREFS_KEY, { refreshSec: 30, previews: true, compact: false, confirmDelete: false, remoteImages: true, signatures: {} });
+export const prefs: Prefs = read<Prefs>(PREFS_KEY, { refreshSec: 30, previews: true, compact: false, confirmDelete: false, remoteImages: true, proton: false, signatures: {} });
 if (!REFRESH_CHOICES.some(([s]) => s === prefs.refreshSec)) prefs.refreshSec = 30;
 if (!prefs.signatures || typeof prefs.signatures !== "object") prefs.signatures = {};
 export const savePrefs = () => write(PREFS_KEY, prefs);

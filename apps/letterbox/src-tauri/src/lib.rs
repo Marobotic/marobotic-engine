@@ -378,6 +378,58 @@ fn main_window(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Proton Mail itself, in a window of its own (Proton refuses Letterbox's sign-in, see server/proton.ts). It is
+/// Proton's site and nothing of Letterbox's: Tauri gives an outside page none of the app's commands, and its cookies
+/// live in their own folder, so the sign-in is kept there. Off the main thread: a sync command that builds a window
+/// can deadlock.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn open_proton(app: tauri::AppHandle) -> Result<(), String> {
+    proton_window(&app).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn proton_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(w) = app.get_webview_window("proton") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        return w.set_focus();
+    }
+    let url = "https://mail.proton.me/".parse().expect("a fixed address");
+    let handle = app.clone();
+    tauri::WebviewWindowBuilder::new(app, "proton", tauri::WebviewUrl::External(url))
+        .title("Proton Mail - Letterbox")
+        .inner_size(1120.0, 760.0)
+        .min_inner_size(420.0, 560.0)
+        .data_directory(app.path().app_local_data_dir()?.join("proton"))
+        .on_new_window(move |url, _| {
+            // Proton's own pages (its settings) stay in this window, where the sign-in is; links in mail go to the browser.
+            if is_proton(&url) {
+                if let Some(w) = handle.get_webview_window("proton") {
+                    let _ = w.navigate(url);
+                }
+            } else if matches!(url.scheme(), "http" | "https") {
+                open_in_browser(url.to_string());
+            }
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .on_download(|webview, event| {
+            if let tauri::webview::DownloadEvent::Requested { destination, .. } = event {
+                let Ok(dir) = webview.path().download_dir() else { return false };
+                let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                *destination = unique_path(&dir, &safe_filename(&name));
+            }
+            true
+        })
+        .build()?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_proton(url: &tauri::Url) -> bool {
+    url.scheme() == "https" && url.host_str().is_some_and(|h| h == "proton.me" || h.ends_with(".proton.me"))
+}
+
 /// iPhone notifications: the Swift side is ios/LetterboxPush.swift (linked in by letterbox-ios.yml). The server
 /// sends one alert per new mail; these hand the push token and settings page to the page and give back the mail a
 /// tapped alert was about.
@@ -469,15 +521,29 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            #[cfg(target_os = "linux")]
+            if _args.iter().any(|a| a == "--proton") {
+                let _ = proton_window(app);
+                return;
+            }
             show_main(app);
         }))
         .setup(|app| {
             #[cfg(target_os = "linux")]
-            main_window(app)?;
+            {
+                main_window(app)?;
+                // `letterbox --proton`: straight to the Proton window.
+                if std::env::args().any(|a| a == "--proton") {
+                    proton_window(app.handle())?;
+                }
+            }
             Ok(tray(app)?)
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" {
+                    return; // the Proton window really closes
+                }
                 api.prevent_close();
                 let _ = window.hide();
             }
@@ -488,7 +554,9 @@ pub fn run() {
         ios_push::ios_push_request, ios_push::ios_push_state, ios_push::ios_push_take,
         ios_push::ios_push_badge, ios_push::ios_push_settings
     ]);
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "linux")]
+    let builder = builder.invoke_handler(tauri::generate_handler![load_session, save_session, save_attachment, open_url, notify, open_proton]);
+    #[cfg(not(any(target_os = "ios", target_os = "linux")))]
     let builder = builder.invoke_handler(tauri::generate_handler![load_session, save_session, save_attachment, open_url, notify]);
     builder
         .run(tauri::generate_context!())
@@ -498,6 +566,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_protons_own_pages_stay_in_its_window() {
+        let is = |u: &str| is_proton(&u.parse().unwrap());
+        assert!(is("https://account.proton.me/u/0/mail") && is("https://proton.me/support"));
+        assert!(!is("http://mail.proton.me/") && !is("https://proton.me.evil.com/") && !is("https://notproton.me/"));
+    }
 
     #[test]
     fn base64_and_filenames() {

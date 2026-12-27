@@ -415,17 +415,17 @@ async function loadAccounts() {
 const KINDS: Record<Provider, { name: string; note: string }> = {
   zoho: { name: "Zoho Mail", note: "Zoho's own sign-in. Any plan, any region." },
   outlook: { name: "Outlook", note: "Microsoft's own sign-in page, then you paste back the address it ends on. Outlook.com, Hotmail, Live." },
-  proton: { name: "Proton Mail", note: "Your Proton email and password, here. Letterbox's server keeps the session and keys to read it." },
+  proton: { name: "Proton Mail", note: "Opens Proton's own site from the sidebar. Its mail stays there: Proton doesn't let Letterbox read it." },
   tuta: { name: "Tuta Mail", note: "Your Tuta email and password, here. Letterbox's server keeps the session and keys to read it." },
 };
 const providerName = (p: Provider | undefined) => KINDS[p ?? "zoho"].name;
-let adding: { provider: "proton" | "tuta" | "outlook"; step: string | null; need: string | null } | null = null;
+let adding: { provider: "tuta" | "outlook"; step: string | null; need: string | null } | null = null;
 function openAdder() {
   closeMobileDrawer();
   adding = null;
   $("adder-title").textContent = "Add a mail account";
   $("adder-text").textContent = state.providers.length ? "Which kind?" : "Adding accounts isn't switched on for this server yet.";
-  $("adder-kinds").replaceChildren(...state.providers.map((p) => {
+  $("adder-kinds").replaceChildren(...[...state.providers.filter((p) => p !== "proton"), "proton" as const].map((p) => {
     const b = el("button", "m-btn subtle");
     b.type = "button";
     const t = el("span");
@@ -434,6 +434,7 @@ function openAdder() {
     b.onclick = () => {
       if (p === "zoho") { closeAdder(); void addAccount(p); }
       else if (p === "outlook") void addAccount(p);
+      else if (p === "proton") { closeAdder(); setProton(true); void platform.openProton(); }
       else showPasswordStep(p);
     };
     return b;
@@ -447,7 +448,7 @@ function adderError(text: string | null) {
   $("adder-error").textContent = text ?? "";
   $("adder-error").hidden = !text;
 }
-function showPasswordStep(p: "proton" | "tuta") {
+function showPasswordStep(p: "tuta") {
   adding = { provider: p, step: null, need: null };
   $("adder-title").textContent = `Add ${KINDS[p].name}`;
   $("adder-text").textContent = KINDS[p].note + " Your password itself is never stored.";
@@ -585,6 +586,13 @@ async function removeAccount(a: Account) {
     toast(`Couldn't remove it: ${(e as Error).message}`);
   }
 }
+/** The Proton Mail link: kept on this device, since it is only a way to Proton's own site. */
+function setProton(on: boolean) {
+  prefs.proton = on;
+  savePrefs();
+  renderFolders();
+  renderSettings();
+}
 /** After a mailbox comes or goes: everything that depends on the list of them. */
 async function refreshAll() {
   await loadAccounts();
@@ -616,9 +624,17 @@ function renderSettings() {
     return row;
   }));
   if (!state.accounts.length) list.append(el("div", "set none", "No mailboxes yet."));
+  if (prefs.proton) {
+    const row = el("div", "set"), txt = el("div"), rm = el("button", "m-btn subtle compact danger", "Remove");
+    txt.append(el("b", null, "Proton Mail"), el("span", null, "A link to Proton's own site, in the sidebar"));
+    rm.type = "button";
+    rm.onclick = () => setProton(false);
+    row.append(txt, rm);
+    list.append(row);
+  }
   $<HTMLButtonElement>("s-add").disabled = !state.canAdd;
   $("s-add-note").textContent = state.canAdd
-    ? `Add as many as you like: ${state.providers.map((p) => KINDS[p].name).join(", ")}. Each signs in its own way, and Letterbox reads and sends your mail for you.`
+    ? `Add as many as you like: ${state.providers.filter((p) => p !== "proton").map((p) => KINDS[p].name).join(", ")}. Each signs in its own way, and Letterbox reads and sends your mail for you.`
     : "Adding accounts isn't switched on for this server yet.";
   renderNotifySettings();
   renderPrefs();
@@ -955,10 +971,17 @@ function openAccountMenu(anchor: HTMLElement) {
 const closeAccountMenu = () => { $("acct-menu").hidden = true; };
 document.addEventListener("click", (e) => { if (!$("acct-menu").contains(e.target as Node)) closeAccountMenu(); });
 window.addEventListener("resize", closeAccountMenu);
+function protonRow() {
+  const row = el("div", "m-nav");
+  row.append(el("span", "ico", "\uf08e"), el("span", "name", "Proton Mail"));
+  row.title = "Open Proton Mail";
+  row.onclick = () => { closeMobileDrawer(); void platform.openProton(); };
+  return row;
+}
 function renderFolders() {
   const nav = $("folders");
   nav.replaceChildren();
-  if (!state.accounts.length) return;
+  if (!state.accounts.length) { if (prefs.proton) nav.append(protonRow()); return; }
   nav.append(accountPicker(), el("div", "nav-sep"));
   const unread = navRow(UNREAD, "\uf0e0");
   const u = badge("unread");
@@ -966,7 +989,7 @@ function renderFolders() {
   const important = navRow(IMPORTANT, "\uf005", false, "gold");
   const i = badge("important");
   if (i) important.append(el("span", "badge gold", i));
-  nav.append(unread, important, el("div", "nav-sep"));
+  nav.append(unread, important, ...(prefs.proton ? [protonRow()] : []), el("div", "nav-sep"));
   const err = state.account !== ALL ? state.folderErrors.get(state.account) : null;
   if (err) {
     const bad = el("div", "acct-err", err);

@@ -87,9 +87,9 @@ const post = (path: string, body: unknown, headers: Record<string, string> = { .
   fetch(base + path, { method: "POST", headers, body: JSON.stringify(body) });
 const get = async (path: string, headers: Record<string, string> = me) => (await fetch(base + path, { headers })).json();
 
-test("the server says which kinds can be added; Zoho isn't one without its app", async () => {
+test("the server says which kinds can be added; Zoho isn't one without its app, nor Proton, which refuses it", async () => {
   const r = await get("/api/me");
-  assert.deepEqual(r.providers, ["outlook", "proton"]);
+  assert.deepEqual(r.providers, ["outlook"]);
   assert.equal(r.canAdd, true);
   assert.equal((await post("/api/accounts/connect", { provider: "zoho" })).status, 503);
 });

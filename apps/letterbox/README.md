@@ -20,7 +20,9 @@ server/mail.ts     what every provider gives the server: Mailbox, folder names, 
 server/accounts.ts encrypted per-user account store (provider, mailbox id, sealed secret)
 server/zoho.ts     Zoho provider (OAuth, token refresh, mail, attachments and send)
 server/outlook.ts  Outlook provider (Microsoft Graph: OAuth with rotating refresh tokens, $batch writes, drafts for files)
-server/proton.ts   Proton provider (private API: SRP sign-in, 2FA, key unlock, OpenPGP)    + proton-try.ts to test a login
+server/proton.ts   Proton provider (private API: SRP sign-in, 2FA, key unlock, OpenPGP)    + proton-try.ts to test a login.
+                   Not offered since 2026-12-27: Proton refuses the sign-in (code 2028). The client links to mail.proton.me
+                   instead, in a window of its own in the Linux app (lib.rs open_proton, or `letterbox --proton`)
 server/tuta.ts     Tuta provider (private API: KDF sign-in, 2FA, group keys, entity crypto) + tuta-try.ts to test a login
 server/push.ts     new-mail pushes to the Android app (FCM)
 ui/                the client (Marochy kit from packages/ui), bundled by build.mjs into dist/
