@@ -82,7 +82,7 @@ jobs:
           name: letterbox-linux
           path: apps/letterbox/src-tauri/target/release/letterbox
           if-no-files-found: error
-      - name: It opens, and so does the Proton window
+      - name: It opens
         timeout-minutes: 5
         run: |
           sudo apt-get install -y xvfb xdotool imagemagick dbus-x11
@@ -91,17 +91,11 @@ jobs:
           Xvfb :77 -screen 0 1280x900x24 & sleep 2
           apps/letterbox/src-tauri/target/release/letterbox & sleep 12
           import -window root /tmp/main.png
-          apps/letterbox/src-tauri/target/release/letterbox --proton   # handed to the one already running
-          sleep 25
           xdotool search --name . getwindowname %@ | sort -u | tee /tmp/windows.txt
-          W=$(xdotool search --name 'Proton Mail - Letterbox' | head -1)
-          import -window "$W" /tmp/proton.png
-          find ~/.local/share/dev.marobotic.letterbox -maxdepth 2 | tee /tmp/files.txt
           pgrep -x letterbox >/dev/null
           S
           dbus-run-session -- bash /tmp/open.sh
-          grep -q 'Proton Mail - Letterbox' /tmp/windows.txt
-          grep -q 'dev.marobotic.letterbox/proton' /tmp/files.txt
+          grep -qx 'Letterbox' /tmp/windows.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: letterbox-linux-opens, path: "/tmp/*.png", if-no-files-found: ignore }

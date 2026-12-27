@@ -87,14 +87,6 @@ export async function openUrl(url: string): Promise<void> {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-/** Proton's own mail site: a window of its own in the Linux app, elsewhere a browser tab. */
-export async function openProton(): Promise<void> {
-  if (tauri) {
-    try { return await tauri<void>("open_proton"); } catch { /* only the Linux app has it */ }
-  }
-  await openUrl("https://mail.proton.me/");
-}
-
 /** Android's side of things, from MainActivity.kt; undefined on every other platform. */
 type AndroidBridge = {
   notify: (title: string, body: string, mail: string | null) => void;

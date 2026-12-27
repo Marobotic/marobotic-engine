@@ -167,7 +167,7 @@ export function createLetterboxServer(opts: {
   };
   const passwordProviders = opts.passwordProviders ?? {};
   /** Which kinds of account can be added here, in the order Settings offers them. Not Proton: it refuses Letterbox's
-   *  sign-in (code 2028, see proton.ts), so the client offers a link to Proton's own site instead. */
+   *  sign-in (code 2028, see proton.ts). */
   const addable = (): ProviderId[] => [
     ...(zoho ? ["zoho" as const] : []), "outlook" as const,
     ...(passwordProviders.tuta ? ["tuta" as const] : []),

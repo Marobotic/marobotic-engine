@@ -1,6 +1,6 @@
 [package]
 name = "letterbox"
-version = "0.1.26"
+version = "0.1.27"
 description = "Letterbox: Marobotic's mail client"
 authors = ["Marobotic"]
 edition = "2021"
