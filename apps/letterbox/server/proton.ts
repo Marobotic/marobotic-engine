@@ -673,8 +673,9 @@ async function attempt(email: string, password: string, unauth: Auth | null, hv:
     if (err.code === 9001) return captchaStep(email, password, unauth, err.details, path);
     if (err.code === 8002) throw fail(400, "That Proton email and password don't match");
     if (err.http) console.error(`proton sign-in: ${path} -> ${err.http}, code ${err.code}${hv ? ", after a CAPTCHA" : ""}`);
-    // Proton's own protection of the account. Trying again here only prolongs it, so say what does help.
-    if (/temporarily limited access/i.test(err.message)) throw fail(400, "Proton is limiting this account for now, so it refuses new sign-ins. Wait until mail.proton.me lets you in");
+    // Code 2028, after a solved CAPTCHA: Proton refuses this sign-in while the same account gets in at mail.proton.me
+    // (seen 2026-12-27), so it is about sign-ins from here, not the account. Trying again doesn't help.
+    if (/temporarily limited access/i.test(err.message)) throw fail(400, "Proton refuses sign-ins from Letterbox right now, and trying again won't help. If mail.proton.me lets you in, your account is fine: use it there");
     throw e;
   }
   const s: Pending = { uid: String(auth.UID), access: String(auth.AccessToken), refresh: String(auth.RefreshToken) };

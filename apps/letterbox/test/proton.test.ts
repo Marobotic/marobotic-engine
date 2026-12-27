@@ -318,7 +318,7 @@ test("sign-in: Continue before the CAPTCHA is solved shows the same check again;
   await fakeProton({ password: "pw", captcha: true, captchaUnsolved: 2 });
   await assert.rejects(signIn(await proton.login("me@proton.me", "pw"), { captcha: ["done", "done"] }), /CAPTCHA validation failed/);   // once more, not forever
   await fakeProton({ password: "pw", limited: true });
-  await assert.rejects(proton.login("me@proton.me", "pw"), (e: any) => e.status === 400 && /limiting this account/.test(e.message));
+  await assert.rejects(proton.login("me@proton.me", "pw"), (e: any) => e.status === 400 && /refuses sign-ins from Letterbox/.test(e.message));
 });
 
 test("sign-in: wrong password, and the mailbox password asked for again until it unlocks", async () => {
