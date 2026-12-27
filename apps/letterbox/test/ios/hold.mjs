@@ -42,11 +42,17 @@ for (let i = 1; !session; i++) {
 console.log("Safari", session.capabilities.browserVersion, "on", session.capabilities["safari:deviceName"] ?? "a simulator");
 const S = "/session/" + session.sessionId;
 const js = (script, ...args) => wd("POST", S + "/execute/sync", { script, args });
-const touch = async (find, ms) => {
+/** Touches the middle of what `find` finds for `ms`, `drift` px sideways before lifting, and comes back once the page has the lift. */
+const touch = async (find, ms, drift = 0) => {
+  await js(`window.lifts = 0`);
   const at = await js(`const e = (${find})(); const r = e.getBoundingClientRect(); return [Math.round(r.left + Math.min(r.width / 2, 120)), Math.round(r.top + r.height / 2)];`);
   await wd("POST", S + "/actions", { actions: [{ type: "pointer", id: "f", parameters: { pointerType: "touch" }, actions: [
-    { type: "pointerMove", duration: 0, x: at[0], y: at[1], origin: "viewport" }, { type: "pointerDown", button: 0 }, { type: "pause", duration: ms }, { type: "pointerUp", button: 0 }] }] });
-  await sleep(700);
+    { type: "pointerMove", duration: 0, x: at[0], y: at[1], origin: "viewport" }, { type: "pointerDown", button: 0 }, { type: "pause", duration: ms },
+    ...(drift ? [{ type: "pointerMove", duration: 200, x: at[0] + drift, y: at[1], origin: "viewport" }] : []), { type: "pointerUp", button: 0 }] }] });
+  // The simulator hands the lift to the page late: looking before it says nothing about what the lift does.
+  for (let i = 0; i < 40 && !(await js("return window.lifts")); i++) await sleep(250);
+  if (!(await js("return window.lifts"))) throw new Error("the finger never lifted");
+  await sleep(900);
 };
 /** Waits until `what` holds in the page (a slow simulator takes its time). */
 const until = async (what, why) => {
@@ -66,7 +72,7 @@ async function run(name, port) {
     await wd("POST", S + "/url", { url: `http://localhost:${port}/` });
     await until(`document.querySelectorAll("#folders .m-nav").length > 4 && document.querySelectorAll("#list .mail").length`, "the mail loads");
     await sleep(500);
-    await js(`window.seen = []; for (const t of ["touchstart", "touchend", "touchcancel", "click", "contextmenu", "blur", "resize"]) addEventListener(t, (e) => window.seen.push(t + (e.isTrusted ? "" : "(own)")), { capture: true, passive: true });`);
+    await js(`window.seen = []; for (const t of ["touchend", "touchcancel"]) addEventListener(t, () => window.lifts++, { capture: true, passive: true }); for (const t of ["touchstart", "touchend", "touchcancel", "click", "contextmenu", "blur", "resize"]) addEventListener(t, (e) => window.seen.push(t + (e.isTrusted ? "" : "(own)")), { capture: true, passive: true });`);
   };
   for (const ms of [550, 800, 1500]) {
     await load();
@@ -78,6 +84,15 @@ async function run(name, port) {
     want(`hold Spam ${ms} ms`, await look(), true, true, "inbox");
     if (ms === 800) writeFileSync(`/tmp/hold-${name}.png`, Buffer.from(await wd("GET", S + "/screenshot"), "base64"));
   }
+  await load();
+  await js(`document.getElementById("mobile-menu").click()`);
+  await until(`document.querySelector(".m-sidebar").getBoundingClientRect().left >= 0`, "the drawer opens");
+  await sleep(400);
+  await look();
+  await touch(nav("Spam"), 800, -40);
+  want("hold Spam, the finger drifts left", await look(), true, true, "inbox");
+  // the lines below only make sense with the menu and the drawer still there
+  if (bad.length) return bad;
   await touch(`() => [...document.querySelectorAll("#ctx .r")][0]`, 60);
   want("then a tap on the menu's first line", await look(), false, true);
   await touch(nav("Spam"), 60);
