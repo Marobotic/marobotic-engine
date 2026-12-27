@@ -48,6 +48,11 @@ const touch = async (find, ms) => {
     { type: "pointerMove", duration: 0, x: at[0], y: at[1], origin: "viewport" }, { type: "pointerDown", button: 0 }, { type: "pause", duration: ms }, { type: "pointerUp", button: 0 }] }] });
   await sleep(700);
 };
+/** Waits until `what` holds in the page (a slow simulator takes its time). */
+const until = async (what, why) => {
+  for (let i = 0; i < 60; i++) { if (await js(`return Boolean(${what})`)) return; await sleep(500); }
+  throw new Error(`never happened: ${why}. Page: ${await js("return document.title + ' ' + innerWidth + ' ' + document.body.innerText.slice(0, 200)")}`);
+};
 const nav = (n) => `() => [...document.querySelectorAll("#folders .m-nav")].find((r) => r.querySelector(".name").textContent === "${n}")`;
 const look = () => js(`const s = window.seen; window.seen = []; return { menu: !document.getElementById("ctx").hidden, drawer: document.querySelector(".m-sidebar").classList.contains("drawer-open"), title: document.getElementById("mobile-title").textContent, events: s };`);
 async function run(name, port) {
@@ -59,12 +64,15 @@ async function run(name, port) {
   };
   const load = async () => {
     await wd("POST", S + "/url", { url: `http://localhost:${port}/` });
-    await sleep(2500);
+    await until(`document.querySelectorAll("#folders .m-nav").length > 4 && document.querySelectorAll("#list .mail").length`, "the mail loads");
+    await sleep(500);
     await js(`window.seen = []; for (const t of ["touchstart", "touchend", "touchcancel", "click", "contextmenu", "blur", "resize"]) addEventListener(t, (e) => window.seen.push(t + (e.isTrusted ? "" : "(own)")), { capture: true, passive: true });`);
   };
   for (const ms of [550, 800, 1500]) {
     await load();
-    await touch(`() => document.getElementById("mobile-menu")`, 60);
+    await js(`document.getElementById("mobile-menu").click()`);   // opening it isn't what is tested
+    await until(`document.querySelector(".m-sidebar").getBoundingClientRect().left >= 0`, "the drawer opens");
+    await sleep(400);
     await look();
     await touch(nav("Spam"), ms);
     want(`hold Spam ${ms} ms`, await look(), true, true, "inbox");
