@@ -1,0 +1,44 @@
+// files.marobotic.dev, as the app asks it.
+import type { KeyRecord } from "./crypto.ts";
+
+export type Remote = { id: string; size: number; done: boolean; meta: string; thumb: boolean; created: number; deleted?: undefined } | { id: string; deleted: true };
+export class Offline extends Error { constructor() { super("Can't reach marobotic.dev"); } }
+export class ApiError extends Error {
+  status: number; body: Record<string, unknown>;
+  constructor(status: number, body: Record<string, unknown>) { super(String(body.error || "marobotic.dev is not answering")); this.status = status; this.body = body; }
+}
+
+export function api(base: string, session: () => string) {
+  async function call(method: string, path: string, body?: BodyInit | object, headers: Record<string, string> = {}, ms = 30_000): Promise<Response> {
+    const raw = body instanceof Uint8Array || body instanceof Blob;
+    let r: Response;
+    try {
+      r = await fetch(`${base}/api${path}`, {
+        method, headers: { authorization: `Bearer ${session()}`, ...(body && !raw ? { "content-type": "application/json" } : {}), ...headers },
+        body: body ? (raw ? (body as BodyInit) : JSON.stringify(body)) : undefined, signal: ms ? AbortSignal.timeout(ms) : undefined,
+      });
+    } catch { throw new Offline(); }
+    if (r.status === 502 || r.status === 503 || r.status === 504) throw new Offline();
+    if (!r.ok) throw new ApiError(r.status, (await r.json().catch(() => ({}))) as Record<string, unknown>);
+    return r;
+  }
+  const json = async <T>(p: Promise<Response>) => (await p).json() as Promise<T>;
+  type Got = { got: number; done: boolean };
+  return {
+    key: async () => { try { return await json<{ rev: number; key: KeyRecord }>(call("GET", "/key")); } catch (e) { if (e instanceof ApiError && e.status === 404) return null; throw e; } },
+    putKey: (base: number, key: KeyRecord) => json<{ rev: number }>(call("PUT", "/key", { base, key })),
+    list: (since: number) => json<{ rev: number; files: Remote[]; used: number; limit: number | null }>(call("GET", `/files?since=${since}`)),
+    begin: (id: string, size: number, meta: string) => json<Got>(call("POST", "/files", { id, size, meta })),
+    // a slow line may need a while for a megabyte
+    piece: (id: string, at: number, data: Blob) => json<Got>(call("PUT", `/files/${id}/data`, data, { "x-at": String(at) }, 120_000)),
+    data: (id: string, from: number) => call("GET", `/files/${id}/data?from=${from}`, undefined, {}, 0),
+    meta: (id: string, meta: string) => call("PUT", `/files/${id}/meta`, { meta }),
+    putThumb: (id: string, data: Uint8Array) => call("PUT", `/files/${id}/thumb`, data as Uint8Array<ArrayBuffer>),
+    thumb: async (id: string) => new Uint8Array(await (await call("GET", `/files/${id}/thumb`)).arrayBuffer()),
+    remove: (id: string) => call("DELETE", `/files/${id}`),
+    pinSet: (device: string, verifier: string, share: string) => call("POST", "/pin", { device, verifier, share }),
+    pinOpen: (device: string, verifier: string) => json<{ share: string }>(call("POST", "/pin/open", { device, verifier })),
+    pinClear: (device: string) => call("DELETE", `/pin/${device}`),
+  };
+}
+export type Api = ReturnType<typeof api>;

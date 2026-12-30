@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Vault-Files opens with Face ID instead of your PIN.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>To take a picture or video straight into Vault-Files.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>For the sound of a video you take into Vault-Files.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>To save a picture or video from Vault-Files to Photos.</string>
+</dict>
+</plist>

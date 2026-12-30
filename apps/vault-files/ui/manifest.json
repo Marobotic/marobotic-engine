@@ -1,0 +1,2 @@
+{ "name": "Vault-Files", "short_name": "Vault-Files", "start_url": "/", "display": "standalone", "background_color": "#121212", "theme_color": "#121212",
+  "icons": [{ "src": "icons/icon-180.png", "sizes": "180x180", "type": "image/png" }, { "src": "icons/icon-1024.png", "sizes": "1024x1024", "type": "image/png" }] }

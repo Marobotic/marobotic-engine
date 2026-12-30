@@ -1,0 +1,67 @@
+// Vault-Files' native side: only what a web page can't do. Android's is MainActivity.kt; here is the iPhone's: half of
+// the PIN's key and the Face ID copy of the file key, both in the Keychain of this device alone.
+#[cfg(target_os = "ios")]
+#[path = "../../../../packages/ui/ios/app_shell.rs"]
+#[allow(dead_code)]
+mod app_shell;
+#[cfg(target_os = "ios")]
+mod keychain;
+#[cfg(any(target_os = "ios", test))]
+mod pin;
+
+#[cfg(target_os = "ios")]
+mod commands {
+    use crate::{keychain, pin};
+    const PIN: &str = "dev.marobotic.vaultfiles.pin";
+    const BIO: &str = "dev.marobotic.vaultfiles.face";
+
+    #[tauri::command]
+    pub fn pin_set(verifier: String, share: String) -> Result<(), String> {
+        keychain::save(PIN, pin::new(&verifier, &share).as_bytes(), false)
+    }
+    /// { share } | { left }. The try is written down before the answer is given.
+    #[tauri::command]
+    pub fn pin_open(verifier: String) -> Result<String, String> {
+        let Ok(kept) = keychain::open(PIN, None) else { return Ok(r#"{"left":0}"#.into()) };
+        let (keep, answer) = pin::open(&kept, &verifier);
+        match keep {
+            Some(k) => keychain::save(PIN, k.as_bytes(), false)?,
+            None => keychain::clear(PIN),
+        }
+        Ok(answer)
+    }
+    #[tauri::command]
+    pub fn pin_clear() {
+        keychain::clear(PIN);
+    }
+    #[tauri::command]
+    pub async fn bio_save(secret: String) -> Result<(), String> {
+        tauri::async_runtime::spawn_blocking(move || keychain::save(BIO, secret.as_bytes(), true)).await.map_err(|e| e.to_string())?
+    }
+    /// Waits for Face ID, so never on the main thread.
+    #[tauri::command]
+    pub async fn bio_open() -> Result<String, String> {
+        let b = tauri::async_runtime::spawn_blocking(|| keychain::open(BIO, Some("Open Vault-Files"))).await.map_err(|e| e.to_string())??;
+        String::from_utf8(b).map_err(|e| e.to_string())
+    }
+    #[tauri::command]
+    pub fn bio_clear() {
+        keychain::clear(BIO);
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "ios")]
+    let builder = builder
+        .setup(|app| {
+            use tauri::Manager;
+            if let Some(w) = app.get_webview_window("main") {
+                w.with_webview(|v| app_shell::install(v.inner()))?;
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![commands::pin_set, commands::pin_open, commands::pin_clear, commands::bio_save, commands::bio_open, commands::bio_clear]);
+    builder.run(tauri::generate_context!()).expect("error while running Vault-Files");
+}

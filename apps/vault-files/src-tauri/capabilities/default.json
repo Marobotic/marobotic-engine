@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The one window: Tauri's core, and the app's own commands (registered in lib.rs).",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

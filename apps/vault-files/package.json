@@ -1,0 +1,17 @@
+{
+  "name": "@marobotic/vault-files",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@marobotic/crypto": "*",
+    "pdfjs-dist": "^5.4.0"
+  },
+  "scripts": {
+    "build:ui": "node build.mjs",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.1"
+  }
+}
