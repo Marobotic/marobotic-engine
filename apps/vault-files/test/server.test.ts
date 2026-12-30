@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createFilesServer } from "../server/server.ts";
 
@@ -91,4 +91,49 @@ test("the key record is never overwritten from an old copy; the records are back
   srv.backup();
   const f = readdirSync(join(blobs, "records")); assert.equal(f.length, 1);
   assert.equal(readFileSync(join(blobs, "records", f[0]!)).subarray(0, 6).toString(), "SQLite");
+});
+
+test("a copy needs no upload, outlives the file it came from, and the bytes go with the last one", async () => {
+  const f = id(), c = id(), data = randomBytes(5000);
+  await call("maro", "POST", "/api/files", { id: f, size: 5000, meta: "a" });
+  assert.equal((await call("maro", "POST", `/api/files/${f}/copy`, { id: c, meta: "b" })).status, 409);
+  await call("maro", "PUT", `/api/files/${f}/data`, data, { "x-at": "0" }); await call("maro", "PUT", `/api/files/${f}/thumb`, Buffer.from("tt"));
+  assert.equal((await call("mido", "POST", `/api/files/${f}/copy`, { id: c, meta: "b" })).status, 404);
+  assert.equal((await call("maro", "POST", `/api/files/${f}/copy`, { id: c, meta: "b" })).status, 200);
+  const row = (await call("maro", "GET", "/api/files")).j.files.find((x: any) => x.id === c);
+  assert.deepEqual([row.meta, row.blob, row.done, row.thumb], ["b", f, true, true]);
+  await srv.settle(); await srv.settle();
+  await call("maro", "DELETE", `/api/files/${f}`); await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual((await call("maro", "GET", `/api/files/${c}/data`)).b, data);
+  assert.equal((await call("maro", "GET", `/api/files/${c}/thumb`)).b.toString(), "tt");
+  const c2 = id(); await call("maro", "POST", `/api/files/${c}/copy`, { id: c2, meta: "c" }); await call("maro", "DELETE", `/api/files/${c}`);
+  assert.deepEqual((await call("maro", "GET", `/api/files/${c2}/data`)).b, data);
+  await call("maro", "DELETE", `/api/files/${c2}`); await new Promise((r) => setTimeout(r, 50));
+  assert.ok(!existsSync(join(blobs, acct("maro"), f)));
+});
+
+test("a passkey signs in only with our challenge, once, for our page, with its owner there; removing it ends its sessions", async () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const pid = randomBytes(16).toString("base64url"), key = publicKey.export({ format: "der", type: "spki" }).toString("base64url");
+  assert.equal((await call("maro", "POST", "/api/passkeys", { id: pid, key: "bm8", sealed: "s", name: "PC" })).status, 400);
+  assert.equal((await call("maro", "POST", "/api/passkeys", { id: pid, key, sealed: "sealed-box", name: "PC" })).status, 200);
+  assert.equal((await call("mido", "POST", "/api/passkeys", { id: pid, key, sealed: "x", name: "PC" })).status, 409);
+  const post = async (path: string, b: unknown) => { const r = await fetch(base + path, { method: "POST", body: JSON.stringify(b) }); return { status: r.status, j: (await r.json()) as any }; };
+  const go = async (o: { challenge?: string; origin?: string; rp?: string; flags?: number; type?: string; by?: typeof privateKey } = {}) => {
+    const challenge = o.challenge ?? (await post("/api/passkey/begin", {})).j.challenge;
+    const client = Buffer.from(JSON.stringify({ type: o.type ?? "webauthn.get", challenge, origin: o.origin ?? "https://files.marobotic.dev" }));
+    const auth = Buffer.concat([createHash("sha256").update(o.rp ?? "files.marobotic.dev").digest(), Buffer.from([o.flags ?? 5, 0, 0, 0, 0])]);
+    const sig = sign("sha256", Buffer.concat([auth, createHash("sha256").update(client).digest()]), o.by ?? privateKey);
+    return { challenge, ...(await post("/api/passkey/login", { id: pid, client: client.toString("base64url"), auth: auth.toString("base64url"), sig: sig.toString("base64url") })) };
+  };
+  const good = await go();
+  assert.equal(good.status, 200); assert.equal(good.j.sealed, "sealed-box");
+  assert.equal((await go({ challenge: good.challenge })).status, 403);
+  for (const bad of [{ challenge: "made-up" }, { origin: "https://evil.dev" }, { rp: "marobotic.dev" }, { flags: 1 }, { type: "webauthn.create" }, { by: generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey }]) assert.equal((await go(bad)).status, 403, JSON.stringify(Object.keys(bad)));
+  assert.equal((await call(good.j.session, "GET", "/api/files")).j.rev, (await call("maro", "GET", "/api/files")).j.rev);
+  assert.equal((await call(`${good.j.session}x`, "GET", "/api/files")).status, 401);
+  assert.deepEqual((await call("mido", "GET", "/api/passkeys")).j, []);
+  await call("mido", "DELETE", `/api/passkeys/${pid}`); assert.equal((await go()).status, 200);
+  await call("maro", "DELETE", `/api/passkeys/${pid}`);
+  assert.equal((await call(good.j.session, "GET", "/api/files")).status, 401); assert.equal((await go()).status, 404);
 });

@@ -1,7 +1,7 @@
 // files.marobotic.dev, as the app asks it.
 import type { KeyRecord } from "./crypto.ts";
 
-export type Remote = { id: string; size: number; done: boolean; meta: string; thumb: boolean; created: number; deleted?: undefined } | { id: string; deleted: true };
+export type Remote = { id: string; size: number; done: boolean; meta: string; thumb: boolean; created: number; blob?: string; deleted?: undefined } | { id: string; deleted: true };
 export class Offline extends Error { constructor() { super("Can't reach marobotic.dev"); } }
 export class ApiError extends Error {
   status: number; body: Record<string, unknown>;
@@ -35,10 +35,16 @@ export function api(base: string, session: () => string) {
     meta: (id: string, meta: string) => call("PUT", `/files/${id}/meta`, { meta }),
     putThumb: (id: string, data: Uint8Array) => call("PUT", `/files/${id}/thumb`, data as Uint8Array<ArrayBuffer>),
     thumb: async (id: string) => new Uint8Array(await (await call("GET", `/files/${id}/thumb`)).arrayBuffer()),
+    copy: (id: string, to: string, meta: string) => call("POST", `/files/${id}/copy`, { id: to, meta }),
     remove: (id: string) => call("DELETE", `/files/${id}`),
     pinSet: (device: string, verifier: string, share: string) => call("POST", "/pin", { device, verifier, share }),
     pinOpen: (device: string, verifier: string) => json<{ share: string }>(call("POST", "/pin/open", { device, verifier })),
     pinClear: (device: string) => call("DELETE", `/pin/${device}`),
+    passkeys: () => json<{ id: string; name: string; made: number }[]>(call("GET", "/passkeys")),
+    passkeyAdd: (p: { id: string; key: string; sealed: string; name: string }) => call("POST", "/passkeys", p),
+    passkeyRemove: (id: string) => call("DELETE", `/passkeys/${id}`),
+    passkeyBegin: () => json<{ challenge: string }>(call("POST", "/passkey/begin")),
+    passkeyLogin: (a: { id: string; client: string; auth: string; sig: string }) => json<{ session: string; sealed: string }>(call("POST", "/passkey/login", a)),
   };
 }
 export type Api = ReturnType<typeof api>;

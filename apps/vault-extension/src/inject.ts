@@ -36,6 +36,19 @@
 
   const define = (o: object, props: Record<string, unknown>) => { for (const [k, v] of Object.entries(props)) Object.defineProperty(o, k, { value: v, enumerable: true, configurable: true }); return o; };
 
+  type Vals = { first: BufferSource; second?: BufferSource };
+  type Ext = { prf?: { eval?: Vals; evalByCredential?: Record<string, Vals> } } | undefined;
+  /** A site that wants a key from the passkey (PRF) sends its salts along. */
+  const prfAsk = (x: Ext) => {
+    const one = (v: Vals) => ({ first: b64(v.first), ...(v.second ? { second: b64(v.second) } : {}) });
+    return x?.prf ? { prf: { ...(x.prf.eval ? { eval: one(x.prf.eval) } : {}), ...(x.prf.evalByCredential ? { evalByCredential: Object.fromEntries(Object.entries(x.prf.evalByCredential).map(([k, v]) => [k, one(v)])) } : {}) } } : {};
+  };
+  type PrfOut = { enabled?: boolean; results?: { first: string; second?: string } };
+  const prfOut = (kind: "create" | "get", r: Record<string, unknown>) => {
+    const p = r.prf as PrfOut | undefined;
+    return p ? { prf: { ...(kind === "create" ? { enabled: !!p.enabled } : {}), ...(p.results ? { results: { first: buf(p.results.first), ...(p.results.second ? { second: buf(p.results.second) } : {}) } } : {}) } } : {};
+  };
+
   function credential(kind: "create" | "get", r: Record<string, string | number>): PublicKeyCredential {
     const raw = buf(r.id as string);
     const response = kind === "create"
@@ -56,7 +69,7 @@
     });
     return define(Object.create(PublicKeyCredential.prototype), {
       id: r.id, rawId: raw, type: "public-key", authenticatorAttachment: "platform", response,
-      getClientExtensionResults: () => (kind === "create" ? { credProps: { rk: true } } : {}), toJSON: json,
+      getClientExtensionResults: () => ({ ...(kind === "create" ? { credProps: { rk: true } } : {}), ...prfOut(kind, r) }), toJSON: json,
     }) as PublicKeyCredential;
   }
 
@@ -66,7 +79,7 @@
     const o = {
       rp: { id: pk.rp.id, name: pk.rp.name }, user: { id: b64(pk.user.id), name: pk.user.name, displayName: pk.user.displayName },
       challenge: b64(pk.challenge), pubKeyCredParams: pk.pubKeyCredParams.map((p) => ({ type: p.type, alg: p.alg })),
-      excludeCredentials: (pk.excludeCredentials ?? []).map((c) => ({ id: b64(c.id) })),
+      excludeCredentials: (pk.excludeCredentials ?? []).map((c) => ({ id: b64(c.id) })), ...prfAsk(pk.extensions as Ext),
     };
     const r = await ask("create", o, options?.signal);
     if (r.fallback) return nativeCreate(options);
@@ -77,7 +90,7 @@
   creds.get = async function (options?: CredentialRequestOptions) {
     const pk = options?.publicKey;
     if (!pk) return nativeGet(options);
-    const o = { rpId: pk.rpId, challenge: b64(pk.challenge), allowCredentials: (pk.allowCredentials ?? []).map((c) => ({ id: b64(c.id) })) };
+    const o = { rpId: pk.rpId, challenge: b64(pk.challenge), allowCredentials: (pk.allowCredentials ?? []).map((c) => ({ id: b64(c.id) })), ...prfAsk(pk.extensions as Ext) };
     const r = await ask("get", o, options?.signal, options?.mediation === "conditional");
     if (r.fallback) return nativeGet(options);
     if (r.error) throw new DOMException(String(r.error), String(r.name || "NotAllowedError"));

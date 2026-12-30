@@ -26,12 +26,14 @@ jobs:
       - run: npm install
       - run: node --test apps/vault-files/test/core.test.ts apps/vault-files/test/server.test.ts
       - run: node apps/vault-files/build.mjs
-      - run: |
+      - shell: bash {0}
+        run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright-core@1.57
           node "$RUNNER_TEMP/pw/node_modules/playwright-core/cli.js" install --with-deps ${{ matrix.browser == 'webkit' && 'webkit' || 'chrome' }}
           PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots & one=$!
-          PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots more; two=$?
-          wait $one && exit $two
+          PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots explorer & two=$!
+          PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots more; three=$?
+          wait $one; a=$?; wait $two; b=$?; exit $((a + b + three))
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "shots-${{ matrix.browser }}", path: shots, retention-days: 7 }

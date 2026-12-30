@@ -8,7 +8,7 @@ import { inApp, isMobile, isWeb } from "../../vault/ui/platform.ts";
 import { api, Offline } from "../src/api.ts";
 import { newKeyRecord, newShare, openBox, openByPassword, openByRecovery, recoveryOf, rewrap, sealBox, type KeyRecord } from "../src/crypto.ts";
 import { DEFAULTS, type Engine, type Item, type Settings, type State } from "../src/engine.ts";
-import { bio, half, ios, saveOutside, WrongPin } from "./native.ts";
+import { bio, half, ios, passkey, saveOutside, WrongPin } from "./native.ts";
 import { look } from "./thumb.ts";
 
 const BASE = isWeb ? location.origin : "https://files.marobotic.dev";
@@ -45,27 +45,29 @@ function toast(text: string, kind = "error") {
 const failed = (e: unknown) => { const m = (e as Error)?.message ?? String(e); if (m !== "stopped" && m !== "cancelled" && m !== "locked") toast(m); };
 
 // What is on top of the files. The phone's Back, the browser's and Escape all close the top one.
-type Layer = { el: HTMLElement; end?: () => void };
-const layers: Layer[] = [];
-function push(el: HTMLElement, end?: () => void) {
-  layers.push({ el, end }); history.pushState({ n: layers.length }, "");
-  return () => { if (layers.at(-1)?.el === el) history.back(); };
+type Layer = { el: HTMLElement; end?: () => void; under?: boolean };   // under: a folder, a step back with nothing on top
+const layers: Layer[] = [], covered = () => layers.some((l) => !l.under), stepped: (() => void)[] = [];
+/** Returns what closes it again; that resolves once it is gone, so what comes next doesn't get closed in its place. */
+function push(el: HTMLElement, end?: () => void, under = false) {
+  layers.push({ el, end, under }); history.pushState({ n: layers.length }, "");
+  return () => new Promise<void>((r) => { if (layers.at(-1)?.el !== el) return r(); stepped.push(r); history.back(); });
 }
-function pop() { const l = layers.pop(); l?.el.remove(); l?.end?.(); if (!layers.length) $app.inert = false; }
-addEventListener("popstate", () => pop());
-addEventListener("keydown", (e) => { if (e.key === "Escape" && layers.length) { e.preventDefault(); history.back(); } });
+function pop() { const l = layers.pop(); l?.el.remove(); if (!covered()) $app.inert = false; l?.end?.(); }
+let skip = 0;
+addEventListener("popstate", () => { if (skip) { skip--; return; } pop(); stepped.splice(0).forEach((r) => r()); });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && covered()) { e.preventDefault(); e.stopImmediatePropagation(); history.back(); } });
 Object.assign(globalThis, { vaultFilesBack: () => { if (!layers.length) return false; history.back(); return true; } });
 /** Closes everything without going through the history one by one (locking). */
-function popAll() { const n = layers.length; while (layers.length) pop(); if (n) history.go(-n); }
+function popAll() { const n = layers.length; while (layers.length) pop(); if (n) { skip++; history.go(-n); } }
 
 type Row = { icon?: string; label: string; go: () => void; danger?: boolean; on?: boolean } | null;
 function menu(at: HTMLElement | { x: number; y: number }, rows: Row[], title?: string) {
   const m = h("div", { class: "m-menu", role: "menu" });
-  const back = h("div", { style: "position:fixed;inset:0;z-index:59", onpointerdown: (e: Event) => { if (e.target === back) { e.preventDefault(); close(); } } }, m);
+  const back = h("div", { style: "position:fixed;inset:0;z-index:59", oncontextmenu: (e: Event) => e.preventDefault(), onpointerdown: (e: Event) => { if (e.target === back) { e.preventDefault(); void close(); } } }, m);
   if (title) m.append(h("div", { class: "t" }, title));
   for (const r of rows) {
     if (!r) { m.append(h("div", { class: "sep" })); continue; }
-    m.append(h("button", { type: "button", role: "menuitem", class: `r ${r.danger ? "danger" : ""}`, onclick: () => { close(); setTimeout(r.go); } }, r.icon && icon(r.icon), h("span", {}, r.label), r.on && (() => { const c = icon("check"); c.classList.add("check"); return c; })()));
+    m.append(h("button", { type: "button", role: "menuitem", class: `r ${r.danger ? "danger" : ""}`, onclick: () => void close().then(r.go) }, r.icon && icon(r.icon), h("span", {}, r.label), r.on && (() => { const c = icon("check"); c.classList.add("check"); return c; })()));
   }
   document.body.append(back);
   const close = push(back);
@@ -78,8 +80,8 @@ function dialog(title: string, body: Kid[], yes: string, go: () => void | Promis
   const ok = h("button", { type: "submit", class: `m-btn ${danger ? "danger" : "primary"}` }, yes);
   const form = h("form", { class: "m-modal confirm", role: "dialog", "aria-modal": "true", "aria-label": title, onsubmit: async (e: Event) => {
     e.preventDefault(); ok.disabled = true;
-    try { await go(); close(); } catch (x) { failed(x); ok.disabled = false; }
-  } }, h("header", {}, title), h("div", { class: "content" }, ...body), h("footer", {}, btn("Cancel", () => close(), "ghost"), ok));
+    try { await go(); await close(); } catch (x) { failed(x); ok.disabled = false; }
+  } }, h("header", {}, title), h("div", { class: "content" }, ...body), h("footer", {}, btn("Cancel", () => void close(), "ghost"), ok));
   const over = h("div", { class: "m-overlay" }, form);
   document.body.append(over);
   const close = push(over);
@@ -93,11 +95,13 @@ function page(title: string, ...right: Kid[]) {
 }
 
 // ------------------------------------------------------------------ this device
-type Me = { email: string; session: string; device: string; pin: string; bio?: string };
+/** `pin`: none when this browser opens only with a passkey. `key`: a passkey has opened it here before. */
+type Me = { email: string; session: string; device: string; pin?: string; bio?: string; key?: boolean };
 const ME = "vf.me", SET = "vf.set";
-type Sets = Settings & { lock: number };
+type Sets = Settings & { lock: number; sort: "name" | "added" | "size" | "type"; desc: boolean; rows: boolean };
 const load = <T>(k: string): T | null => { try { return JSON.parse(localStorage.getItem(k) ?? "null"); } catch { return null; } };
-let me = load<Me>(ME), sets: Sets = { ...DEFAULTS, lock: 1, ...load<Partial<Sets>>(SET) };
+let me = load<Me>(ME), sets: Sets = { ...DEFAULTS, lock: 1, sort: "name", desc: false, rows: false, ...load<Partial<Sets>>(SET) };
+if (me?.bio && !inApp) delete me.bio;   // the first version's Windows Hello, now a passkey
 const saveMe = () => localStorage.setItem(ME, JSON.stringify(me));
 let session = me?.session ?? "";
 const net = api(BASE, () => session);
@@ -147,7 +151,7 @@ function signInScreen(create = false) {
       await init();
       const r = await account.start(e, p, create);
       if ("ticket" in r) codeScreen(e, p, r.ticket); else await keyStep(e, p, r.session);
-    }, h("div", { class: "stack" }, btn(create ? "I have an account" : "Create an account", () => signInScreen(!create), "subtle"),
+    }, h("div", { class: "stack" }, !create && passkey.supported && keyBtn("Sign in with a passkey"), btn(create ? "I have an account" : "Create an account", () => signInScreen(!create), "subtle"),
       !create && btn("Forgot password", async () => {
         const e = email.i.value.trim(); if (!e) return toast("Enter your email first.");
         try { await account.forgot(e); toast("If that account exists, a link is on its way.", "ok"); } catch (x) { failed(x); }
@@ -155,6 +159,21 @@ function signInScreen(create = false) {
   if (slot) captcha.warm(slot);
   if (!isMobile) (email.i.value ? pw.i : email.i).focus();
 }
+/** Signs in or opens with a passkey: it proves who it is to marobotic.dev, and only it can open the file key kept there. */
+const keyBtn = (label: string, cls = "big") => { const b: HTMLButtonElement = h("button", { type: "button", class: `m-btn ${cls}`, onclick: async () => {
+  b.disabled = true; quiet = true;
+  try {
+    await init();
+    const r = await passkey.use(net);
+    if (me && me.email !== r.email && started) await eng.forgetAll();
+    captcha.drop(); session = r.session;
+    const same = me?.email === r.email ? me : null;
+    me = { ...same, email: r.email, session, device: same?.device ?? newDevice(), key: true };
+    saveMe(); await opened(r.box);
+  } catch (e) { if ((e as Error).name !== "NotAllowedError" && (e as Error).name !== "AbortError") failed(e); b.disabled = false; }
+  finally { quiet = false; }
+} }, icon("key"), label); return b; };
+const newDevice = () => toBase64(crypto.getRandomValues(new Uint8Array(12)));
 function codeScreen(email: string, password: string, ticket: string) {
   captcha.drop();
   const c = field("Code", { inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6" });
@@ -216,14 +235,14 @@ function pinPad(title: string, text: string, go: (pin: string) => Promise<string
   const pad = h("div", { class: "pad" }, ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => h("button", { type: "button", onclick: () => key(String(n)) }, String(n))),
     corner || h("span"), h("button", { type: "button", onclick: () => key("0") }, "0"), h("button", { type: "button", class: "bare", "aria-label": "Delete", onclick: () => key("del") }, icon("back")));
   gate(mark(), h("h1", {}, title), h("p", {}, text), dots, wrong, pad, ...below);
-  onkeydown = (e) => { if (!pad.isConnected || layers.length) return; if (/^\d$/.test(e.key)) void key(e.key); else if (e.key === "Backspace") void key("del"); };
+  onkeydown = (e) => { if (!pad.isConnected || covered()) return; if (/^\d$/.test(e.key)) void key(e.key); else if (e.key === "Backspace") void key("del"); };
 }
 function choosePin(email: string, b: Uint8Array, done?: () => void) {
   const first = () => pinPad("Choose a PIN", "Six digits. It opens Vault-Files on this device.", async (one) => {
     if (/^(\d)\1+$/.test(one) || "0123456789876543210".includes(one)) return "Choose one that's harder to guess.";
     pinPad("Once more", "Type the same PIN again.", async (two) => {
       if (two !== one) { first(); toast("The two PINs were different."); return; }
-      const device = me?.email === email ? me.device : toBase64(crypto.getRandomValues(new Uint8Array(12)));
+      const device = me?.email === email ? me.device : newDevice();
       const parts = await eng.pinParts(device, one), share = newShare();
       await half.set(net, device, parts.verifier, share);
       me = { ...(me?.email === email ? me : {}), email, session, device, pin: await sealBox(parts.half, share, b) };
@@ -235,7 +254,7 @@ function choosePin(email: string, b: Uint8Array, done?: () => void) {
   first();
 }
 async function offerBio() {
-  if (me?.bio || !(await bio.available())) return;
+  if (!inApp || me?.bio || !(await bio.available())) return;
   dialog(`Use ${bio.name}?`, [h("p", { style: "margin:0;color:var(--soft)" }, "It opens Vault-Files on this device. The PIN always works too.")], "Turn on", () => setBio(true));
 }
 async function setBio(on: boolean) {
@@ -246,6 +265,7 @@ async function setBio(on: boolean) {
 
 let failedOnce = false;
 function lockScreen() {
+  if (!me!.pin) return gate(mark(), h("h1", {}, "Vault-Files"), h("p", {}, me!.email), h("div", { class: "stack" }, keyBtn("Open with your passkey", "primary big"), btn("Sign in another way", () => signInScreen(), "subtle")));
   const useBio = async () => {
     quiet = true;
     try { await opened(await bio.open(me!.bio!)); }
@@ -264,8 +284,8 @@ function lockScreen() {
       if (e.left) return e.left > 5 ? "Wrong PIN" : `Wrong PIN. ${e.left} ${e.left === 1 ? "try" : "tries"} left.`;
       signInScreen(); toast("Sign in with your password to choose a new PIN. Your files are safe."); return;
     }
-    await opened(await openBox(parts.half, share, me!.pin));
-  }, [btn("Forgot PIN", () => signInScreen(), "subtle")], me!.bio ? h("button", { type: "button", class: "bare", title: bio.name, "aria-label": bio.name, onclick: useBio }, icon("usercheck")) : undefined);
+    await opened(await openBox(parts.half, share, me!.pin!));
+  }, [h("div", { class: "stack" }, me!.key && passkey.supported && keyBtn("Use a passkey", ""), btn("Forgot PIN", () => signInScreen(), "subtle"))], me!.bio ? h("button", { type: "button", class: "bare", title: bio.name, "aria-label": bio.name, onclick: useBio }, icon("usercheck")) : undefined);
   // By itself once, as phones do; a browser wants a click first.
   if (me!.bio && inApp && !failedOnce && document.visibilityState === "visible") { failedOnce = true; setTimeout(() => { if (!box) void useBio(); }, 350); }
 }
@@ -276,6 +296,8 @@ async function opened(b: Uint8Array) {
 }
 function lock() {
   if (!box) return;
+  if (unsaved) void unsaved().catch(() => {});
+  unsaved = null; clip = null; sel.clear();
   box.fill(0); box = null; popAll(); pics.forEach((u) => u && URL.revokeObjectURL(u)); pics.clear();
   void eng.lock(); failedOnce = false; lockScreen();
 }
@@ -298,55 +320,169 @@ setInterval(() => {
 }, 15_000);
 
 // ------------------------------------------------------------------ the files
-const kindOf = (i: { type: string }) => (i.type.startsWith("image/") ? "image" : i.type.startsWith("video/") ? "video" : i.type.startsWith("audio/") ? "music" : i.type.startsWith("text/") ? "notes" : "file");
+const TYPES: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", avif: "image/avif", heic: "image/heic", svg: "image/svg+xml", mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm", mkv: "video/x-matroska", mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg", flac: "audio/flac", pdf: "application/pdf",
+  txt: "text/plain", md: "text/markdown", csv: "text/csv", html: "text/html", htm: "text/html", css: "text/css", js: "text/javascript", json: "application/json", xml: "application/xml" };
+const PLAIN = new Set("txt md csv tsv html htm css js mjs ts tsx jsx json xml log ini cfg conf env yml yaml toml sh bash bat cmd ps1 py rb php java kt c h cpp hpp cs go rs swift sql lua srt vtt reg gitignore".split(" "));
+const extOf = (name: string) => (name.includes(".") ? name.split(".").pop()!.toLowerCase() : "");
+const typeOf = (name: string, given = "") => TYPES[extOf(name)] ?? (given || (PLAIN.has(extOf(name)) ? "text/plain" : "application/octet-stream"));
+const isText = (i: Item) => !i.dir && (i.type.startsWith("text/") || PLAIN.has(extOf(i.name)));
+const kindOf = (i: Item) => (i.dir ? "folder" : i.type.startsWith("image/") ? "image" : i.type.startsWith("video/") && extOf(i.name) !== "ts" ? "video" : i.type.startsWith("audio/") ? "music" : isText(i) ? "notes" : "file");
 const TABS = [["All", ""], ["Pictures", "image"], ["Videos", "video"], ["Text", "notes"], ["Files", "file"]] as const;
-let tab = "", find = "";
+let tab = "", find = "", cwd: string | undefined, anchor = "";
+const sel = new Set<string>();
+let clip: { ids: string[]; cut: boolean } | null = null;
 const pics = new Map<string, string | null>();   // id -> the small picture's address
-const TYPES: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", avif: "image/avif", heic: "image/heic", svg: "image/svg+xml", mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm", mkv: "video/x-matroska", mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg", flac: "audio/flac", pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv", log: "text/plain", json: "text/plain" };
-const typeOf = (f: File) => f.type || TYPES[f.name.split(".").pop()!.toLowerCase()] || "application/octet-stream";
+const fine = matchMedia("(any-pointer: fine)").matches;
+const itemOf = (id: string | undefined) => state?.items.find((i) => i.id === id);
+/** The folders from the top down to this one. */
+const pathOf = (id: string | undefined) => { const out: Item[] = []; for (let i = itemOf(id); i; i = itemOf(i.in)) out.unshift(i); return out; };
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
-async function addFiles(list: Iterable<File>) {
-  const fs = [...list];
-  for (const f of fs) {
+function goTo(folder: string | undefined) {
+  if (folder === cwd) return;
+  const was = cwd;
+  cwd = folder; sel.clear();
+  push(h("i"), () => { cwd = was; sel.clear(); draw?.(); }, true);
+  draw?.();
+}
+
+type Incoming = { file: File; path: string[] };
+/** Adds files, making the folders they came in. */
+async function addFiles(list: Incoming[], into = cwd) {
+  const made = new Map<string, Promise<string>>();
+  const folder = async (path: string[]): Promise<string | undefined> => {
+    if (!path.length) return into;
+    const k = path.join("/");
+    if (!made.has(k)) made.set(k, (async () => { const up = await folder(path.slice(0, -1)), name = path.at(-1)!; return state?.items.find((i) => i.dir && i.in === up && i.name === name)?.id ?? eng.folder(name, up); })());
+    return made.get(k);
+  };
+  for (const { file: f, path } of list) {
     if (!box) return;
-    const type = typeOf(f), { thumb, ...info } = await look(f, type);
-    try { await eng.add(f, { name: f.name || "Untitled", type, ...info }, thumb); } catch (e) { failed(e); }
+    const type = typeOf(f.name, f.type), { thumb, ...info } = await look(f, type);
+    try { await eng.add(f, { name: f.name || "Untitled", type, ...info, in: await folder(path) }, thumb); } catch (e) { failed(e); }
   }
 }
-function pick(accept?: string) {
-  const i = h("input", { type: "file", multiple: true, accept, style: "display:none" });
+const plainFiles = (l: Iterable<File>): Incoming[] => [...l].map((file) => ({ file, path: file.webkitRelativePath.split("/").slice(0, -1) }));
+/** What was dropped, folders walked through. */
+async function dropped(d: DataTransfer): Promise<Incoming[]> {
+  const entries = [...d.items].map((i) => i.webkitGetAsEntry?.()).filter((e) => !!e), files = plainFiles(d.files);
+  if (!entries.some((e) => e.isDirectory)) return files;
+  const out: Incoming[] = [];
+  const walk = async (e: FileSystemEntry, path: string[]): Promise<void> => {
+    if (e.isFile) return void out.push({ file: await new Promise((ok, no) => (e as FileSystemFileEntry).file(ok, no)), path });
+    const r = (e as FileSystemDirectoryEntry).createReader();
+    for (;;) { const some = await new Promise<FileSystemEntry[]>((ok, no) => r.readEntries(ok, no)); if (!some.length) return; for (const x of some) await walk(x, [...path, e.name]); }
+  };
+  for (const e of entries) await walk(e, []);
+  return out;
+}
+function pick(accept?: string, whole = false) {
+  const i = h("input", { type: "file", multiple: true, accept, style: "display:none" }), into = cwd;
+  if (whole) i.webkitdirectory = true;
   document.body.append(i); quiet = true;
   const end = () => { i.remove(); setTimeout(() => { quiet = false; }, 1000); };
-  i.onchange = () => { const f = [...(i.files ?? [])]; end(); void addFiles(f); };
+  i.onchange = () => { const f = plainFiles(i.files ?? []); end(); void addFiles(f, into); };
   i.oncancel = end;
   i.click();
 }
-const shown = () => {
-  const words = find.toLowerCase().split(/\s+/).filter(Boolean);
-  return (state?.items ?? []).filter((i) => { const k = kindOf(i); return (!tab || k === tab || (tab === "file" && k === "music")) && words.every((w) => i.name.toLowerCase().includes(w)); });
-};
-const status = (i: Item) => {
+
+const SORTS = [["name", "Name"], ["added", "Date"], ["size", "Size"], ["type", "Type"]] as const;
+const byName = (a: Item, b: Item) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+function shown() {
+  const words = find.toLowerCase().split(/\s+/).filter(Boolean), flat = !!tab || words.length > 0;
+  const list = (state?.items ?? []).filter((i) => {
+    const k = kindOf(i);
+    return (flat || i.in === cwd) && (!tab || k === tab || (tab === "file" && k === "music")) && words.every((w) => i.name.toLowerCase().includes(w));
+  });
+  const by = sets.sort, way = sets.desc ? -1 : 1;
+  const order = (a: Item, b: Item) => way * (by === "name" ? byName(a, b) : by === "type" ? kindOf(a).localeCompare(kindOf(b)) || extOf(a.name).localeCompare(extOf(b.name)) : a[by] - b[by]) || byName(a, b);
+  return list.sort((a, b) => Number(!!b.dir) - Number(!!a.dir) || order(a, b));
+}
+const status = (i: Item, inside: Map<string | undefined, number>) => {
   if (i.up?.state === "failed") return i.up.error ?? "Not uploaded";
+  if (i.dir) return i.up && i.up.state !== "sending" ? "Waiting to upload" : inside.get(i.id) ? plural(inside.get(i.id)!, "item") : "Empty";
   if (i.up?.state === "sealing") return "Encrypting";
   if (i.up?.state === "waiting") return "Waiting to upload";
   if (i.up) return `Uploading ${Math.floor((i.up.got / i.up.size) * 100)}%`;
   if (i.down !== undefined) return `Downloading ${Math.floor((i.down / i.size) * 100)}%`;
-  return `${mb(i.size)} · ${i.here ? "On this device" : "Online only"}`;
+  return `${mb(i.size)} · ${i.here ? "On this device" : "Online only"}${tab || find ? (i.in ? ` · ${itemOf(i.in)?.name ?? ""}` : "") : ""}`;
 };
 
+// ------------------------------------------------------------------ what is done to them
+/** The ones meant: all that are selected when this is one of them, else just this one. */
+const meant = (id: string) => (sel.has(id) ? [...sel] : [id]);
+function hold(ids: string[], cut: boolean) { clip = { ids, cut }; sel.clear(); draw?.(); }
+async function put(ids: string[], cut: boolean, folder: string | undefined) {
+  try { await (cut ? eng.move(ids, folder) : eng.copy(ids, folder)); toast(`${plural(ids.length, "item")} ${cut ? "moved" : "copied"}`, "ok"); return true; }
+  catch (e) { failed(e); return false; }
+}
+async function paste() { const c = clip; if (!c) return; if (c.cut) clip = null; sel.clear(); draw?.(); if (!(await put(c.ids, c.cut, cwd)) && c.cut) { clip ??= c; draw?.(); } }
+function newFolder() {
+  const n = field("Name", { value: "New folder" });
+  dialog("New folder", [n.el], "Create", async () => { const v = n.i.value.trim(); if (!v) throw new Error("Type a name."); await eng.folder(v, cwd); });
+  n.i.select();
+}
+function rename(i: Item) {
+  const n = field("Name", { value: i.name });
+  dialog("Rename", [n.el], "Save", async () => { const v = n.i.value.trim(); if (!v) throw new Error("Type a name."); await eng.rename(i.id, v); });
+  n.i.setSelectionRange(0, !i.dir && i.name.lastIndexOf(".") > 0 ? i.name.lastIndexOf(".") : i.name.length);
+}
+function erase(ids: string[], leave?: () => void) {
+  const them = ids.map(itemOf).filter((i) => !!i), one = them.length === 1 ? them[0]! : null;
+  if (!them.length) return;
+  dialog(one ? (one.dir ? "Delete this folder?" : "Delete this file?") : `Delete ${plural(them.length, "item")}?`,
+    [h("p", { style: "margin:0;color:var(--soft);overflow-wrap:anywhere" }, `${one ? one.name : "They"}${one?.dir ? " and everything in it" : them.some((i) => i.dir) && !one ? ", with everything in the folders," : ""} ${one ? "is" : "are"} deleted on every device. This can't be undone.`)],
+    "Delete", async () => { await eng.remove(ids); sel.clear(); draw?.(); leave?.(); }, true);
+}
+function itemMenu(at: HTMLElement | { x: number; y: number }, id: string, leave?: () => void) {
+  const i = itemOf(id), ids = meant(id);
+  if (!i) return;
+  const done = i.up === undefined, many = ids.length > 1;
+  const rows: Row[] = many ? [] : i.dir ? [{ icon: "folder", label: "Open", go: () => goTo(id) }] : [
+    i.up?.state === "failed" ? { icon: "refresh", label: "Try again", go: () => void eng.retry(id) } : null,
+    isText(i) && done ? { icon: "edit", label: "Edit", go: () => void writer(i) } : null,
+    i.down !== undefined ? { icon: "x", label: "Stop download", go: () => void eng.drop(id) }
+      : !done ? null : i.here ? { icon: "cloud", label: "Remove from this device", go: () => { void eng.drop(id); leave?.(); } } : { icon: "download", label: "Keep on this device", go: () => void eng.download(id).catch(failed) },
+    { icon: "external", label: "Save outside the app", go: () => outside(i) }];
+  const all: Row[] = [...rows.filter((r) => r), null,
+    { icon: "move", label: "Cut", go: () => { hold(ids, true); leave?.(); } }, { icon: "copy", label: "Copy", go: () => { hold(ids, false); leave?.(); } },
+    many ? null : { icon: "edit", label: "Rename", go: () => rename(i) }, { icon: "trash", label: "Delete", danger: true, go: () => erase(ids, leave) }];
+  menu(at, all.filter((r, n) => r || (n && all[n + 1] && n !== all.length - 2)), many ? plural(ids.length, "item") : i.name);
+}
+function open(i: Item) { if (i.dir) goTo(i.id); else viewer(i.id); }
+
 function library() {
-  const grid = h("div", { class: "grid" }), empty = h("div", { class: "m-empty" }), moving = h("div", { class: "moving", hidden: true }), note = h("div", { class: "note", hidden: true });
-  const tabs = h("div", { class: "m-tabs", role: "tablist" }, ...TABS.map(([name, k]) => h("button", { type: "button", role: "tab", class: tab === k ? "on" : "", onclick: (e: Event) => { tab = k; for (const b of tabs.children) b.classList.toggle("on", b === e.currentTarget); update(); } }, name)));
-  const search = h("input", { class: "m-field", type: "search", placeholder: "Search", "aria-label": "Search", value: find, oninput: () => { find = search.value; update(); } });
+  const grid = h("div", { class: "grid", role: "list" }), empty = h("div", { class: "m-empty" }), moving = h("div", { class: "moving", hidden: true }), note = h("div", { class: "note", hidden: true }), held = h("div", { class: "note", hidden: true }), crumbs = h("nav", { class: "crumbs", "aria-label": "Folder" });
+  const tabs = h("div", { class: "m-tabs", role: "tablist" }, ...TABS.map(([name, k]) => h("button", { type: "button", role: "tab", class: tab === k ? "on" : "", onclick: (e: Event) => { tab = k; sel.clear(); for (const b of tabs.children) b.classList.toggle("on", b === e.currentTarget); update(); } }, name)));
+  const search = h("input", { class: "m-field", type: "search", placeholder: "Search", "aria-label": "Search", value: find, oninput: () => { find = search.value; sel.clear(); update(); } });
   const add = h("button", { type: "button", class: "m-btn primary add", "aria-label": "Add", onclick: () => menu(add, [
-    { icon: "image", label: "Pictures and videos", go: () => pick("image/*,video/*") }, { icon: "file", label: "Files", go: () => pick() }, { icon: "notes", label: "Write text", go: () => writer() }]) }, icon("plus"), h("span", {}, "Add"));
+    { icon: "image", label: "Pictures and videos", go: () => pick("image/*,video/*") }, { icon: "file", label: "Files", go: () => pick() },
+    ...(inApp || isMobile ? [] : [{ icon: "upload", label: "A whole folder", go: () => pick(undefined, true) }]), null,
+    { icon: "folder", label: "New folder", go: newFolder }, { icon: "notes", label: "New text file", go: () => void writer() }]) }, icon("plus"), h("span", {}, "Add"));
+  const sorter = ibtn("sliders", "Sort", () => menu(sorter, [...SORTS.map(([k, label]) => ({ label, on: sets.sort === k, go: () => { set({ sort: k, desc: k === "added" || k === "size" }); update(); } })), null,
+    { label: sets.sort === "name" || sets.sort === "type" ? "A to Z" : "Smallest or oldest first", on: !sets.desc, go: () => { set({ desc: false }); update(); } }, { label: sets.sort === "name" || sets.sort === "type" ? "Z to A" : "Biggest or newest first", on: sets.desc, go: () => { set({ desc: true }); update(); } }], "Sort by"));
+  const view = ibtn(sets.rows ? "grid" : "list", sets.rows ? "Show as tiles" : "Show as a list", () => { set({ rows: !sets.rows }); library(); });
+  const tools = h("div", { class: "tools" }, tabs, sorter, view, add), count = h("b"), picked = h("div", { class: "tools picked", hidden: true }, ibtn("x", "Select nothing", () => { sel.clear(); update(); }), count, h("span", { class: "push" }),
+    
+    ...([["move", "Cut", () => hold([...sel], true)], ["copy", "Copy", () => hold([...sel], false)], ["trash", "Delete", () => erase([...sel])]] as const).map(([i, label, go]) => h("button", { type: "button", class: "m-btn subtle", "aria-label": label, onclick: go }, icon(i), h("span", {}, label))));
   const pause = ibtn("pause", "Pause uploads", () => set({ paused: !sets.paused }));
   const rate = h("button", { type: "button", class: "m-btn compact ghost", onclick: () => rateMenu(rate) });
   const line = h("div", {}, h("b"), h("small"));
   moving.append(line, rate, pause);
+  const scroll = h("div", { class: "scroll", onclick: (e: Event) => { if ((e.target === scroll || e.target === grid) && sel.size) { sel.clear(); update(); } } }, grid, empty);
+  grid.classList.toggle("rows", sets.rows);
   $app.replaceChildren(h("div", { class: "page" },
     h("div", { class: "bar main" }, h("h1", {}, "Vault-Files"), h("div", { class: "m-search" }, icon("search"), search), ibtn("lock", "Lock", lock), ibtn("gear", "Settings", settingsPage)),
-    h("div", { class: "tools" }, tabs, add), note, h("div", { class: "scroll" }, grid, empty), moving));
+    tools, picked, crumbs, note, held, scroll, moving));
+
+  // dragging onto a folder, or onto one in the path
+  let dragged: string[] = [];
+  const takes = (el: HTMLElement, id: string | undefined) => {
+    const ok = () => dragged.length > 0 && !dragged.includes(id ?? "");
+    el.addEventListener("dragover", (e) => { if (!ok()) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer!.dropEffect = e.ctrlKey ? "copy" : "move"; el.classList.add("over"); });
+    el.addEventListener("dragleave", () => el.classList.remove("over"));
+    el.addEventListener("drop", (e) => { el.classList.remove("over"); if (!ok()) return; e.preventDefault(); e.stopPropagation(); const ids = dragged; dragged = []; sel.clear(); void put(ids, !e.ctrlKey, id); });
+  };
 
   const seen = new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { seen.unobserve(e.target); void picture(e.target as HTMLElement); } }, { rootMargin: "400px" });
   async function picture(el: HTMLElement) {
@@ -356,39 +492,78 @@ function library() {
     pic.querySelector("img")?.remove(); pic.prepend(img);
   }
   const cards = new Map<string, HTMLElement>();
+  let touch = false, longPress = 0, pressed = false;
+  const toggle = (id: string) => { if (!sel.delete(id)) sel.add(id); anchor = id; update(); };
+  function choose(e: MouseEvent, id: string) {
+    if (e.shiftKey && anchor) {
+      const ids = shown().map((i) => i.id), [a, b] = [ids.indexOf(anchor), ids.indexOf(id)].sort((x, y) => x - y) as [number, number];
+      if (a >= 0) { if (!e.ctrlKey && !e.metaKey) sel.clear(); ids.slice(a, b + 1).forEach((x) => sel.add(x)); return update(); }
+    }
+    if (e.ctrlKey || e.metaKey) return toggle(id);
+    sel.clear(); sel.add(id); anchor = id; update();
+  }
   function card(i: Item) {
-    const el = h("div", { class: "file", tabindex: "0", role: "button", "data-id": i.id,
-      onclick: (e: Event) => { if (!(e.target as Element).closest(".m-ibtn")) viewer(i.id); },
-      onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter" && e.target === el) viewer(i.id); },
-      oncontextmenu: (e: MouseEvent) => { e.preventDefault(); itemMenu({ x: e.clientX, y: e.clientY }, i.id); } },
+    const id = i.id, now = () => itemOf(id);
+    const el = h("div", { class: `file ${i.dir ? "dir" : ""}`, tabindex: "0", role: "listitem", "data-id": id, draggable: fine ? "true" : undefined,
+      onpointerdown: (e: PointerEvent) => { touch = e.pointerType !== "mouse"; pressed = false; clearTimeout(longPress); if (touch && !(e.target as Element).closest("button")) longPress = setTimeout(() => { pressed = true; toggle(id); }, 450) as unknown as number; },
+      onpointerup: () => clearTimeout(longPress), onpointercancel: () => clearTimeout(longPress), onpointermove: (e: PointerEvent) => { if (Math.abs(e.movementX) + Math.abs(e.movementY) > 6) clearTimeout(longPress); },
+      onclick: (e: MouseEvent) => {
+        if ((e.target as Element).closest(".m-ibtn")) return;
+        if ((e.target as Element).closest(".tick")) return toggle(id);
+        if (!touch) return choose(e, id);   // a mouse selects, and opens with a double click, as on a computer
+        if (pressed) { pressed = false; return; }
+        if (sel.size) toggle(id); else open(now()!);
+      },
+      ondblclick: (e: MouseEvent) => { if (!touch && !(e.target as Element).closest("button")) { sel.clear(); open(now()!); } },
+      onkeydown: (e: KeyboardEvent) => { if (e.target !== el) return; if (e.key === "Enter") { e.preventDefault(); sel.clear(); open(now()!); } if (e.key === " ") { e.preventDefault(); toggle(id); } },
+      oncontextmenu: (e: MouseEvent) => { e.preventDefault(); if (touch) return; if (!sel.has(id)) { sel.clear(); sel.add(id); anchor = id; update(); } itemMenu({ x: e.clientX, y: e.clientY }, id); },
+      ondragstart: (e: DragEvent) => { if (touch) return e.preventDefault(); dragged = meant(id); e.dataTransfer!.setData("text/plain", ""); e.dataTransfer!.effectAllowed = "copyMove"; }, ondragend: () => { dragged = []; } },
       h("div", { class: "pic" }, icon(kindOf(i)), i.secs !== undefined && h("span", { class: "secs" }, clock(i.secs)), h("div", { class: "m-prog", hidden: true }, h("i"))),
-      h("div", { class: "say" }, h("div", {}, h("b"), h("small")), ibtn("more", "More", (e) => itemMenu(e.currentTarget as HTMLElement, i.id), "compact")));
+      h("button", { type: "button", class: "tick", tabindex: "-1", "aria-label": "Select" }, icon("check")),
+      h("div", { class: "say" }, h("div", {}, h("b"), h("small")), h("span", { class: "when" }, day(i.added)), ibtn("more", "More", (e) => itemMenu(e.currentTarget as HTMLElement, id), "compact")));
+    if (i.dir) takes(el, id);
     if (i.thumb) seen.observe(el);
-    cards.set(i.id, el);
+    cards.set(id, el);
     return el;
   }
+  let trail = "?";
   function update() {
     if (!state || !box || !grid.isConnected) return;
-    const list = shown(), keep = new Set(list.map((i) => i.id));
+    if (cwd && !itemOf(cwd)?.dir) cwd = undefined;      // deleted on another device
+    const list = shown(), keep = new Set(list.map((i) => i.id)), inside = new Map<string | undefined, number>();
+    for (const i of state.items) inside.set(i.in, (inside.get(i.in) ?? 0) + 1);
+    for (const id of sel) if (!keep.has(id)) sel.delete(id);
+    if (clip && !clip.ids.some(itemOf)) clip = null;
     for (const [id, el] of cards) if (!keep.has(id)) { seen.unobserve(el); el.remove(); cards.delete(id); }
     let at: Element | null = grid.firstElementChild;
     for (const i of list) {
       const el = cards.get(i.id) ?? card(i);
       if (el === at) at = at.nextElementSibling; else grid.insertBefore(el, at);
-      const part = i.up ? (i.up.state === "sending" || i.up.got ? i.up.got / i.up.size : null) : i.down !== undefined ? i.down / i.size : null;
-      const b = el.querySelector("b")!, s = el.querySelector("small")!, p = el.querySelector<HTMLElement>(".m-prog")!, say = status(i);
+      const part = i.dir ? null : i.up ? (i.up.state === "sending" || i.up.got ? i.up.got / i.up.size : null) : i.down !== undefined ? i.down / i.size : null;
+      const b = el.querySelector("b")!, s = el.querySelector("small")!, p = el.querySelector<HTMLElement>(".m-prog")!, say = status(i, inside);
       if (b.textContent !== i.name) { b.textContent = i.name; el.title = i.name; }
       if (s.textContent !== say) s.textContent = say;
       p.hidden = part === null; if (part !== null) p.style.setProperty("--v", `${part * 100}%`);
-      el.classList.toggle("failed", i.up?.state === "failed");
+      el.classList.toggle("failed", i.up?.state === "failed"); el.classList.toggle("sel", sel.has(i.id)); el.classList.toggle("cut", !!clip?.cut && clip.ids.includes(i.id));
     }
+    grid.classList.toggle("choosing", sel.size > 0);
     empty.hidden = list.length > 0;
-    if (!list.length) empty.replaceChildren(...(state.items.length ? [h("h2", {}, "Nothing found")] : [h("h2", {}, "Nothing here yet"), h("span", {}, "What you add is encrypted on this device before it is uploaded.")]));
-    const up = state.items.filter((i) => i.up && i.up.state !== "failed"), now = up.find((i) => i.up!.state === "sending");
+    if (!list.length) empty.replaceChildren(...(tab || find ? [h("h2", {}, "Nothing found")] : cwd ? [h("h2", {}, "This folder is empty")] : [h("h2", {}, "Nothing here yet"), h("span", {}, "What you add is encrypted on this device before it is uploaded.")]));
+    // the path, only inside a folder
+    const path = tab || find ? [] : pathOf(cwd), mark = path.map((i) => i.id + i.name).join("/");
+    if (mark !== trail) {
+      trail = mark; crumbs.hidden = !path.length;
+      crumbs.replaceChildren(...[undefined, ...path].flatMap((i, n) => { const b = h("button", { type: "button", "aria-current": n === path.length ? "page" : undefined, onclick: () => goTo(i?.id) }, i ? i.name : "Vault-Files"); takes(b, i?.id); return n ? [icon("right"), b] : [b]; }));
+      scroll.scrollTop = 0;
+    }
+    tools.hidden = sel.size > 0; picked.hidden = !sel.size; count.textContent = `${sel.size} selected`;
+    held.hidden = !clip;
+    if (clip) held.replaceChildren(h("span", {}, `${plural(clip.ids.length, "item")} to ${clip.cut ? "move" : "copy"}. Open the folder ${clip.ids.length === 1 ? "it goes" : "they go"} in.`), btn(clip.cut ? "Move here" : "Copy here", () => void paste(), "compact primary"), ibtn("x", "Cancel", () => { clip = null; update(); }, "compact"));
+
+    const up = state.items.filter((i) => i.up && i.up.state !== "failed" && !i.dir), now = up.find((i) => i.up!.state === "sending");
     moving.hidden = !up.length;
     if (up.length) {
-      const bits = sets.rate * 125;   // what the limit allows, until the real speed is known
-      const pace = state.speed || bits;
+      const pace = state.speed || sets.rate * 125;   // what the limit allows, until the real speed is known
       line.firstElementChild!.textContent = sets.paused ? "Uploads paused" : now ? `Uploading ${now.name}` : "Waiting to upload";
       line.lastElementChild!.textContent = [up.length > 1 && `${up.length} files`, `${mb(state.left)} left`, !sets.paused && now && state.speed > 0 && `${Math.round((state.speed * 8) / 1000)} kbps`, !sets.paused && pace > 0 && lasts(state.left / pace)].filter(Boolean).join(" · ");
       rate.textContent = rateName(sets.rate);
@@ -401,35 +576,31 @@ function library() {
   }
   draw = update; update();
 }
+// the keys a file explorer has
+addEventListener("keydown", (e) => {
+  if (!box || covered() || (e.target as Element).closest?.("input, textarea")) return;
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), one = sel.size === 1 ? itemOf([...sel][0]) : undefined;
+  if (mod && k === "a") shown().forEach((i) => sel.add(i.id));
+  else if (mod && (k === "c" || k === "x") && sel.size) return e.preventDefault(), hold([...sel], k === "x");
+  else if (mod && k === "v" && clip) return e.preventDefault(), void paste();
+  else if (e.key === "Delete" && sel.size) erase([...sel]);
+  else if (e.key === "F2" && one) rename(one);
+  else if (e.key === "Backspace" && cwd) goTo(itemOf(cwd)?.in);
+  else if (e.key === "Escape" && (sel.size || clip)) { if (sel.size) sel.clear(); else clip = null; }
+  else return;
+  e.preventDefault(); draw?.();
+});
 const RATES = [250, 500, 1000, 1500, 3000, 6000, 0];
 const rateName = (r: number) => (r ? `${r} kbps` : "No limit");
 const rateMenu = (at: HTMLElement, then?: () => void) => menu(at, RATES.map((r) => ({ label: r ? `${r} kbps, 1 GB in ${lasts(8e6 / r)}` : "No limit", on: r === sets.rate, go: () => { set({ rate: r }); draw?.(); then?.(); } })), "Upload limit");
-const itemOf = (id: string) => state?.items.find((i) => i.id === id);
 
-function itemMenu(at: HTMLElement | { x: number; y: number }, id: string, leave?: () => void) {
-  const i = itemOf(id);
-  if (!i) return;
-  menu(at, [
-    i.up?.state === "failed" ? { icon: "refresh", label: "Try again", go: () => void eng.retry(id) } : null,
-    kindOf(i) === "notes" && !i.up ? { icon: "edit", label: "Edit", go: () => void writer(i) } : null,
-    i.down !== undefined ? { icon: "x", label: "Stop download", go: () => void eng.drop(id) }
-      : i.up ? null : i.here ? { icon: "cloud", label: "Remove from this device", go: () => { void eng.drop(id); leave?.(); } } : { icon: "download", label: "Keep on this device", go: () => void eng.download(id).catch(failed) },
-    { icon: "edit", label: "Rename", go: () => {
-      const n = field("Name", { value: i.name });
-      dialog("Rename", [n.el], "Save", async () => { const v = n.i.value.trim(); if (!v) throw new Error("Type a name."); await eng.rename(id, v); });
-      n.i.setSelectionRange(0, i.name.lastIndexOf(".") > 0 ? i.name.lastIndexOf(".") : i.name.length);
-    } },
-    { icon: "external", label: "Save outside the app", go: () => outside(i) },
-    { icon: "trash", label: "Delete", danger: true, go: () => dialog("Delete this file?", [h("p", { style: "margin:0;color:var(--soft);overflow-wrap:anywhere" }, `${i.name} is deleted on every device. This can't be undone.`)], "Delete", async () => { await eng.remove(id); leave?.(); }, true) },
-  ].filter((r, n, a) => r || (n && a[n - 1])) as Row[], i.name);
-}
 function outside(i: Item) {
   dialog("Save outside the app?", [h("p", { style: "margin:0;color:var(--soft)" }, "That copy isn't encrypted, and other apps can open it.")], "Save", async () => {
     const b = await eng.view(i.id);
     try {
       if (!ios) { const said = await saveOutside(b, i.name); if (said) toast(said, "ok"); return; }
       // The iPhone opens its share sheet only straight after a tap, and a big file takes longer than that.
-      setTimeout(() => dialog("Ready", [h("p", { style: "margin:0;overflow-wrap:anywhere" }, i.name)], "Choose where", async () => { quiet = true; try { await saveOutside(b, i.name); } finally { quiet = false; void eng.close(i.id); } }), 50);
+      setTimeout(() => dialog("Ready", [h("p", { style: "margin:0;overflow-wrap:anywhere" }, i.name)], "Choose where", async () => { quiet = true; try { await saveOutside(b, i.name); } finally { quiet = false; void eng.close(i.id); } }), 300);
     } finally { if (!ios) setTimeout(() => void eng.close(i.id), 60_000); }
   });
 }
@@ -438,7 +609,8 @@ function outside(i: Item) {
 function viewer(id: string) {
   let cur = id, end: (() => void) | null = null, turn = 0;
   const more = ibtn("more", "More", (e) => itemMenu(e.currentTarget as HTMLElement, cur, () => setTimeout(() => { if (layers.at(-1)?.el === p.el) history.back(); }, 80)));
-  const p = page("", more), stage = h("div", { class: "stage" });
+  const edit = btn("Edit", () => { const i = itemOf(cur); if (i) { history.back(); setTimeout(() => void writer(i), 80); } }, "compact");
+  const p = page("", edit, more), stage = h("div", { class: "stage" });
   p.el.append(stage);
   const row = () => shown().filter((i) => ["image", "video"].includes(kindOf(i)));
   const step = (d: number) => { const r = row(), n = r.findIndex((i) => i.id === cur), to = n < 0 ? undefined : r[n + d]; if (to) void show(to.id); };
@@ -446,7 +618,7 @@ function viewer(id: string) {
     const mine = ++turn, i = itemOf(which);
     end?.(); end = null; cur = which; stage.className = "stage";
     if (!i) return history.back();
-    p.head.textContent = i.name;
+    p.head.textContent = i.name; edit.hidden = !isText(i) || !!i.up;
     const prog = h("div", { class: "m-prog" }, h("i")), say = h("span", {}, i.here ? "Opening…" : "Downloading…"), wait = h("div", { class: "wait" }, say, prog);
     stage.replaceChildren(); const later = setTimeout(() => { if (mine === turn) stage.append(wait); }, 150);
     const tick = setInterval(() => { const n = itemOf(which); prog.hidden = n?.down === undefined; if (n?.down !== undefined) { prog.style.setProperty("--v", `${(n.down / n.size) * 100}%`); say.textContent = `Downloading, ${mb(n.down)} of ${mb(n.size)}`; } else say.textContent = "Opening…"; }, 200);
@@ -464,7 +636,7 @@ function viewer(id: string) {
     else if (kind === "video" || kind === "music") {
       const v = h("video", { src: url, controls: true, playsinline: true, autoplay: true, controlslist: "nodownload noremoteplayback", onerror: cant });
       stage.replaceChildren(v); end = () => { v.pause(); v.removeAttribute("src"); v.load(); drop(); };
-    } else if (kind === "notes") { stage.replaceChildren(h("pre", { class: "copyable" }, await b.text())); if (!i.up) stage.append(h("span")); }
+    } else if (kind === "notes") { stage.replaceChildren(h("pre", { class: "copyable" }, await b.text())); }
     else if (i.type === "application/pdf") {
       const where = h("div", { class: "pdf" }); stage.replaceChildren(where);
       try { const stop = await (await import(new URL("pdf.js", location.href).href) as typeof import("./pdf.ts")).show(b, where); if (mine !== turn) stop(); else end = () => { stop(); drop(); }; } catch { cant(); }
@@ -484,35 +656,76 @@ function viewer(id: string) {
   void show(id);
 }
 
+/** What is being written and not saved yet; locking saves it instead of losing it. */
+let unsaved: (() => Promise<unknown>) | null = null;
+/** Any plain text file, as it is: its ending, its line breaks and its byte order mark stay. */
 async function writer(old?: Item) {
-  let was = "";
-  if (old) try { was = await (await eng.view(old.id)).text(); } catch (e) { return failed(e); }
-  const name = h("input", { class: "m-field", placeholder: "Title", "aria-label": "Title", value: old?.name.replace(/\.txt$/, "") ?? "" }), text = h("textarea", { "aria-label": "Text", placeholder: "Write here" });
-  text.value = was;
-  let saved = false;
+  let was = "", bom = "", crlf = false;
+  if (old) {
+    if (old.size > 5e6) return toast("This file is too big to edit here.");
+    try {
+      const raw = await (await eng.view(old.id)).arrayBuffer();
+      try { was = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw); } catch { return toast("This file isn't plain text in UTF-8, so editing it here would damage it."); }
+      if (was.includes("\0")) return toast("This isn't a text file.");
+    } catch (e) { return failed(e); }
+    if (was.startsWith("\uFEFF")) { bom = "\uFEFF"; was = was.slice(1); }
+    crlf = /\r\n/.test(was) && !/[^\r]\n|^\n/.test(was);
+    was = was.replace(/\r\n?/g, "\n");
+  }
+  const into = old ? old.in : cwd, first = old?.name ?? "New text.txt";
+  const name = h("input", { class: "m-field", placeholder: "Name", "aria-label": "Name", spellcheck: "false", value: first }), text = h("textarea", { "aria-label": "Text", placeholder: "Write here" });
+  const look = () => { const code = !["txt", "md", ""].includes(extOf(name.value.trim())); text.classList.toggle("code", code); text.spellcheck = !code; };
+  text.value = was; look(); name.oninput = look;
+  const dirty = () => text.value !== was || (!!old && name.value.trim() !== first);
+  const keep = () => {
+    let n = name.value.trim() || "New text"; if (!extOf(n)) n += ".txt";
+    const body = bom + (crlf ? text.value.replace(/\n/g, "\r\n") : text.value);
+    return eng.add(new Blob([body]), { name: n, type: typeOf(n), in: into }, null, old?.id);
+  };
+  let done = false;
   const save = h("button", { type: "button", class: "m-btn primary", onclick: async () => {
-    save.disabled = true;
-    const n = (name.value.trim() || text.value.trim().split("\n")[0]!.slice(0, 60) || "Text").replace(/\.txt$/, "");
-    const keep = old && /\.\w+$/.test(old.name) && !old.name.endsWith(".txt");   // an edited .md stays one
-    try { await eng.add(new Blob([text.value], { type: "text/plain" }), { name: keep ? n : `${n}.txt`, type: old?.type ?? "text/plain" }, null, old?.id); saved = true; close(); }
-    catch (e) { failed(e); save.disabled = false; }
+    if (done) return;
+    done = true; save.disabled = true;
+    try { await keep(); unsaved = null; close(); } catch (e) { failed(e); done = false; save.disabled = false; }
   } }, "Save");
-  const p = page(old ? "Edit" : "New text", save);
+  const p = page(old ? "Edit" : "New text file", save);
   p.el.append(h("div", { class: "write" }, name, text));
-  const close = p.open(() => { if (!saved && box && text.value !== was) { const t = text.value, n = name.value; dialog("Keep what you wrote?", [], "Save", async () => { await eng.add(new Blob([t], { type: "text/plain" }), { name: `${(n.trim() || "Text").replace(/\.txt$/, "")}.txt`, type: "text/plain" }, null, old?.id); }); } });
-  (old ? text : name).focus();
+  p.el.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save.click(); } });
+  unsaved = () => (dirty() && !done ? keep() : Promise.resolve());
+  const close = p.open(() => {
+    unsaved = null;
+    if (done || !box || !dirty()) return;
+    dialog("Save what you wrote?", [h("p", { style: "margin:0;color:var(--soft);overflow-wrap:anywhere" }, name.value)], "Save", async () => { await keep(); });
+  });
+  if (old) text.focus(); else { name.focus(); name.setSelectionRange(0, first.lastIndexOf(".")); }
 }
 
 // ------------------------------------------------------------------ settings
 async function settingsPage() {
-  const p = page("Settings"), body = h("div", { class: "sets" }), hasBio = await bio.available();
+  const p = page("Settings"), body = h("div", { class: "sets" }), hasBio = inApp && await bio.available();
+  let keys: { id: string; name: string; made: number }[] | null = null;
+  const reload = async () => { if (passkey.supported) { keys = await net.passkeys().catch(() => null); render(); } };
+  const addKey = async () => {
+    quiet = true;
+    try { await passkey.make(net, me!.email, box!, (keys ?? []).map((k) => k.id)); me!.key = true; saveMe(); toast("Passkey added", "ok"); await reload(); }
+    catch (e) { const n = (e as Error).name; if (n === "InvalidStateError") toast("There is a passkey for Vault-Files in there already."); else if (n !== "NotAllowedError" && n !== "AbortError") failed(e); }
+    finally { quiet = false; }
+  };
+  const dropPin = () => dialog("Open only with a passkey?", [h("p", { style: "margin:0;color:var(--soft)" }, "The PIN is erased from this browser. You are asked for your passkey now, to be sure it works.")], "Continue", async () => {
+    quiet = true;
+    try { if ((await passkey.use(net)).email !== me!.email) throw new Error("That passkey is for another account."); }
+    catch (e) { throw (e as Error).name === "NotAllowedError" ? new Error("The passkey didn't work, so the PIN stays.") : e; }
+    finally { quiet = false; }
+    await half.clear(net, me!.device); delete me!.pin; me!.key = true; saveMe(); render();
+  });
   p.el.append(h("div", { class: "scroll" }, body));
   const row = (title: string, sub: string, ...end: Kid[]) => h("div", { class: "set" }, h("div", {}, h("b", {}, title), sub && h("small", {}, sub)), ...end);
   const sw = (label: string, on: boolean, go: (on: boolean) => void | Promise<void>) => h("button", { type: "button", role: "switch", "aria-label": label, "aria-checked": String(on), class: `m-switch ${on ? "on" : ""}`, onclick: async () => { try { await go(!on); } catch (e) { failed(e); } render(); } });
   const pickBtn = (label: string, go: (at: HTMLElement) => void) => { const b: HTMLButtonElement = btn(label, () => go(b)); return b; };
   const LOCKS: [number, string][] = [[0, "Right away"], [1, "After 1 minute"], [5, "After 5 minutes"], [30, "After 30 minutes"]];
   function render() {
-    if (!state || !me) return;
+    if (!me) return;
+    if (!state) return void setTimeout(render, 50);   // just unlocked: the engine's first word is on its way
     const waits = state.items.filter((i) => i.up).length;
     body.replaceChildren(
       h("section", {}, h("div", { class: "m-section" }, "Uploads"),
@@ -521,7 +734,8 @@ async function settingsPage() {
       h("section", {}, h("div", { class: "m-section" }, "Lock"),
         row("Lock when you leave", "", pickBtn(LOCKS.find(([n]) => n === sets.lock)?.[1] ?? "", (at) => menu(at, LOCKS.map(([n, label]) => ({ label, on: n === sets.lock, go: () => { set({ lock: n }); render(); } }))))),
         hasBio && row(bio.name, "", sw(bio.name, !!me.bio, setBio)),
-        row("PIN", "", btn("Change", () => { const b = box!.slice(); popAll(); choosePin(me!.email, b, () => toast("PIN changed", "ok")); })),
+        row("PIN", me.pin ? "" : "Off: this browser opens only with a passkey.", !!me.pin && !!keys?.length && btn("Remove", dropPin), btn(me.pin ? "Change" : "Set", () => { const b = box!.slice(); popAll(); choosePin(me!.email, b, () => toast("PIN saved", "ok")); })),
+        ...(passkey.supported ? [row("Passkeys", "Sign in and open Vault-Files without the password or PIN.", h("button", { type: "button", class: "m-btn", "aria-label": "Add a passkey", onclick: addKey }, "Add")), ...(keys ?? []).map((k) => row(k.name, `Added ${day(k.made)}`, btn("Remove", () => dialog("Remove this passkey?", [h("p", { style: "margin:0;color:var(--soft)" }, "It no longer opens Vault-Files anywhere. Browsers that opened with it have to sign in again.")], "Remove", async () => { if (!me!.pin && keys!.length === 1) throw new Error("Set a PIN first: this is the only passkey."); await net.passkeyRemove(k.id); await reload(); }, true), "subtle")))] : []),
         row("Recovery code", "Opens your files after a password reset.", btn("Show", async () => {
           try { const k = await net.key(); if (k && box) { const code = recoveryOf(k.key, box); popAll(); recoveryScreen(code, library); } } catch (e) { failed(e); } }))),
       h("section", {}, h("div", { class: "m-section" }, "Storage"),
@@ -530,13 +744,14 @@ async function settingsPage() {
       h("section", {}, h("div", { class: "m-section" }, "Account"),
         row(me.email, "", btn("Sign out", () => dialog("Sign out?", [h("p", { style: "margin:0;color:var(--soft)" }, waits ? `${waits} ${waits === 1 ? "file isn't" : "files aren't"} uploaded yet and would be lost.` : "The copies on this device are removed. Everything stays online.")], "Sign out", signOut, true), "danger"))));
   }
-  render(); p.open();
+  render(); p.open(); void reload();
 }
 async function signOut() {
   await half.clear(net, me!.device).catch(() => {});
   await bio.clear().catch(() => {});
   await eng.forgetAll();
-  localStorage.removeItem(ME); location.reload();
+  localStorage.removeItem(ME); location.replace(location.pathname);
+  await new Promise(() => {});   // the page is going: nothing after this may touch the history
 }
 
 // ------------------------------------------------------------------ go
@@ -547,8 +762,8 @@ document.body.append(drag);
 addEventListener("dragenter", (e) => { if (box && e.dataTransfer?.types.includes("Files")) { over++; drag.hidden = false; } });
 addEventListener("dragleave", () => { if (over && !--over) drag.hidden = true; });
 addEventListener("dragover", (e) => e.preventDefault());
-addEventListener("drop", (e) => { e.preventDefault(); over = 0; drag.hidden = true; if (box && e.dataTransfer?.files.length) void addFiles(e.dataTransfer.files); });
-addEventListener("paste", (e) => { if (box && !layers.length && e.clipboardData?.files.length) void addFiles(e.clipboardData.files); });
+addEventListener("drop", (e) => { e.preventDefault(); over = 0; drag.hidden = true; if (box && e.dataTransfer?.files.length) void dropped(e.dataTransfer).then((l) => addFiles(l)).catch(failed); });
+addEventListener("paste", (e) => { if (box && !covered() && e.clipboardData?.files.length) void addFiles(plainFiles(e.clipboardData.files)); });
 void init().then(async () => {
   const room = navigator.locks && await navigator.storage?.getDirectory?.().catch(() => null);   // Safari refuses it in a private window
   if (!room) return gate(mark(), h("h1", {}, "Vault-Files"), h("p", {}, "This browser can't keep files safely (or this is a private window). Use an up-to-date Chrome, Edge, Firefox or Safari."));

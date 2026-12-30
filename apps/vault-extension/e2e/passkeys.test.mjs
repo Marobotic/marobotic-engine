@@ -118,6 +118,18 @@ try {
   await one.click("tester");
   assert.match(await until(() => out(site), "signed in"), /^signed in .*challengeOk=true .*verified=true$/);
 
+  // 3b. A site that asks the passkey for a key (PRF) gets the same one when it is made and at every sign-in; another salt, another key.
+  await site.evaluate(() => {
+    const hex = (b) => b ? [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("") : "none", ask = (t) => ({ prf: { eval: { first: new TextEncoder().encode(t) } } }), got = (c) => hex(c.getClientExtensionResults().prf?.results?.first);
+    window.prfNew = () => navigator.credentials.create({ publicKey: { challenge: new Uint8Array(32), rp: { name: "x" }, user: { id: new Uint8Array(3), name: "prf-user", displayName: "" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }], extensions: ask("one") } }).then((c) => { document.querySelector("#out").textContent = "key " + got(c); });
+    window.prfGet = (t) => navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), userVerification: "required", extensions: ask(t) } }).then((c) => { document.querySelector("#out").textContent = "key " + got(c); });
+  });
+  const keyFrom = async (fn, label) => { await site.evaluate(`() => { document.querySelector("#out").textContent = ""; void ${fn}; }`); await (await until(() => panel(site), "panel for a key")).click(label); return until(() => out(site), "a key"); };
+  const k1 = await keyFrom('prfNew()', "Save passkey");
+  assert.match(k1, /^key [0-9a-f]{64}$/);
+  assert.equal(await keyFrom('prfGet("one")', "prf-user"), k1);
+  assert.notEqual(await keyFrom('prfGet("two")', "prf-user"), k1);
+
   // 4. Made on webtest.example.com, used on example.com.
   const at = async (url) => {   // page.html as if served from this address
     const p = await page("about:blank");

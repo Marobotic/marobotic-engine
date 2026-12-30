@@ -1,6 +1,6 @@
 [package]
 name = "vault-files"
-version = "0.1.0"
+version = "0.2.0"
 description = "Vault-Files: encrypted files on every device"
 authors = ["Marobotic"]
 edition = "2021"

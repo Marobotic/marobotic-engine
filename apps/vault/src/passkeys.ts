@@ -118,6 +118,18 @@ export async function createPasskey(o: CreateOptions, origin: string, existing: 
   };
 }
 
+// ------------------------------------------------------------------ a key for the site (WebAuthn's PRF extension)
+/** 32 secret bytes that depend on the passkey and on the site's own `salt`, the same every time: a site encrypts with
+ *  them what only this passkey may open (Vault-Files does). Only for the exact address the passkey was made for: signing
+ *  in is shared over a domain, this isn't, or any subdomain could ask for another's key. Null then. */
+export async function prf(p: PasskeyItem, rpId: string, salt: Uint8Array): Promise<Uint8Array | null> {
+  if (p.rpId !== rpId) return null;
+  const mac = async (key: Uint8Array, data: Uint8Array) => new Uint8Array(await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", key as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), data as BufferSource));
+  // made from the private key, so passkeys saved before this have it too, the same on every device
+  const secret = await mac(fromB64url(p.privateKeyPkcs8), utf8("marobotic vault passkey prf v1"));
+  return mac(secret, await sha256(concat(utf8("WebAuthn PRF\0"), salt)));
+}
+
 // ------------------------------------------------------------------ signing in with one
 export type GetOptions = { rpId?: string; challenge: Uint8Array; allowCredentials?: { id: Uint8Array }[] };
 

@@ -1,5 +1,6 @@
-// The whole app in real browsers against a local server with made-up accounts: node e2e/run.mjs [chromium|webkit] [picture folder] [more]
-// `more`: a second round (PDF, a file too big for memory, fingerprint, new PIN, recovery code), made to run beside the first
+// The whole app in real browsers against a local server with made-up accounts: node e2e/run.mjs [chromium|webkit] [picture folder] [more|explorer]
+// Three rounds, made to run side by side: the first; `more` (PDF, a file too big for memory, passkey, new PIN, recovery code);
+// `explorer` (folders, move, copy, paste, keys, dragging, editing text files as they are).
 // Needs playwright-core (PW=<path to it>) and openssl; build the app first (node build.mjs).
 import { createServer } from "node:https";
 import { createServer as plain, request } from "node:http";
@@ -13,15 +14,15 @@ import { createRequire } from "node:module";
 import { createFilesServer } from "../server/server.ts";
 
 const pw = createRequire(import.meta.url)(process.env.PW || "playwright-core");
-const more2 = process.argv[4] === "more";
+const round = process.argv[4];
 const kind = process.argv[2] || "chromium", shots = process.argv[3];
 const tmp = mkdtempSync(join(tmpdir(), "vfe-")), dist = new URL("../dist/", import.meta.url);
 if (shots) mkdirSync(shots, { recursive: true });
 const listen = (s) => new Promise((ok) => s.listen(0, "127.0.0.1", () => ok(s.address().port)));
 
 const accounts = plain((q, r) => { r.writeHead(200, { "content-type": "application/json" }); r.end(JSON.stringify({ account: { email: Buffer.from((q.headers.authorization ?? "").slice(7), "hex").toString() } })); });
-const files = createFilesServer({ dataDir: join(tmp, "data"), blobDir: join(tmp, "blobs"), accountUrl: `http://127.0.0.1:${await listen(accounts)}`, owners: ["maro@x.dev"], keepFree: 0 });
-const api = await listen(files);
+let api;
+const makeFiles = async (webOrigin) => createFilesServer({ webOrigin, dataDir: join(tmp, "data"), blobDir: join(tmp, "blobs"), accountUrl: `http://127.0.0.1:${await listen(accounts)}`, owners: ["maro@x.dev"], keepFree: 0 });
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2" };
 const arrived = [];   // [time, bytes] of upload pieces, as they come in
 let down = false;     // marobotic.dev "unreachable"
@@ -42,7 +43,8 @@ const site = createServer({ key: readFileSync(join(tmp, "k.pem")), cert: readFil
   r.writeHead(200, { "content-type": MIME[extname(f.pathname)] ?? "application/octet-stream", "content-security-policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'self'" });
   r.end(readFileSync(f));
 });
-const url = `https://localhost:${await listen(site)}/`;
+const url = `https://localhost:${await listen(site)}/`, files = await makeFiles(url.slice(0, -1));
+api = await listen(files);
 
 // a profile of its own per device: Safari has no file storage in the private windows a plain test context is
 const open = [], launch = kind === "chromium" ? { channel: "chrome", args: ["--disable-gpu"] } : {};
@@ -63,9 +65,10 @@ async function signIn(p) {
   await p.getByRole("button", { name: "Sign in", exact: true }).click();
 }
 const twoPins = async (p, d) => { await p.getByText("Choose a PIN").waitFor(); await pin(p, d); await p.getByText("Once more").waitFor(); await pin(p, d); await p.locator(".bar.main").waitFor(); };
-const noBio = async (p) => { const c = p.getByRole("button", { name: "Cancel" }); if (await c.waitFor({ timeout: 1500 }).then(() => true, () => false)) await c.click(); };
 const put = async (p, menu, list) => { await p.getByRole("button", { name: "Add", exact: true }).click(); const [c] = await Promise.all([p.waitForEvent("filechooser"), p.getByRole("menuitem", { name: menu }).click()]); await c.setFiles(list); };
 const card = (p, n) => p.locator(".file", { hasText: n });
+/** A double click, or a tap on the phone. */
+const enter = async (p, n) => ((await p.evaluate(() => innerWidth < 500)) ? card(p, n).locator(".pic").tap() : card(p, n).locator(".pic").dblclick());
 const said = (p, n, re, timeout = 60_000) => card(p, n).locator("small").filter({ hasText: re }).waitFor({ timeout });
 const step = (s) => console.log(`  ${s}`);
 let code = 0, password = "correct horse";
@@ -79,10 +82,16 @@ async function second() {
   const recovery = (await a.locator(".code span").allTextContents()).join("-");
   await a.getByRole("button", { name: "I saved it" }).click(); await twoPins(a, "804215");
   if (kind === "chromium") {
-    await a.getByRole("button", { name: "Turn on" }).click(); await a.locator(".m-overlay").waitFor({ state: "detached" });
-    await a.getByRole("button", { name: "Lock" }).click(); await a.locator(".pad .bare[title]").click(); await a.locator(".bar.main").waitFor();
-    step("opens with the fingerprint (WebAuthn)");
-  } else await noBio(a);
+    const settings = () => a.getByRole("button", { name: "Settings" }).click();
+    await settings(); await a.getByRole("button", { name: "Add a passkey" }).click(); await a.getByText(/^Chrome on/).waitFor(); await a.waitForTimeout(200); await shot(a, "12-passkeys");
+    await a.locator(".set", { hasText: "PIN" }).getByRole("button", { name: "Remove" }).click(); await a.getByRole("button", { name: "Continue" }).click(); await a.getByText("opens only with a passkey").waitFor(); await a.locator(".m-overlay").waitFor({ state: "detached" });
+    assert.ok(!(await a.evaluate(() => localStorage.getItem("vf.me"))).includes('"pin"'));
+    await a.goBack(); await a.getByRole("button", { name: "Lock" }).click(); await a.getByRole("button", { name: "Open with your passkey" }).waitFor(); await shot(a, "13-passkey-lock"); await a.getByRole("button", { name: "Open with your passkey" }).click(); await a.locator(".bar.main").waitFor();
+    await settings(); await a.getByRole("button", { name: "Sign out" }).click(); await a.locator(".m-modal").getByRole("button", { name: "Sign out" }).click();
+    await a.getByRole("button", { name: "Sign in with a passkey" }).click(); await a.locator(".bar.main").waitFor();
+    await settings(); await a.getByRole("button", { name: "Set", exact: true }).click(); await twoPins(a, "804215");
+    step("a passkey signs in and opens, also with no PIN at all");
+  }
   await a.evaluate(() => localStorage.setItem("vf.set", JSON.stringify({ rate: 0 }))); await a.reload(); await a.getByText("Forgot PIN").waitFor(); await pin(a, "804215"); await a.locator(".bar.main").waitFor();
   const objs = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>", "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<<>>>>", "<</Length 27>>stream\n1 0 0 rg 50 50 200 100 re f\n\nendstream"];
   let pdf = "%PDF-1.4\n"; const at = objs.map((o, i) => { const n = pdf.length; pdf += `${i + 1} 0 obj${o}endobj\n`; return n; }), x = pdf.length;
@@ -91,7 +100,7 @@ async function second() {
   const huge = randomBytes(60 * 1024 * 1024 + 7);
   await put(a, "Files", [w("Paper.pdf", pdf), w("Huge.bin", huge)]);
   await said(a, "Huge.bin", /On this device/); await said(a, "Paper.pdf", /On this device/);
-  await card(a, "Paper.pdf").click();
+  await enter(a, "Paper.pdf");
   await a.waitForFunction(() => { const c = document.querySelector(".pdf canvas"); if (!c?.width) return false; const d = c.getContext("2d").getImageData(c.width / 2, c.height / 2, 1, 1).data; return d[0] > 200 && d[1] < 60; });
   await a.goBack(); step("a PDF is drawn");
   // the copy here goes, so this is the download, and opening through the disk
@@ -109,15 +118,59 @@ async function second() {
   step("after a password reset the recovery code opens the files");
   assert.deepEqual(problems, []); console.log(`${kind}, second round: all good`);
 }
+async function explorer() {
+  const a = await device({ width: 1200, height: 800 }, "E"), w = (n, d) => { const p = join(tmp, n); mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, d); return p; };
+  await signIn(a); await a.getByRole("button", { name: "I saved it" }).click(); await twoPins(a, "804215");
+  const names = () => a.locator(".file b").allTextContents(), has = (list) => a.waitForFunction((l) => [...document.querySelectorAll(".file b")].map((x) => x.textContent).join("|") === l, list.join("|"));
+  const key = (k) => a.keyboard.press(k), one = (n) => a.locator(".file").filter({ has: a.getByText(n, { exact: true }) }), pic = (n) => one(n).locator(".pic");
+  const folder = async (n) => { await a.getByRole("button", { name: "Add", exact: true }).click(); await a.getByRole("menuitem", { name: "New folder" }).click(); await a.getByRole("textbox", { name: "Name" }).fill(n); await a.getByRole("button", { name: "Create" }).click(); await one(n).waitFor(); };
+  await folder("Work"); await folder("Home");
+  await put(a, "Files", [w("b.bin", randomBytes(3000)), w("a10.bin", randomBytes(2000)), w("a9.bin", randomBytes(1000))]);
+  await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]); await said(a, "b.bin", /On this device/);
+  // cut and paste with the keyboard, into a folder in a folder
+  await pic("Work").dblclick(); await a.getByText("This folder is empty").waitFor(); await folder("2026"); await a.goBack(); await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]);
+  await pic("a9.bin").click(); await pic("b.bin").click({ modifiers: ["Shift"] }); await a.getByText("3 selected").waitFor(); await shot(a, "14-selected");
+  await pic("a10.bin").click({ modifiers: ["Control"] }); await key("Control+x"); await pic("Work").dblclick(); await pic("2026").dblclick(); await a.getByText("This folder is empty").waitFor(); await key("Control+v"); await has(["a9.bin", "b.bin"]); await shot(a, "15-in-a-folder");
+  await a.locator(".crumbs").getByText("Work").click(); await has(["2026"]); await one("2026").getByText("2 items").waitFor(); await a.locator(".crumbs").getByText("Vault-Files").click(); await has(["Home", "Work", "a10.bin"]);
+  // a folder copied, without an upload; the copy lives on when the first is deleted
+  await a.waitForTimeout(300); arrived.length = 0;
+  await pic("Work").click(); await key("Control+c"); await key("Control+v"); await has(["Home", "Work", "Work (2)", "a10.bin"]); assert.equal(arrived.length, 0);
+  await key("Escape"); await key("Escape");
+  await pic("Work").click(); await key("Delete"); await a.getByRole("button", { name: "Delete" }).last().click(); await has(["Home", "Work (2)", "a10.bin"]);
+  await pic("Work (2)").dblclick(); await pic("2026").dblclick(); await has(["a9.bin", "b.bin"]);
+  await one("b.bin").getByLabel("More").click(); if (await a.getByRole("menuitem", { name: "Remove from this device" }).isVisible()) await a.getByRole("menuitem", { name: "Remove from this device" }).click(); else await key("Escape"); await said(a, "b.bin", /Online only/);
+  await one("b.bin").getByLabel("More").click(); await a.getByRole("menuitem", { name: "Save outside" }).click(); const [dl] = await Promise.all([a.waitForEvent("download"), a.getByRole("button", { name: "Save", exact: true }).click()]);
+  assert.deepEqual(readFileSync(await dl.path()), readFileSync(join(tmp, "b.bin")));
+  step("folders, cut, copy, paste; a copy needs no upload and outlives its original");
+  // a folder can't go into itself; F2; up with Backspace
+  await key("Backspace"); await has(["2026"]); await key("Backspace"); await has(["Home", "Work (2)", "a10.bin"]);
+  await pic("Work (2)").click(); await key("Control+x"); await pic("Work (2)").dblclick(); await key("Control+v"); await a.getByText("can't be moved into itself").waitFor(); await key("Escape"); await key("Backspace"); await has(["Home", "Work (2)", "a10.bin"]);
+  await pic("a10.bin").click(); await key("F2"); await a.getByRole("textbox", { name: "Name" }).fill("z.bin"); await a.getByRole("button", { name: "Save" }).click(); await has(["Home", "Work (2)", "z.bin"]);
+  await pic("z.bin").dragTo(pic("Home")); await has(["Home", "Work (2)"]); await one("Home").getByText("1 item").waitFor();
+  step("dragging, renaming, the keys; no folder inside itself");
+  // text files, exactly as they were but for the edit
+  await put(a, "Files", [w("page.html", "\uFEFF<h1>Hi</h1>\r\n<p>one</p>\r\n"), w("bad.txt", Buffer.from([0x41, 0xff, 0xfe, 0x42]))]); await said(a, "page.html", /On this device/);
+  await pic("page.html").dblclick(); await a.getByText("<h1>Hi</h1>").waitFor(); await a.getByRole("button", { name: "Edit" }).click(); await a.waitForFunction(() => document.querySelector("textarea")?.value === "<h1>Hi</h1>\n<p>one</p>\n"); await a.getByLabel("Text", { exact: true }).fill("<h1>Hi</h1>\n<p>two</p>\n"); await a.waitForTimeout(250); await shot(a, "16-edit-html"); await key("Control+s"); await a.locator("textarea").waitFor({ state: "detached" });
+  await said(a, "page.html", /On this device/); assert.equal((await names()).filter((n) => n === "page.html").length, 1);
+  await one("page.html").getByLabel("More").click(); await a.getByRole("menuitem", { name: "Save outside" }).click(); const [d2] = await Promise.all([a.waitForEvent("download"), a.getByRole("button", { name: "Save", exact: true }).click()]);
+  assert.equal(readFileSync(await d2.path(), "utf8"), "\uFEFF<h1>Hi</h1>\r\n<p>two</p>\r\n");
+  await one("bad.txt").getByLabel("More").click(); await a.getByRole("menuitem", { name: "Edit" }).click(); await a.getByText("would damage it").waitFor();
+  // what is being written survives the lock
+  await a.getByRole("button", { name: "Add", exact: true }).click(); await a.getByRole("menuitem", { name: "New text file" }).click(); await a.getByRole("textbox", { name: "Name" }).fill("half.md"); await a.getByLabel("Text", { exact: true }).fill("half a tho");
+  await a.evaluate(() => { const t = Date.now; Date.now = () => t() + 6 * 60_000; }); await a.getByText("Forgot PIN").waitFor({ timeout: 25_000 }); await pin(a, "804215"); await one("half.md").waitFor();
+  step("html and text keep their ending, line breaks and marks; the lock saves what was being written");
+  await a.getByRole("button", { name: "Show as a list" }).click(); await a.waitForTimeout(300); await shot(a, "17-list");
+  assert.deepEqual(problems, []); console.log(`${kind}, explorer: all good`);
+}
 try {
-  if (more2) { await second(); throw null; }
+  if (round) { await (round === "more" ? second : explorer)(); throw null; }
   const a = await device({ width: 1200, height: 800 }, "A");
   await a.getByText("Sign in with your marobotic").waitFor(); await shot(a, "1-signin");
   await signIn(a);
   await a.getByText("Keep this code").waitFor(); await shot(a, "2-recovery");
   await a.getByRole("button", { name: "I saved it" }).click();
   await a.getByText("Choose a PIN").waitFor(); await pin(a, "123456"); await a.getByText("harder to guess").waitFor();
-  await twoPins(a, "804215"); await noBio(a);
+  await twoPins(a, "804215");
   await a.getByText("Nothing here yet").waitFor(); await shot(a, "3-empty");
   step("signed in, recovery code, PIN");
 
@@ -146,8 +199,8 @@ try {
   assert.ok((worst * 8) / 1000 <= 1250 && (sum * 8) / secs / 1000 > 700, "the limit holds");
 
   // text
-  await a.getByRole("button", { name: "Add", exact: true }).click(); await a.getByRole("menuitem", { name: "Write text" }).click();
-  await a.getByLabel("Title").fill("Shopping"); await a.getByLabel("Text", { exact: true }).fill("Milk\nBread"); await shot(a, "5-write"); await a.getByRole("button", { name: "Save" }).click();
+  await a.getByRole("button", { name: "Add", exact: true }).click(); await a.getByRole("menuitem", { name: "New text file" }).click();
+  await a.getByRole("textbox", { name: "Name" }).fill("Shopping"); await a.getByLabel("Text", { exact: true }).fill("Milk\nBread"); await shot(a, "5-write"); await a.getByRole("button", { name: "Save" }).click();
   await said(a, "Shopping.txt", /On this device/);
   await files.settle(); await files.settle();
 
@@ -158,12 +211,12 @@ try {
 
   // a second device
   const b = await device({ width: 390, height: 800 }, "B");
-  await signIn(b); await twoPins(b, "739105"); await noBio(b);
+  await signIn(b); await twoPins(b, "739105");
   await said(b, "Backup.bin", /Online only/); await card(b, "Beach.png").locator("img").waitFor(); await b.waitForTimeout(400); await shot(b, "6-phone");
-  await card(b, "Beach.png").click(); await b.locator(".stage img").waitFor(); await b.waitForFunction(() => document.querySelector(".stage img").naturalWidth === 1280); await b.waitForTimeout(300); await shot(b, "7-phone-picture");
+  await enter(b, "Beach.png"); await b.locator(".stage img").waitFor(); await b.waitForFunction(() => document.querySelector(".stage img").naturalWidth === 1280); await b.waitForTimeout(300); await shot(b, "7-phone-picture");
   await b.goBack(); await said(b, "Beach.png", /On this device/);
-  if (made.webm) { await card(b, "Waves.webm").click(); await b.waitForFunction(() => document.querySelector(".stage video")?.currentTime > 0.2); await b.goBack(); }
-  await card(b, "Shopping.txt").click(); await b.getByText("Milk").waitFor(); await b.goBack();
+  if (made.webm) { await enter(b, "Waves.webm"); await b.waitForFunction(() => document.querySelector(".stage video")?.currentTime > 0.2); await b.goBack(); }
+  await enter(b, "Shopping.txt"); await b.getByText("Milk").waitFor(); await b.goBack();
   await card(b, "Backup.bin").getByLabel("More").click(); await shot(b, "8-phone-menu"); await b.getByRole("menuitem", { name: "Save outside" }).click();
   const [dl] = await Promise.all([b.waitForEvent("download"), b.getByRole("button", { name: "Save", exact: true }).click()]);
   assert.equal(createHash("sha256").update(readFileSync(await dl.path())).digest("hex"), createHash("sha256").update(big).digest("hex"));
@@ -174,7 +227,7 @@ try {
   await b.getByLabel("Text", { exact: true }).fill("Milk\nEggs"); await b.getByRole("button", { name: "Save" }).click(); await said(b, "Shopping.txt", /On this device/);
   await card(b, "Backup.bin").getByLabel("More").click(); await b.getByRole("menuitem", { name: "Delete" }).click(); await b.getByRole("button", { name: "Delete" }).click();
   await card(a, "Backup.bin").waitFor({ state: "detached", timeout: 40_000 }); await a.waitForFunction(() => document.querySelectorAll(".file").length === (globalThis.n ?? 3) || document.querySelectorAll(".file").length === 2);
-  await card(a, "Shopping.txt").click(); await a.getByText("Eggs").waitFor(); await a.goBack();
+  await enter(a, "Shopping.txt"); await a.getByText("Eggs").waitFor(); await a.goBack();
   assert.equal(await card(a, "Shopping.txt").count(), 1);
   step("an edit and a delete reach the first device");
 

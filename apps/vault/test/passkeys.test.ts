@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AAGUID, b64url, createPasskey, passkeysFor, rpIdFor, signIn } from "../src/passkeys.ts";
+import { AAGUID, b64url, createPasskey, passkeysFor, rpIdFor, signIn, prf } from "../src/passkeys.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const sha256 = async (b: Uint8Array) => new Uint8Array(await crypto.subtle.digest("SHA-256", b as BufferSource));
@@ -60,4 +60,15 @@ test("a passkey made here signs in, and the site can check it with the public ke
   const signed = new Uint8Array([...a.authenticatorData, ...(await sha256(a.clientDataJSON))]);
   assert.ok(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, rawSig(a.signature) as BufferSource, signed as BufferSource));
   await assert.rejects(signIn({ challenge: ch2 }, "https://gitlab.com", reg.item), /another site|not this site/);
+});
+
+test("a passkey's key for a site is the same every time, its own for each salt, and only for its own address", async () => {
+  const make = async () => (await createPasskey({ rp: { id: "files.marobotic.dev" }, user: { id: new Uint8Array(4), name: "mi" }, challenge: new Uint8Array(32), pubKeyCredParams: [] }, "https://files.marobotic.dev", [])).item;
+  const p = await make(), salt = new TextEncoder().encode("one"), k = await prf(p, "files.marobotic.dev", salt);
+  assert.equal(k!.length, 32);
+  assert.deepEqual(await prf({ ...p }, "files.marobotic.dev", salt), k);
+  assert.notDeepEqual(await prf(p, "files.marobotic.dev", new TextEncoder().encode("two")), k);
+  assert.notDeepEqual(await prf(await make(), "files.marobotic.dev", salt), k);
+  assert.equal(await prf(p, "marobotic.dev", salt), null);
+  assert.equal(await prf(p, "evil.marobotic.dev", salt), null);
 });

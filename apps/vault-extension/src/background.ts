@@ -15,7 +15,7 @@ import { addressLine, cardExpired, digits, expiryOf, fullName, maskCard, sameAdd
 import { codesFor, fillableUrl, loginsFor, siteKey } from "../../vault/src/domains.ts";
 import { generatePassword, hostOf, matchTotp } from "../../vault/src/passwords.ts";
 import { siteOf } from "../../vault/src/icons.ts";
-import { createPasskey, passkeysFor, rpIdFor, sameDomain, signIn as passkeySignIn, b64url, fromB64url } from "../../vault/src/passkeys.ts";
+import { createPasskey, passkeysFor, prf, rpIdFor, sameDomain, signIn as passkeySignIn, b64url, fromB64url } from "../../vault/src/passkeys.ts";
 import { allCodes, mergeCodesIntoLogins } from "../../vault/src/merge.ts";
 import { recordUse, useCounts } from "../../vault/src/usage.ts";
 import { editCode } from "../../vault/src/codes.ts";
@@ -23,7 +23,7 @@ import * as account from "../../vault/ui/account.ts";
 import { fetchMailCodes, learn, mailFor, markMailUsed, matchedFor, ownMail, type MailCode, type Pairs } from "../../vault/src/mailcodes.ts";
 import { classify, pendingStore, PENDING_TTL, type PendingSave } from "./pending.ts";
 import { askApp, decide as decideBridge, type AppState } from "./bridge.ts";
-import { DEFAULTS, type CodeHit, type Detail, type FrameList, type LoginInput, type Msg, type PkCreate, type PkGet, type Settings, type State, type Summary } from "./messages.ts";
+import { DEFAULTS, type CodeHit, type Detail, type FrameList, type LoginInput, type Msg, type PkCreate, type PkGet, type Prf, type Settings, type State, type Summary } from "./messages.ts";
 
 type LoginRow = Item & { data: LoginItem };
 type TotpRow = Item & { data: TotpItem };
@@ -690,6 +690,14 @@ async function pkCheck(kind: "create" | "get", options: PkCreate | PkGet, s: chr
   } catch (e) { return { use: false, error: String((e as Error).message) }; }
 }
 
+/** The PRF extension's answer for one passkey: `enabled` when it could, the results when the site gave a salt. */
+async function prfOf(p: PasskeyItem, rpId: string, ask?: Prf) {
+  if (!ask) return {};
+  const at = ask.evalByCredential?.[p.credentialId] ?? ask.eval;
+  const first = at && await prf(p, rpId, fromB64url(at.first)), second = at?.second ? await prf(p, rpId, fromB64url(at.second)) : null;
+  return { prf: { enabled: p.rpId === rpId, ...(first ? { results: { first: b64url(first), ...(second ? { second: b64url(second) } : {}) } } : {}) } };
+}
+
 async function pkCreate(options: PkCreate, s: chrome.runtime.MessageSender) {
   if (!vault) return { error: "locked" };
   try {
@@ -699,6 +707,7 @@ async function pkCreate(options: PkCreate, s: chrome.runtime.MessageSender) {
     return {
       id: b64url(r.credentialId), clientDataJSON: b64url(r.clientDataJSON), attestationObject: b64url(r.attestationObject),
       authenticatorData: b64url(r.authenticatorData), publicKey: b64url(r.publicKey), publicKeyAlgorithm: r.publicKeyAlgorithm,
+      ...await prfOf(r.item, r.item.rpId, options.prf),
     };
   } catch (e) { return { error: (e as Error).message, name: (e as DOMException).name }; }
 }
@@ -708,7 +717,7 @@ async function pkGet(options: PkGet, id: string, s: chrome.runtime.MessageSender
   if (!vault || p?.data.type !== "passkey") return { error: "locked" };
   try {
     const a = await passkeySignIn(toGet(options), originOf(s), p.data);
-    return { id: b64url(a.credentialId), clientDataJSON: b64url(a.clientDataJSON), authenticatorData: b64url(a.authenticatorData), signature: b64url(a.signature), userHandle: b64url(a.userHandle) };
+    return { id: b64url(a.credentialId), clientDataJSON: b64url(a.clientDataJSON), authenticatorData: b64url(a.authenticatorData), signature: b64url(a.signature), userHandle: b64url(a.userHandle), ...await prfOf(p.data, rpIdFor(originOf(s), options.rpId), options.prf) };
   } catch (e) { return { error: (e as Error).message, name: (e as DOMException).name }; }
 }
 

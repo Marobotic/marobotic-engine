@@ -12,7 +12,8 @@ export const TAG = 16;
 export const chunksOf = (size: number) => Math.max(1, Math.ceil(size / CHUNK));
 export const sealedSize = (size: number) => size + chunksOf(size) * TAG;
 
-export type Meta = { name: string; type: string; size: number; added: number; key: string; w?: number; h?: number; secs?: number };
+/** `in`: the folder it is in (none: the top). `dir`: it is a folder, an empty file that others point at. */
+export type Meta = { name: string; in?: string; dir?: boolean; type: string; size: number; added: number; key: string; w?: number; h?: number; secs?: number };
 
 const utf8 = (t: string) => new TextEncoder().encode(t);
 const importKey = (raw: Uint8Array) => crypto.subtle.importKey("raw", raw as Uint8Array<ArrayBuffer>, "AES-GCM", false, ["encrypt", "decrypt"]);

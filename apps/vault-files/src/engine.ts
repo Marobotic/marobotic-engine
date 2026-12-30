@@ -9,7 +9,7 @@ import { Pace } from "./pace.ts";
 import * as store from "./store.ts";
 
 /** A file as the screen shows it. `here`: a copy is on this device. */
-export type Item = c.Meta & { id: string; here: boolean; thumb: boolean; up?: Up; down?: number };
+export type Item = c.Meta & { id: string; blob: string; here: boolean; thumb: boolean; up?: Up; down?: number };
 /** Its upload, while it isn't on marobotic.dev yet. */
 export type Up = { state: "sealing" | "waiting" | "sending" | "failed"; got: number; size: number; error?: string };
 export type State = {
@@ -17,10 +17,11 @@ export type State = {
   used: number; limit: number | null; onDevice: number;
 };
 export type Settings = { rate: number; keep: boolean; paused: boolean };   // rate: kilobits a second, 0 = no limit
-type Job = { id: string; size: number; meta: string; thumb: Uint8Array | null; state: "sealing" | "waiting" | "failed"; got: number; added: number; error?: string; replaces?: string };
+type Job = { id: string; size: number; meta: string; thumb: Uint8Array | null; state: "sealing" | "waiting" | "small" | "failed"; got: number; added: number; error?: string; replaces?: string };
 type Known = Exclude<Remote, { deleted: true }>;
 
 const IN_FLIGHT = 4;
+const SMALL = 64 * 1024;              // a folder, a note: goes at once, not behind the film that is uploading
 const IN_MEMORY = 48 * 1024 * 1024;   // bigger files are opened through the disk
 export const DEFAULTS: Settings = { rate: 1000, keep: true, paused: false };
 
@@ -34,6 +35,8 @@ export function engine(tell: (s: State) => void) {
   const pace = new Pace(() => (settings.rate * 1000) / 8);
 
   // ------------------------------------------------------------------ the list
+  /** The file whose sealed bytes these are: a copy shares them with what it was copied from. */
+  const blobOf = (id: string) => files.get(id)?.blob ?? id;
   function metaOf(id: string, sealed: string): c.Meta | null {
     const k = id + sealed.slice(-24);
     let m = metas.get(k);
@@ -46,12 +49,18 @@ export function engine(tell: (s: State) => void) {
       const replaced = new Set([...jobs.values()].map((j) => j.replaces));
       for (const j of jobs.values()) {
         const m = metaOf(j.id, j.meta);
-        if (m) items.push({ ...m, id: j.id, here: here.get(j.id) === c.sealedSize(m.size), thumb: !!j.thumb, up: { state: sending === j.id ? "sending" : j.state, got: j.got, size: j.size, error: j.error } });
+        if (m) items.push({ ...m, id: j.id, blob: j.id, here: here.get(j.id) === c.sealedSize(m.size), thumb: !!j.thumb, up: { state: sending === j.id || j.state === "small" ? "sending" : j.state, got: j.got, size: j.size, error: j.error } });
       }
       for (const f of files.values()) {
         if (jobs.has(f.id) || !f.done || gone.has(f.id) || replaced.has(f.id)) continue;
         const m = metaOf(f.id, f.meta);
-        if (m) items.push({ ...m, id: f.id, here: here.get(f.id) === f.size, thumb: f.thumb, down: downs.get(f.id)?.got });
+        if (m) items.push({ ...m, id: f.id, blob: f.blob ?? f.id, here: here.get(f.blob ?? f.id) === f.size, thumb: f.thumb, down: downs.get(f.blob ?? f.id)?.got });
+      }
+      // A folder that is gone, or that two devices moved into each other, must not take its files out of sight: they show at the top.
+      const dirs = new Map(items.filter((i) => i.dir).map((i) => [i.id, i.in]));
+      for (const i of items) {
+        const seen = new Set([i.id]);
+        for (let at = i.in; at; at = dirs.get(at)) { if (!dirs.has(at) || seen.has(at)) { delete i.in; break; } seen.add(at); }
       }
       items.sort((a, b) => b.added - a.added || (a.id < b.id ? -1 : 1));
     }
@@ -80,23 +89,29 @@ export function engine(tell: (s: State) => void) {
     used = r.used; limit = r.limit;
     for (const f of r.files) {
       if (f.deleted) {
+        const blob = blobOf(f.id);
         files.delete(f.id); await store.del("files", f.id); await store.del("thumbs", f.id);
-        if (!jobs.has(f.id)) { here.delete(f.id); await store.wipe("sealed", f.id); }
+        await unused(blob);
       } else { files.set(f.id, f); await store.put("files", f.id, f); }
     }
     if (r.rev !== rev) { rev = r.rev; await store.put("kv", "rev", rev); }
     say();
   })().catch((e) => { if (!noted(e)) console.error(e); }).finally(() => { listing = null; }));
+  /** Takes the sealed copy off this device, unless another file here is made of the same bytes. */
+  async function unused(blob: string) {
+    if (jobs.has(blob) || [...files.values()].some((f) => !gone.has(f.id) && (f.blob ?? f.id) === blob)) return;
+    here.delete(blob); await store.wipe("sealed", blob);
+  }
   async function settledDelete(id: string) { gone.delete(id); await store.put("kv", "gone", [...gone]); }
 
   // ------------------------------------------------------------------ adding: sealed on this device first
   let sealing: Promise<unknown> = Promise.resolve();
-  function add(file: Blob, info: { name: string; type: string; w?: number; h?: number; secs?: number }, thumb: Uint8Array | null, replaces?: string): Promise<string> {
+  function add(file: Blob, info: { name: string; type: string; in?: string; dir?: boolean; w?: number; h?: number; secs?: number }, thumb: Uint8Array | null, replaces?: string): Promise<string> {
     const p = sealing.catch(() => {}).then(async () => {
       if (!box) throw new Error("Unlock Vault-Files first.");
-      const id = c.newId(), meta: c.Meta = { ...info, size: file.size, added: Date.now(), key: c.newFileKey() };
+      const own = box, id = c.newId(), meta: c.Meta = { ...info, size: file.size, added: Date.now(), key: c.newFileKey() };
       const key = await c.fileKey(meta), size = c.sealedSize(file.size);
-      const job: Job = { id, size, meta: c.sealMeta(box, id, meta), thumb: thumb && await c.sealThumb(key, id, thumb as Uint8Array<ArrayBuffer>), state: "sealing", got: 0, added: meta.added, replaces };
+      const job: Job = { id, size, meta: c.sealMeta(own, id, meta), thumb: thumb && await c.sealThumb(key, id, thumb as Uint8Array<ArrayBuffer>), state: "sealing", got: 0, added: meta.added, replaces };
       jobs.set(id, job); await store.put("queue", id, job); say();
       try {
         const out = await store.writer("sealed", id);
@@ -114,8 +129,13 @@ export function engine(tell: (s: State) => void) {
         throw store.fullDisk(e) ? new Error(`There is no room on this device for ${info.name}.`) : e instanceof DOMException ? new Error(e.name === "NotSupportedError" ? "This browser can't keep files. Use an up-to-date Chrome, Edge, Firefox or Safari." : `${info.name} couldn't be read.`) : e;
       }
       here.set(id, size);
-      job.state = "waiting"; await store.put("queue", id, job); say();
-      void send();
+      job.state = "waiting"; await store.put("queue", id, job);
+      if (size <= SMALL && !settings.paused && !signedOut) {
+        job.state = "small"; say();
+        try { await upload(job); return id; }
+        catch (e) { noted(e); job.state = "waiting"; }   // the queue takes it from here
+      }
+      say(); void send();
       return id;
     });
     sealing = p;
@@ -155,7 +175,7 @@ export function engine(tell: (s: State) => void) {
   async function upload(j: Job) {
     const start = await net.begin(j.id, j.size, j.meta);
     fine();
-    j.got = start.got; sending = j.id; say();
+    j.got = start.got; if (j.state !== "small") sending = j.id; say();
     if (!start.done) {
       const src = await store.read("sealed", j.id).catch(() => null);
       if (src?.size !== j.size) { await net.remove(j.id).catch(() => {}); await forget(j.id); throw new Stopped(); }
@@ -188,15 +208,15 @@ export function engine(tell: (s: State) => void) {
     jobs.delete(j.id); await store.del("queue", j.id);
     if (j.replaces) await remove(j.replaces);
     if (!settings.keep) { await store.wipe("sealed", j.id); here.delete(j.id); }
-    sending = ""; say();
+    if (sending === j.id) sending = ""; say();
     void refresh();
   }
 
   // ------------------------------------------------------------------ copies on this device
-  function download(id: string): Promise<void> {
-    const busy = downs.get(id);
+  function download(file: string): Promise<void> {
+    const id = blobOf(file), busy = downs.get(id);
     if (busy) return busy.done;
-    const f = files.get(id), stop = new AbortController();
+    const f = files.get(file), stop = new AbortController();
     if (!f) return Promise.reject(new Error("That file is gone."));
     const d = { got: Math.max(0, here.get(id) ?? 0), stop, done: Promise.resolve() };
     d.done = (async () => {
@@ -205,7 +225,7 @@ export function engine(tell: (s: State) => void) {
         for (let tries = 0; d.got < f.size;) {
           const from = d.got;
           try {
-            const reader = (await net.data(id, d.got)).body!.getReader();
+            const reader = (await net.data(file, d.got)).body!.getReader();
             stop.signal.addEventListener("abort", () => void reader.cancel(), { once: true });
             for (;;) {
               const { done, value } = await reader.read();
@@ -225,11 +245,12 @@ export function engine(tell: (s: State) => void) {
         out.truncate(f.size); out.flush();
       } finally { out.close(); here.set(id, d.got); }
     })().catch((e) => { noted(e); throw store.fullDisk(e) ? new Error("There is no room on this device for this file.") : e; })
-      .finally(async () => { downs.delete(id); if (!files.has(id)) { here.delete(id); await store.wipe("sealed", id); } say(); });
+      .finally(async () => { downs.delete(id); await unused(id); say(); });
     downs.set(id, d); say();
     return d.done;
   }
-  async function drop(id: string) {
+  async function drop(file: string) {
+    const id = blobOf(file);
     downs.get(id)?.stop.abort();
     await downs.get(id)?.done.catch(() => {});
     if (jobs.has(id)) return;             // the only copy there is
@@ -239,10 +260,10 @@ export function engine(tell: (s: State) => void) {
   async function view(id: string): Promise<Blob> {
     const j = jobs.get(id), f = files.get(id), meta = metaOf(id, (j ?? f)?.meta ?? "");
     if (!meta) throw new Error("That file is gone.");
-    const size = c.sealedSize(meta.size);
-    if (here.get(id) !== size) await download(id);
-    const src = await store.read("sealed", id), key = await c.fileKey(meta), n = c.chunksOf(meta.size), step = c.CHUNK + c.TAG;
-    const chunk = async (i: number) => c.openChunk(key, id, i, i === n - 1, await src.slice(i * step, (i + 1) * step).arrayBuffer());
+    const size = c.sealedSize(meta.size), blob = blobOf(id);
+    if (here.get(blob) !== size) await download(id);
+    const src = await store.read("sealed", blob), key = await c.fileKey(meta), n = c.chunksOf(meta.size), step = c.CHUNK + c.TAG;
+    const chunk = async (i: number) => c.openChunk(key, blob, i, i === n - 1, await src.slice(i * step, (i + 1) * step).arrayBuffer());
     if (meta.size <= IN_MEMORY) {
       const parts: Uint8Array<ArrayBuffer>[] = [];
       for (let i = 0; i < n; i++) parts.push(await chunk(i));
@@ -261,23 +282,72 @@ export function engine(tell: (s: State) => void) {
     if (!meta) return null;
     let s = j?.thumb ?? await store.get<Uint8Array>("thumbs", id);
     if (!s) { s = await net.thumb(id); await store.put("thumbs", id, s); }
-    return new Blob([await c.openThumb(await c.fileKey(meta), id, s as Uint8Array<ArrayBuffer>)], { type: "image/jpeg" });
+    return new Blob([await c.openThumb(await c.fileKey(meta), blobOf(id), s as Uint8Array<ArrayBuffer>)], { type: "image/jpeg" });
+  }
+
+  // ------------------------------------------------------------------ changes to files and folders
+  const itemsNow = () => state().items;
+  /** These and everything in the folders among them. */
+  function withInside(ids: string[]): Item[] {
+    const items = itemsNow(), out = new Map<string, Item>(), inside = new Map<string | undefined, Item[]>();
+    for (const i of items) inside.set(i.in, [...(inside.get(i.in) ?? []), i]);
+    const take = (i: Item) => { if (!out.has(i.id)) { out.set(i.id, i); if (i.dir) (inside.get(i.id) ?? []).forEach(take); } };
+    items.filter((i) => ids.includes(i.id)).forEach(take);
+    return [...out.values()];
+  }
+  /** "Notes (2).txt" when the folder has a "Notes.txt" already. */
+  function freeName(name: string, folder: string | undefined, dir: boolean, taken: Set<string>) {
+    const dot = dir ? -1 : name.lastIndexOf("."), stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : "";
+    let out = name;
+    for (let n = 2; taken.has(out.toLowerCase()); n++) out = `${stem} (${n})${ext}`;
+    taken.add(out.toLowerCase());
+    return out;
+  }
+  const namesIn = (folder: string | undefined, except: string[] = []) => new Set(itemsNow().filter((i) => i.in === folder && !except.includes(i.id)).map((i) => i.name.toLowerCase()));
+  async function several<T>(list: T[], job: (x: T) => Promise<unknown>) {
+    const left = [...list]; let bad: unknown;
+    await Promise.all(Array.from({ length: 6 }, async () => { for (let x; !bad && (x = left.shift()) !== undefined;) try { await job(x); } catch (e) { bad = e; } }));
+    if (bad) throw bad;
   }
 
   async function remove(id: string) {
-    if (jobs.has(id)) { const begun = jobs.get(id)!.got > 0 || sending === id; await forget(id); if (!begun) return; }
-    downs.get(id)?.stop.abort();
+    if (jobs.has(id)) { const j = jobs.get(id)!, begun = j.got > 0 || sending === id || j.state === "small"; await forget(id); if (!begun) return; }
+    const blob = blobOf(id);
     gone.add(id); await store.put("kv", "gone", [...gone]);
-    here.delete(id); await store.wipe("sealed", id); say();
-    void refresh();
+    if (!jobs.has(blob) && ![...files.values()].some((f) => !gone.has(f.id) && (f.blob ?? f.id) === blob)) downs.get(blob)?.stop.abort();
+    await unused(blob); say();
   }
-  async function rename(id: string, name: string) {
+  async function change(id: string, p: Partial<Pick<c.Meta, "name" | "in">>) {
     const j = jobs.get(id), f = files.get(id), old = metaOf(id, (j ?? f)?.meta ?? "");
     if (!box || !old) throw new Error("That file is gone.");
-    const meta = c.sealMeta(box, id, { ...old, name });
+    const m = { ...old, ...p }; if (!m.in) delete m.in;
+    const meta = c.sealMeta(box, id, m);
     if (f) { await net.meta(id, meta); f.meta = meta; await store.put("files", id, f); }
-    if (j) { if (j.got || sending === id) await net.meta(id, meta); j.meta = meta; await store.put("queue", id, j); }
+    if (j) { j.meta = meta; await store.put("queue", id, j); if (j.got || sending === id || j.state === "small") await net.meta(id, meta); }
     say();
+  }
+  async function move(ids: string[], folder?: string) {
+    const items = itemsNow(), moved = items.filter((i) => ids.includes(i.id) && i.in !== folder);
+    if (folder && withInside(ids).some((i) => i.id === folder)) throw new Error("A folder can't be moved into itself.");
+    const taken = namesIn(folder);
+    await several(moved.map((i) => ({ id: i.id, name: freeName(i.name, folder, !!i.dir, taken) })), (x) => change(x.id, { name: x.name, in: folder }));
+  }
+  /** Copies are made on marobotic.dev from the sealed bytes that are there: nothing is uploaded again. */
+  async function copy(ids: string[], folder?: string) {
+    const all = withInside(ids), busy = all.find((i) => i.up);
+    if (!box) return;
+    if (busy) throw new Error(`${busy.name} is still uploading. Copy it once that is done.`);
+    const to = new Map(all.map((i) => [i.id, c.newId()])), taken = namesIn(folder), now = Date.now();
+    const one = async (i: Item) => {
+      const top = !i.in || !to.has(i.in) || ids.includes(i.id), { id, meta: sealed } = files.get(i.id)!, m = { ...metaOf(id, sealed)! };
+      m.in = top ? folder : to.get(i.in!); if (!m.in) delete m.in;
+      if (top) m.name = freeName(m.name, folder, !!m.dir, taken);
+      m.added = now;
+      await net.copy(id, to.get(id)!, c.sealMeta(box!, to.get(id)!, m));
+    };
+    // folders first, so no other device sees their files without them
+    await several(all.filter((i) => i.dir), one); await several(all.filter((i) => !i.dir), one);
+    await refresh();
   }
 
   return {
@@ -296,10 +366,11 @@ export function engine(tell: (s: State) => void) {
       const sealingElsewhere = alive.size > 1 && [...alive].some((n) => n?.startsWith("vault-files-tab-") && n !== `vault-files-tab-${tab}`);
       for (const j of await store.all<Job>("queue")) {
         if (j.state === "sealing") { if (!sealingElsewhere) { cut.push(j.id); await forget(j.id); } continue; }   // the app was closed before it was whole
+        if (j.state === "small") j.state = "waiting";
         jobs.set(j.id, j);
       }
       for (const n of await store.names("sealed")) {
-        if (files.has(n) || jobs.has(n)) here.set(n, await store.sizeOf("sealed", n));
+        if (files.has(n) || jobs.has(n) || [...files.values()].some((f) => f.blob === n)) here.set(n, await store.sizeOf("sealed", n));
         else if (!sealingElsewhere) await store.wipe("sealed", n);
       }
       void navigator.storage.persist?.().catch(() => {});
@@ -310,10 +381,13 @@ export function engine(tell: (s: State) => void) {
     async lock() { box = null; metas.clear(); await store.wipe("open", tab); say(); },
     session(s: string) { session = s; signedOut = false; void refresh(); void send(); },
     set(s: Settings) { settings = s; say(); void send(); },
-    refresh, add, view, close, thumb, remove, rename,
+    refresh, add, view, close, thumb, move, copy,
+    rename: (id: string, name: string) => change(id, { name }),
+    folder: (name: string, inside?: string) => add(new Blob([]), { name: freeName(name, inside, true, namesIn(inside)), type: "", dir: true, in: inside }, null),
+    async remove(ids: string[]) { for (const i of withInside(ids)) await remove(i.id); void refresh(); },
     download: (id: string) => download(id),
     drop,
-    async dropAll() { for (const id of [...here.keys()]) await drop(id); },
+    async dropAll() { for (const id of [...here.keys()]) if (!jobs.has(id)) { downs.get(id)?.stop.abort(); await downs.get(id)?.done.catch(() => {}); here.delete(id); await store.wipe("sealed", id); } say(); },
     async retry(id: string) { const j = jobs.get(id); if (j?.state === "failed") { j.state = "waiting"; delete j.error; await store.put("queue", id, j); say(); void send(); } },
     // sign-in and PIN work is slow on purpose (Argon2): done here, the screen doesn't stop
     async wrapKey(email: string, password: string) { await init(); return c.wrapKeyOf(email, password); },

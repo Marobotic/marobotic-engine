@@ -50,9 +50,12 @@ export type State = { state: "signedOut" | "locked" | "open"; email?: string; lo
 /** A WebAuthn call from a page, with every binary field as base64url. */
 export type PkCreate = {
   rp: { id?: string; name?: string }; user: { id: string; name: string; displayName?: string }; challenge: string;
-  pubKeyCredParams: { type: string; alg: number }[]; excludeCredentials?: { id: string }[];
+  pubKeyCredParams: { type: string; alg: number }[]; excludeCredentials?: { id: string }[]; prf?: Prf;
 };
-export type PkGet = { rpId?: string; challenge: string; allowCredentials?: { id: string }[] };
+/** WebAuthn's PRF extension: the site's salts, for everyone or per credential. */
+export type Prf = { eval?: PrfIn; evalByCredential?: Record<string, PrfIn> };
+export type PrfIn = { first: string; second?: string };
+export type PkGet = { rpId?: string; challenge: string; allowCredentials?: { id: string }[]; prf?: Prf };
 
 export type Msg =
   // pages

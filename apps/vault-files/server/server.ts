@@ -12,10 +12,16 @@
 //   GET    /api/files/<id>/data?from=<offset>        -> the sealed bytes from there on
 //   PUT    /api/files/<id>/meta { meta }             -> { rev }
 //   PUT|GET /api/files/<id>/thumb                    a sealed small picture
+//   POST   /api/files/<id>/copy { id, meta }         -> { rev }  a second file on the same sealed bytes
 //   DELETE /api/files/<id>
 //   POST   /api/pin { device, verifier, share }      half of the key behind a browser's PIN
 //   POST   /api/pin/open { device, verifier }        -> { share } | 403 { left } | 410   ten wrong PINs and the half is gone
 //   DELETE /api/pin/<device>
+//   POST   /api/passkeys { id, key, sealed, name }   a passkey of this account; `sealed`: the file key, opened only by the passkey
+//   GET    /api/passkeys                             -> [{ id, name, made }]
+//   DELETE /api/passkeys/<id>                        its sessions end too
+//   POST   /api/passkey/begin                        -> { challenge }                 (no session)
+//   POST   /api/passkey/login { id, client, auth, sig } -> { session, sealed }        (no session)
 //   GET    /health
 //
 // Uploads grow in SPOOL (this machine's disk); a finished one moves to BLOBS (Google Drive, mounted by rclone).
@@ -24,7 +30,7 @@
 //     write there while something is mounted), FILES_OWNERS (accounts without a limit), FILES_LIMIT_GB (the others, 5),
 //     MARO_ACCOUNT_URL (http://127.0.0.1:8900)
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, statfsSync, truncateSync, writeFileSync } from "node:fs";
 import { copyFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -35,6 +41,7 @@ const GB = 1024 ** 3;
 const KEEP_FREE = 10 * GB;            // the disk is shared with every other marobotic service
 const MAX_JSON = 256 * 1024, MAX_PIECE = 8 * 1024 * 1024, MAX_THUMB = 256 * 1024;
 const PIN_TRIES = 10;
+const CHALLENGE_MS = 5 * 60_000, SESSION_MS = 90 * 24 * 3600_000, PASSKEYS = 20;
 const STALE_MS = 30 * 24 * 3600_000;  // an upload nobody carried on for this long is thrown away
 const ID = /^[0-9a-f]{32}$/;
 
@@ -45,10 +52,11 @@ class Fail extends Error {
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const same = (a: string, b: string) => timingSafeEqual(Buffer.from(sha(a)), Buffer.from(sha(b)));
 
-type Row = { account: string; id: string; rev: number; size: number; done: number; meta: string; thumb: number; created: number; touched: number; deleted: number };
+type Row = { account: string; id: string; rev: number; size: number; done: number; meta: string; thumb: number; created: number; touched: number; deleted: number; blob: string | null };
 
-export function createFilesServer(o: { dataDir: string; blobDir: string; mounted?: boolean; accountUrl: string; owners?: string[]; limitGb?: number; keepFree?: number }) {
-  const owners = new Set((o.owners ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean));
+export function createFilesServer(o: { dataDir: string; blobDir: string; mounted?: boolean; accountUrl: string; owners?: string[]; limitGb?: number; keepFree?: number; webOrigin?: string }) {
+  const owners = new Set((o.owners ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean).map(sha));
+  const webOrigin = o.webOrigin ?? "https://files.marobotic.dev";
   const limit = (o.limitGb ?? 5) * GB;
   const spool = join(o.dataDir, "spool"), thumbs = join(o.dataDir, "thumbs");
   for (const d of [spool, thumbs]) mkdirSync(d, { recursive: true, mode: 0o700 });
@@ -59,7 +67,11 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
     CREATE TABLE IF NOT EXISTS files (account TEXT NOT NULL, id TEXT NOT NULL, rev INTEGER NOT NULL, size INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
       meta TEXT NOT NULL, thumb INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, touched INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, id));
     CREATE INDEX IF NOT EXISTS files_rev ON files (account, rev);
-    CREATE TABLE IF NOT EXISTS pins (account TEXT NOT NULL, device TEXT NOT NULL, verifier TEXT NOT NULL, share TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, device));`);
+    CREATE TABLE IF NOT EXISTS pins (account TEXT NOT NULL, device TEXT NOT NULL, verifier TEXT NOT NULL, share TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, device));
+    CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, key TEXT NOT NULL, sealed TEXT NOT NULL, name TEXT NOT NULL, made INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, account TEXT NOT NULL, passkey TEXT NOT NULL, until INTEGER NOT NULL);`);
+  // A copy is a row of its own on the bytes of the file it was copied from: `blob` is that file's id.
+  if (!(db.prepare("PRAGMA table_info(files)").all() as { name: string }[]).some((c) => c.name === "blob")) db.exec("ALTER TABLE files ADD COLUMN blob TEXT");
 
   const q = {
     file: db.prepare("SELECT * FROM files WHERE account = ? AND id = ? AND deleted = 0"),
@@ -67,6 +79,7 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
     used: db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM files WHERE account = ? AND deleted = 0"),
     rev: db.prepare("SELECT rev FROM revs WHERE account = ?"),
     bump: db.prepare("INSERT INTO revs (account, rev) VALUES (?, 1) ON CONFLICT (account) DO UPDATE SET rev = rev + 1 RETURNING rev"),
+    uses: db.prepare("SELECT 1 FROM files WHERE account = ? AND COALESCE(blob, id) = ? AND deleted = 0 LIMIT 1"),
     key: db.prepare("SELECT rev, key FROM keys WHERE account = ?"),
     pin: db.prepare("SELECT * FROM pins WHERE account = ? AND device = ?"),
   };
@@ -79,20 +92,21 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
   const spoolPath = (a: string, id: string) => join(spool, a, id);
   const blobPath = (a: string, id: string) => join(o.blobDir, a, id);
   const thumbPath = (a: string, id: string) => join(thumbs, a, id);
+  const blobOf = (r: Row) => r.blob ?? r.id;
   const blobsReady = () => { try { return !o.mounted || statSync(o.blobDir).dev !== statSync(dirname(o.blobDir)).dev; } catch { return false; } };
 
   /** Finished uploads go to Drive one at a time; what can't go now stays readable in the spool and is tried again. */
   let moving: Promise<void> | null = null;
   const settle = () => (moving ??= (async () => {
-    for (const r of db.prepare("SELECT account, id, size FROM files WHERE done = 1 AND deleted = 0").iterate() as Iterable<Row>) {
-      const from = spoolPath(r.account, r.id), to = blobPath(r.account, r.id);
+    for (const r of db.prepare("SELECT * FROM files WHERE done = 1 AND deleted = 0").iterate() as Iterable<Row>) {
+      const from = spoolPath(r.account, blobOf(r)), to = blobPath(r.account, blobOf(r));
       if (!existsSync(from) || !blobsReady()) continue;
       try {
         mkdirSync(dirname(to), { recursive: true });
         await copyFile(from, `${to}.part`);
         if ((await stat(`${to}.part`)).size !== r.size) throw new Error("short copy");
         await rename(`${to}.part`, to);
-        if (file(r.account, r.id)) await rm(from, { force: true });
+        if (q.uses.get(r.account, blobOf(r))) await rm(from, { force: true });
         else await Promise.all([rm(from, { force: true }), rm(to, { force: true })]);   // deleted meanwhile
       } catch (e) { console.error(`vault-files: ${r.id} stays in the spool: ${(e as Error).message}`); }
     }
@@ -117,13 +131,21 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
   }
   function drop(r: Row) {
     db.prepare("UPDATE files SET deleted = 1, meta = '', thumb = 0, rev = ? WHERE account = ? AND id = ?").run(bump(r.account), r.account, r.id);
-    for (const p of [spoolPath(r.account, r.id), blobPath(r.account, r.id), thumbPath(r.account, r.id)]) void rm(p, { force: true }).catch(() => {});
+    const b = blobOf(r);
+    if (q.uses.get(r.account, b)) return;   // a copy still needs the bytes
+    for (const p of [spoolPath(r.account, b), blobPath(r.account, b), thumbPath(r.account, b)]) void rm(p, { force: true }).catch(() => {});
   }
 
   const sessions = new Map<string, { email: string | null; until: number }>();
   async function accountOf(req: IncomingMessage): Promise<{ id: string; owner: boolean }> {
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1]?.trim();
     if (!bearer) throw new Fail(401, "Sign in again.");
+    if (bearer.startsWith("vfs_")) {   // signed in with a passkey
+      const s = db.prepare("SELECT account, until FROM sessions WHERE hash = ?").get(sha(bearer)) as { account: string; until: number } | undefined;
+      if (!s || s.until < Date.now()) throw new Fail(401, "Sign in again.");
+      if (s.until < Date.now() + SESSION_MS - 24 * 3600_000) db.prepare("UPDATE sessions SET until = ? WHERE hash = ?").run(Date.now() + SESSION_MS, sha(bearer));
+      return { id: s.account, owner: owners.has(s.account) };
+    }
     const k = sha(bearer), hit = sessions.get(k);
     let email = hit?.email ?? null;
     if (!hit || hit.until < Date.now()) {
@@ -137,7 +159,38 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
       sessions.set(k, { email, until: Date.now() + (email ? 10 * 60_000 : 30_000) });
     }
     if (!email) throw new Fail(401, "Sign in again.");
-    return { id: sha(email), owner: owners.has(email) };
+    return { id: sha(email), owner: owners.has(sha(email)) };
+  }
+
+  // ------------------------------------------------------------------ passkeys (WebAuthn, ES256 or RS256)
+  const challenges = new Map<string, number>();
+  function begin() {
+    const now = Date.now();
+    for (const [c, until] of challenges) if (until < now || challenges.size > 10_000) challenges.delete(c);
+    const c = randomBytes(32).toString("base64url");
+    challenges.set(c, now + CHALLENGE_MS);
+    return { challenge: c };
+  }
+  /** The passkey signed our challenge, on our page, after its owner said yes: a session, and the key it alone can open. */
+  function passkeyLogin(b: Record<string, unknown>) {
+    const no = () => new Fail(403, "That passkey didn't work. Try again.");
+    const part = (v: unknown) => Buffer.from(text(v, 4000, "answer"), "base64url");
+    const client = part(b.client), auth = part(b.auth), sig = part(b.sig);
+    let c: { type?: unknown; challenge?: unknown; origin?: unknown };
+    try { c = JSON.parse(client.toString("utf8")); } catch { throw no(); }
+    const until = challenges.get(String(c.challenge));
+    challenges.delete(String(c.challenge));
+    if (!until || until < Date.now() || c.type !== "webauthn.get" || c.origin !== webOrigin) throw no();
+    if (auth.length < 37 || !auth.subarray(0, 32).equals(createHash("sha256").update(new URL(webOrigin).hostname).digest()) || (auth[32]! & 5) !== 5) throw no();   // this site, present and verified
+    const p = db.prepare("SELECT * FROM passkeys WHERE id = ?").get(text(b.id, 1400, "id")) as { id: string; account: string; key: string; sealed: string } | undefined;
+    if (!p) throw new Fail(404, "That passkey isn't one of Vault-Files'. Choose another one, or sign in with your password.");
+    let ok = false;
+    try { ok = verify("sha256", Buffer.concat([auth, createHash("sha256").update(client).digest()]), createPublicKey({ key: Buffer.from(p.key, "base64url"), format: "der", type: "spki" }), sig); } catch { /* not a signature */ }
+    if (!ok) throw no();
+    const session = `vfs_${randomBytes(32).toString("base64url")}`;
+    db.prepare("DELETE FROM sessions WHERE until < ?").run(Date.now());
+    db.prepare("INSERT INTO sessions (hash, account, passkey, until) VALUES (?, ?, ?, ?)").run(sha(session), p.account, p.id, Date.now() + SESSION_MS);
+    return { session, sealed: p.sealed };
   }
 
   async function bytes(req: IncomingMessage, max: number): Promise<Buffer> {
@@ -197,6 +250,8 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
       const url = new URL(req.url ?? "/", "http://x"), path = url.pathname, method = req.method ?? "GET";
       if (method === "OPTIONS") { res.writeHead(204, cors); return void res.end(); }
       if (path === "/health") return send(200, { ok: true, drive: blobsReady() });
+      if (path === "/api/passkey/begin" && method === "POST") return send(200, begin());
+      if (path === "/api/passkey/login" && method === "POST") return send(200, passkeyLogin(await json(req)));
       const { id: a, owner } = await accountOf(req);
 
       if (path === "/api/key") {
@@ -217,7 +272,7 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
         const since = Number(url.searchParams.get("since")) || 0;
         const rev = revOf(a), used = (q.used.get(a) as { n: number }).n;
         const files = (q.since.all(a, since) as Row[]).filter((r) => since || !r.deleted)
-          .map((r) => (r.deleted ? { id: r.id, deleted: true } : { id: r.id, size: r.size, done: !!r.done, meta: r.meta, thumb: !!r.thumb, created: r.created }));
+          .map((r) => (r.deleted ? { id: r.id, deleted: true } : { id: r.id, size: r.size, done: !!r.done, meta: r.meta, thumb: !!r.thumb, created: r.created, ...(r.blob ? { blob: r.blob } : {}) }));
         return send(200, { rev, files, used, limit: owner ? null : limit });
       }
       if (path === "/api/files" && method === "POST") {
@@ -238,7 +293,7 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
         return send(200, { got: old?.done ? size : sizeOf(spoolPath(a, id)), done: !!old?.done });
       }
 
-      const m = /^\/api\/files\/([0-9a-f]{32})(?:\/(data|meta|thumb))?$/.exec(path);
+      const m = /^\/api\/files\/([0-9a-f]{32})(?:\/(data|meta|thumb|copy))?$/.exec(path);
       if (m) {
         const id = m[1]!, part = m[2];
         const r = file(a, id);
@@ -252,7 +307,7 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
           if (!r.done) throw new Fail(409, "It is still being uploaded.");
           const from = Number(url.searchParams.get("from")) || 0;
           if (!Number.isSafeInteger(from) || from < 0 || from >= r.size) throw new Fail(416, "past the end");
-          const src = [spoolPath(a, id), blobPath(a, id)].find((p) => sizeOf(p) === r.size);
+          const src = [spoolPath(a, blobOf(r)), blobPath(a, blobOf(r))].find((p) => sizeOf(p) === r.size);
           if (!src) throw new Fail(503, "The file isn't reachable right now. Try again in a moment.");
           const s = createReadStream(src, { start: from });
           s.once("open", () => res.writeHead(200, { "content-type": "application/octet-stream", "content-length": r.size - from, "cache-control": "no-store", ...cors }));
@@ -265,19 +320,44 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
           db.prepare("UPDATE files SET meta = ?, rev = ? WHERE account = ? AND id = ? AND deleted = 0").run(meta, rev, a, id);
           return send(200, { rev });
         }
+        if (part === "copy" && method === "POST") {
+          const b = await json(req), to = text(b.id, 32, "id"), meta = text(b.meta, 100_000, "meta"), src = file(a, id);
+          if (!ID.test(to)) throw new Fail(400, "not a file");
+          if (!src?.done) throw new Fail(409, "It is still being uploaded.");
+          if (!owner && (q.used.get(a) as { n: number }).n + src.size > limit) throw new Fail(413, "This account's space on marobotic.dev is full.");
+          if (db.prepare("SELECT 1 FROM files WHERE account = ? AND id = ?").get(a, to)) return send(200, { rev: revOf(a) });   // asked twice
+          const rev = bump(a);
+          db.prepare("INSERT INTO files (account, id, rev, size, done, meta, thumb, created, touched, blob) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)").run(a, to, rev, src.size, meta, src.thumb, Date.now(), Date.now(), blobOf(src));
+          return send(200, { rev });
+        }
         if (part === "thumb" && method === "PUT") {
           const data = await bytes(req, MAX_THUMB);
           mkdirSync(join(thumbs, a), { recursive: true, mode: 0o700 });
-          writeFileSync(thumbPath(a, id), data, { mode: 0o600 });
+          writeFileSync(thumbPath(a, blobOf(r)), data, { mode: 0o600 });
           db.prepare("UPDATE files SET thumb = 1, rev = ? WHERE account = ? AND id = ?").run(bump(a), a, id);
           return send(200, { ok: true });
         }
         if (part === "thumb" && method === "GET") {
           if (!r.thumb) throw new Fail(404, "no picture");
           res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store", ...cors });
-          return void res.end(readFileSync(thumbPath(a, id)));
+          return void res.end(readFileSync(thumbPath(a, blobOf(r))));
         }
         if (!part && method === "DELETE") { drop(r); return send(200, { ok: true }); }
+      }
+
+      if (path === "/api/passkeys" && method === "GET") return send(200, db.prepare("SELECT id, name, made FROM passkeys WHERE account = ? ORDER BY made").all(a));
+      if (path === "/api/passkeys" && method === "POST") {
+        const b = await json(req), id = text(b.id, 1400, "id"), key = text(b.key, 2000, "key");
+        try { createPublicKey({ key: Buffer.from(key, "base64url"), format: "der", type: "spki" }); } catch { throw new Fail(400, "not a passkey"); }
+        if ((db.prepare("SELECT COUNT(*) AS n FROM passkeys WHERE account = ?").get(a) as { n: number }).n >= PASSKEYS) throw new Fail(400, "Remove a passkey first: 20 is the most.");
+        if (db.prepare("SELECT 1 FROM passkeys WHERE id = ?").get(id)) throw new Fail(409, "That passkey is there already.");
+        db.prepare("INSERT INTO passkeys (id, account, key, sealed, name, made) VALUES (?, ?, ?, ?, ?, ?)").run(id, a, key, text(b.sealed, 2000, "sealed"), text(b.name, 100, "name"), Date.now());
+        return send(200, { ok: true });
+      }
+      const pk = /^\/api\/passkeys\/([\w-]{1,1400})$/.exec(path);
+      if (pk && method === "DELETE") {
+        if (db.prepare("DELETE FROM passkeys WHERE account = ? AND id = ?").run(a, pk[1]!).changes) db.prepare("DELETE FROM sessions WHERE account = ? AND passkey = ?").run(a, pk[1]!);
+        return send(200, { ok: true });
       }
 
       if (path === "/api/pin" && method === "POST") {
@@ -320,6 +400,6 @@ if (/server\.(ts|mjs)$/.test(process.argv[1] ?? "")) {
   const e = process.env, port = Number(e.FILES_PORT) || 8952;
   createFilesServer({
     dataDir: e.FILES_DATA || "/var/lib/vault-files", blobDir: e.FILES_BLOBS || "/mnt/vault-files", mounted: e.FILES_BLOBS_MOUNTED === "1",
-    accountUrl: e.MARO_ACCOUNT_URL || "http://127.0.0.1:8900", owners: (e.FILES_OWNERS || "").split(","), limitGb: Number(e.FILES_LIMIT_GB) || 5,
+    accountUrl: e.MARO_ACCOUNT_URL || "http://127.0.0.1:8900", owners: (e.FILES_OWNERS || "").split(","), limitGb: Number(e.FILES_LIMIT_GB) || 5, webOrigin: e.FILES_WEB_ORIGIN,
   }).listen(port, "127.0.0.1", () => console.log(`vault-files on 127.0.0.1:${port}`));
 }

@@ -1,7 +1,7 @@
 // What differs per device: where the other half of the PIN lives, fingerprint or face, and saving outside the app.
-// Android: MainActivity.kt's bridge. iPhone: src-tauri/src/lib.rs. A browser: marobotic.dev keeps the half, and
-// WebAuthn's PRF extension gives a key only after the fingerprint or face (Windows Hello, Touch ID).
-import { fromBase64, open, seal, toBase64 } from "@marobotic/crypto";
+// Android: MainActivity.kt's bridge. iPhone: src-tauri/src/lib.rs. A browser: marobotic.dev keeps the half, and a passkey
+// (from Vault, the phone, Windows Hello, a security key) can stand in for both the password and the PIN.
+import { fromBase64, openText, seal, toBase64 } from "@marobotic/crypto";
 import { inApp, isAndroid, isIos } from "../../vault/ui/platform.ts";
 import { ApiError, type Api } from "../src/api.ts";
 
@@ -49,41 +49,50 @@ export const half = {
 };
 
 const rnd = (n: number) => crypto.getRandomValues(new Uint8Array(n));
-const b64 = (s: string) => fromBase64(s) as Uint8Array<ArrayBuffer>;
-const prfKey = async (c: Credential | null) => {
-  const out = (c as PublicKeyCredential | null)?.getClientExtensionResults().prf?.results?.first;
+const SALT = new TextEncoder().encode("vault-files passkey v1");
+const prfKey = async (c: PublicKeyCredential) => {
+  const out = c.getClientExtensionResults().prf?.results?.first;
   return out ? new Uint8Array(await crypto.subtle.digest("SHA-256", out as ArrayBuffer)) : null;
 };
-const prfAsk = (cred: string, salt: string) => navigator.credentials.get({ publicKey: {
-  challenge: rnd(32), allowCredentials: [{ type: "public-key", id: b64(cred), transports: ["internal"] }], userVerification: "required", extensions: { prf: { eval: { first: b64(salt) } } } } }).then(prfKey);
+const url64 = (b: ArrayBuffer) => toBase64(new Uint8Array(b));
+const here = () => `${/Edg\//.test(navigator.userAgent) ? "Edge" : /Firefox/.test(navigator.userAgent) ? "Firefox" : /Chrome/.test(navigator.userAgent) ? "Chrome" : "Safari"} on ${/iPhone|iPad/.test(navigator.userAgent) ? "iPhone" : /Android/.test(navigator.userAgent) ? "Android" : /Windows/.test(navigator.userAgent) ? "Windows" : /Mac/.test(navigator.userAgent) ? "Mac" : "Linux"}`;
 
-/** Fingerprint, face or Windows Hello. What `save` returns is kept with the account on this device and given to `open`. */
-export const bio = {
-  name: isIos ? "Face ID" : isAndroid ? "Fingerprint" : /Windows/.test(navigator.userAgent) ? "Windows Hello" : /Mac/.test(navigator.userAgent) ? "Touch ID" : "Fingerprint",
-  async available(): Promise<boolean> {
-    if (android) return droid!.bioState() !== "unavailable";
-    if (ios) return true;
-    return !!globalThis.PublicKeyCredential && location.protocol === "https:" && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(() => false);
-  },
-  async save(email: string, box: Uint8Array): Promise<string> {
-    if (android) { await ask((id) => droid!.bioSave(id, toBase64(box))); return "native"; }
-    if (ios) { await invoke!("bio_save", { secret: toBase64(box) }); return "native"; }
-    const salt = toBase64(rnd(32));
+/** A passkey signs in, and through WebAuthn's PRF extension gives a key nobody else can make, marobotic.dev included. The
+ *  account's file key is kept there sealed with it. */
+export const passkey = {
+  supported: !inApp && location.protocol === "https:" && !!globalThis.PublicKeyCredential,
+  async make(net: Api, email: string, box: Uint8Array, have: string[]) {
     const made = (await navigator.credentials.create({ publicKey: {
       challenge: rnd(32), rp: { name: "Vault-Files", id: location.hostname }, user: { id: rnd(16), name: email, displayName: email },
-      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
-      authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required", residentKey: "discouraged" }, extensions: { prf: { eval: { first: b64(salt) } } } } })) as PublicKeyCredential;
-    const cred = toBase64(new Uint8Array(made.rawId)), key = (await prfKey(made)) ?? (await prfAsk(cred, salt));
-    if (!key) throw new Error(`${bio.name} in this browser can't protect a key. The PIN still works.`);
-    return JSON.stringify({ cred, salt, sealed: seal(key, box, "bio") });
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], excludeCredentials: have.map((id) => ({ type: "public-key", id: fromBase64(id) as Uint8Array<ArrayBuffer> })),
+      authenticatorSelection: { userVerification: "required", residentKey: "required", requireResidentKey: true }, extensions: { prf: { eval: { first: SALT } } } } })) as PublicKeyCredential;
+    // some give the key only when the passkey is used
+    const key = (await prfKey(made)) ?? (made.getClientExtensionResults().prf?.enabled === false ? null : await navigator.credentials.get({ publicKey: {
+      challenge: rnd(32), rpId: location.hostname, allowCredentials: [{ type: "public-key", id: made.rawId }], userVerification: "required", extensions: { prf: { eval: { first: SALT } } } } }).then((c) => prfKey(c as PublicKeyCredential)));
+    const pub = (made.response as AuthenticatorAttestationResponse).getPublicKey();
+    if (!key || !pub) throw new Error("Whatever made that passkey can't protect files with it. If it was Vault, update the Vault extension; otherwise save the passkey somewhere else.");
+    await net.passkeyAdd({ id: url64(made.rawId), key: url64(pub), name: here(), sealed: seal(key, JSON.stringify({ email, box: toBase64(box) }), "passkey") });
   },
-  async open(saved: string): Promise<Uint8Array> {
-    if (android) return fromBase64(await ask((id) => droid!.bioOpen(id)));
-    if (ios) return fromBase64(await invoke!<string>("bio_open"));
-    const s = JSON.parse(saved) as { cred: string; salt: string; sealed: string }, key = await prfAsk(s.cred, s.salt);
-    if (!key) throw new Error("cancelled");
-    return open(key, s.sealed, "bio");
+  async use(net: Api): Promise<{ email: string; session: string; box: Uint8Array }> {
+    const { challenge } = await net.passkeyBegin();
+    const c = (await navigator.credentials.get({ publicKey: { challenge: fromBase64(challenge) as Uint8Array<ArrayBuffer>, rpId: location.hostname, userVerification: "required", extensions: { prf: { eval: { first: SALT } } } } })) as PublicKeyCredential;
+    const a = c.response as AuthenticatorAssertionResponse, r = await net.passkeyLogin({ id: url64(c.rawId), client: url64(a.clientDataJSON), auth: url64(a.authenticatorData), sig: url64(a.signature) });
+    const key = await prfKey(c);
+    if (!key) throw new Error("This browser didn't get the key from that passkey. Sign in with your password instead.");
+    const o = JSON.parse(openText(key, r.sealed, "passkey")) as { email: string; box: string };
+    return { email: o.email, session: r.session, box: fromBase64(o.box) };
   },
+};
+
+/** Fingerprint or face in the phone apps. What `save` returns is kept with the account on this device and given to `open`. */
+export const bio = {
+  name: isIos ? "Face ID" : "Fingerprint",
+  available: () => ios || (android && droid!.bioState() !== "unavailable"),
+  async save(_email: string, box: Uint8Array): Promise<string> {
+    if (android) await ask((id) => droid!.bioSave(id, toBase64(box))); else await invoke!("bio_save", { secret: toBase64(box) });
+    return "native";
+  },
+  async open(_saved: string): Promise<Uint8Array> { return fromBase64(android ? await ask((id) => droid!.bioOpen(id)) : await invoke!<string>("bio_open")); },
   async clear() { if (android) droid!.bioClear(); else if (ios) await invoke!("bio_clear"); },
 };
 
