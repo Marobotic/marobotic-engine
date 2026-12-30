@@ -1,4 +1,5 @@
-// The whole app in real browsers against a local server with made-up accounts: node e2e/run.mjs [chromium|webkit] [picture folder]
+// The whole app in real browsers against a local server with made-up accounts: node e2e/run.mjs [chromium|webkit] [picture folder] [more]
+// `more`: a second round (PDF, a file too big for memory, fingerprint, new PIN, recovery code), made to run beside the first
 // Needs playwright-core (PW=<path to it>) and openssl; build the app first (node build.mjs).
 import { createServer } from "node:https";
 import { createServer as plain, request } from "node:http";
@@ -12,6 +13,7 @@ import { createRequire } from "node:module";
 import { createFilesServer } from "../server/server.ts";
 
 const pw = createRequire(import.meta.url)(process.env.PW || "playwright-core");
+const more2 = process.argv[4] === "more";
 const kind = process.argv[2] || "chromium", shots = process.argv[3];
 const tmp = mkdtempSync(join(tmpdir(), "vfe-")), dist = new URL("../dist/", import.meta.url);
 if (shots) mkdirSync(shots, { recursive: true });
@@ -57,7 +59,7 @@ async function device(viewport, name) {
 const shot = async (p, n) => { if (shots) await p.screenshot({ path: join(shots, `${n}.png`) }); };
 const pin = async (p, digits) => { for (const d of digits) await p.locator(".pad").getByText(d, { exact: true }).click(); };
 async function signIn(p) {
-  await p.locator('input[type=email]').fill("maro@x.dev"); await p.locator('input[type=password]').fill("correct horse");
+  await p.locator('input[type=email]').fill("maro@x.dev"); await p.locator('input[type=password]').fill(password);
   await p.getByRole("button", { name: "Sign in", exact: true }).click();
 }
 const twoPins = async (p, d) => { await p.getByText("Choose a PIN").waitFor(); await pin(p, d); await p.getByText("Once more").waitFor(); await pin(p, d); await p.locator(".bar.main").waitFor(); };
@@ -66,8 +68,49 @@ const put = async (p, menu, list) => { await p.getByRole("button", { name: "Add"
 const card = (p, n) => p.locator(".file", { hasText: n });
 const said = (p, n, re, timeout = 60_000) => card(p, n).locator("small").filter({ hasText: re }).waitFor({ timeout });
 const step = (s) => console.log(`  ${s}`);
-let code = 0;
+let code = 0, password = "correct horse";
+async function second() {
+  const a = await device({ width: 1100, height: 800 }, "C");
+  if (kind === "chromium") {   // a made-up Windows Hello
+    const cdp = await a.context().newCDPSession(a);
+    await cdp.send("WebAuthn.enable"); await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+  }
+  await signIn(a); await a.getByText("Keep this code").waitFor();
+  const recovery = (await a.locator(".code span").allTextContents()).join("-");
+  await a.getByRole("button", { name: "I saved it" }).click(); await twoPins(a, "804215");
+  if (kind === "chromium") {
+    await a.getByRole("button", { name: "Turn on" }).click(); await a.locator(".m-overlay").waitFor({ state: "detached" });
+    await a.getByRole("button", { name: "Lock" }).click(); await a.locator(".pad .bare[title]").click(); await a.locator(".bar.main").waitFor();
+    step("opens with the fingerprint (WebAuthn)");
+  } else await noBio(a);
+  await a.evaluate(() => localStorage.setItem("vf.set", JSON.stringify({ rate: 0 }))); await a.reload(); await a.getByText("Forgot PIN").waitFor(); await pin(a, "804215"); await a.locator(".bar.main").waitFor();
+  const objs = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>", "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<<>>>>", "<</Length 27>>stream\n1 0 0 rg 50 50 200 100 re f\n\nendstream"];
+  let pdf = "%PDF-1.4\n"; const at = objs.map((o, i) => { const n = pdf.length; pdf += `${i + 1} 0 obj${o}endobj\n`; return n; }), x = pdf.length;
+  pdf += `xref\n0 5\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, "0")} 00000 n \n`).join("")}trailer<</Size 5/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`;
+  const w = (n, d) => { const p = join(tmp, n); writeFileSync(p, d); return p; };
+  const huge = randomBytes(60 * 1024 * 1024 + 7);
+  await put(a, "Files", [w("Paper.pdf", pdf), w("Huge.bin", huge)]);
+  await said(a, "Huge.bin", /On this device/); await said(a, "Paper.pdf", /On this device/);
+  await card(a, "Paper.pdf").click();
+  await a.waitForFunction(() => { const c = document.querySelector(".pdf canvas"); if (!c?.width) return false; const d = c.getContext("2d").getImageData(c.width / 2, c.height / 2, 1, 1).data; return d[0] > 200 && d[1] < 60; });
+  await a.goBack(); step("a PDF is drawn");
+  // the copy here goes, so this is the download, and opening through the disk
+  await card(a, "Huge.bin").getByLabel("More").click(); await a.getByRole("menuitem", { name: "Remove from this device" }).click(); await said(a, "Huge.bin", /Online only/);
+  await card(a, "Huge.bin").getByLabel("More").click(); await a.getByRole("menuitem", { name: "Save outside" }).click();
+  const [dl] = await Promise.all([a.waitForEvent("download"), a.getByRole("button", { name: "Save", exact: true }).click()]);
+  assert.equal(createHash("sha256").update(readFileSync(await dl.path())).digest("hex"), createHash("sha256").update(huge).digest("hex"));
+  step("60 MB comes back byte for byte");
+  await a.getByRole("button", { name: "Settings" }).click(); await a.getByRole("button", { name: "Change" }).click(); await twoPins(a, "517390");
+  await a.waitForTimeout(500); await a.getByRole("button", { name: "Lock" }).click(); await pin(a, "804215"); await a.getByText("Wrong PIN").waitFor(); await pin(a, "517390"); await a.locator(".bar.main").waitFor();
+  step("a new PIN replaces the old one");
+  password = "another password"; const b = await device({ width: 390, height: 800 }, "D");
+  await signIn(b); await b.getByLabel("Recovery code").fill("AAAA"); await b.getByRole("button", { name: "Open my files" }).click(); await b.getByText("doesn\x27t open these files").waitFor();
+  await b.getByLabel("Recovery code").fill(recovery); await b.getByRole("button", { name: "Open my files" }).click(); await twoPins(b, "739105"); await said(b, "Paper.pdf", /Online only/);
+  step("after a password reset the recovery code opens the files");
+  assert.deepEqual(problems, []); console.log(`${kind}, second round: all good`);
+}
 try {
+  if (more2) { await second(); throw null; }
   const a = await device({ width: 1200, height: 800 }, "A");
   await a.getByText("Sign in with your marobotic").waitFor(); await shot(a, "1-signin");
   await signIn(a);
@@ -153,7 +196,7 @@ try {
   step("wrong PINs, ten of them, back in with the password");
   assert.deepEqual(problems, []);
   console.log(`${kind}: all good`);
-} catch (e) { code = 1; console.error(e, problems); for (const c of open) for (const p of c.pages()) await p.screenshot({ path: join(shots ?? tmp, `failed-${c.pages().indexOf(p)}-${Date.now()}.png`) }).catch(() => {}); }
+} catch (e) { if (e) { code = 1; console.error(e, problems); for (const c of open) for (const p of c.pages()) await p.screenshot({ path: join(shots ?? tmp, `failed-${c.pages().indexOf(p)}-${Date.now()}.png`) }).catch(() => {}); } }
 await Promise.all(open.map((c) => c.close())); site.close(); files.close(); accounts.close();
 try { rmSync(tmp, { recursive: true, force: true }); } catch { /* Windows holds it a moment */ }
 process.exit(code);

@@ -230,7 +230,8 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
           const used = (q.used.get(a) as { n: number }).n;
           if (!owner && used + size > limit) throw new Fail(413, "This account's space on marobotic.dev is full.");
           const fs = statfsSync(spool), waiting = (db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM files WHERE done = 0 AND deleted = 0").get() as { n: number }).n;
-          if (fs.bavail * fs.bsize - waiting - size < (o.keepFree ?? KEEP_FREE)) throw new Fail(507, "marobotic.dev has no room for this file right now.");
+          // twice its size: on its way to Drive it is here a second time, in the mount's cache
+          if (fs.bavail * fs.bsize - waiting - 2 * size < (o.keepFree ?? KEEP_FREE)) throw new Fail(507, "marobotic.dev has no room for this file right now.");
           mkdirSync(join(spool, a), { recursive: true, mode: 0o700 });
           db.prepare("INSERT INTO files (account, id, rev, size, meta, created, touched) VALUES (?, ?, ?, ?, ?, ?, ?)").run(a, id, bump(a), size, meta, Date.now(), Date.now());
         }
