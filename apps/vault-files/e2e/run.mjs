@@ -129,6 +129,10 @@ async function explorer() {
   await folder("Work"); await folder("Home");
   await put(a, "Files", [w("b.bin", randomBytes(3000)), w("a10.bin", randomBytes(2000)), w("a9.bin", randomBytes(1000))]);
   await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]); await said(a, "b.bin", /On this device/);
+  // two steps back at once, and one forward: the screen and the history stay together
+  await pic("Work").dblclick(); await a.getByText("This folder is empty").waitFor(); await a.getByRole("button", { name: "Add", exact: true }).click(); await a.locator(".m-menu").waitFor();
+  await a.evaluate(() => { history.back(); history.back(); }); await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]); await a.locator(".m-menu").waitFor({ state: "detached" });
+  await a.evaluate(() => history.forward()); await a.waitForTimeout(300); await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]);
   // cut and paste with the keyboard, into a folder in a folder
   await pic("Work").dblclick(); await a.getByText("This folder is empty").waitFor(); await folder("2026"); await a.goBack(); await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]);
   await pic("a9.bin").click(); await pic("b.bin").click({ modifiers: ["Shift"] }); await a.getByText("3 selected").waitFor(); await shot(a, "14-selected");

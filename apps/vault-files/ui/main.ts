@@ -53,12 +53,19 @@ function push(el: HTMLElement, end?: () => void, under = false) {
   return () => new Promise<void>((r) => { if (layers.at(-1)?.el !== el) return r(); stepped.push(r); history.back(); });
 }
 function pop() { const l = layers.pop(); l?.el.remove(); if (!covered()) $app.inert = false; l?.end?.(); }
-let skip = 0;
-addEventListener("popstate", () => { if (skip) { skip--; return; } pop(); stepped.splice(0).forEach((r) => r()); });
+// Each history entry says how many layers it has. Two steps back at once can arrive as one event (Safari), so what counts is
+// where the history is now, not how many events came. A step forward has nothing to show again: back to where we were.
+history.replaceState({ n: 0 }, "");
+addEventListener("popstate", (e) => {
+  const n = (e.state as { n?: number } | null)?.n ?? 0;
+  if (n > layers.length) return history.go(layers.length - n);
+  while (layers.length > n) pop();
+  stepped.splice(0).forEach((r) => r());
+});
 addEventListener("keydown", (e) => { if (e.key === "Escape" && covered()) { e.preventDefault(); e.stopImmediatePropagation(); history.back(); } });
 Object.assign(globalThis, { vaultFilesBack: () => { if (!layers.length) return false; history.back(); return true; } });
 /** Closes everything without going through the history one by one (locking). */
-function popAll() { const n = layers.length; while (layers.length) pop(); if (n) { skip++; history.go(-n); } }
+function popAll() { const n = layers.length; while (layers.length) pop(); if (n) history.go(-n); }
 
 type Row = { icon?: string; label: string; go: () => void; danger?: boolean; on?: boolean } | null;
 function menu(at: HTMLElement | { x: number; y: number }, rows: Row[], title?: string) {
