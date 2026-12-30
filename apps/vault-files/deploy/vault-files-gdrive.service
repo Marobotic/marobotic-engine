@@ -1,0 +1,22 @@
+[Unit]
+Description=Vault-Files' sealed files on Google Drive (rclone)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=notify
+ExecStartPre=/bin/mkdir -p /var/cache/rclone-vault-files /mnt/vault-files
+# Only the file server writes here. What it reads is a whole file, front to back.
+ExecStart=/usr/bin/rclone mount "gdrive:Vault Files" /mnt/vault-files \
+  --config=/root/.config/rclone/rclone.conf --cache-dir=/var/cache/rclone-vault-files \
+  --allow-other --uid=UID --gid=GID --umask=077 \
+  --vfs-cache-mode=full --vfs-cache-max-size=3G --vfs-cache-min-free-space=8G --vfs-cache-max-age=24h \
+  --vfs-write-back=2s --vfs-fast-fingerprint --vfs-read-chunk-size=16M --vfs-read-chunk-size-limit=off \
+  --buffer-size=4M --dir-cache-time=1000h --poll-interval=0 --transfers=2 --drive-chunk-size=16M \
+  --contimeout=10s --timeout=60s --log-level=NOTICE
+ExecStop=/bin/fusermount3 -uz /mnt/vault-files
+Restart=always
+RestartSec=5
+TimeoutStopSec=90
+MemoryMax=400M
+[Install]
+WantedBy=multi-user.target

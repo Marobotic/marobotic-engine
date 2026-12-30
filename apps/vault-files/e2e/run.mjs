@@ -1,0 +1,159 @@
+// The whole app in real browsers against a local server with made-up accounts: node e2e/run.mjs [chromium|webkit] [picture folder]
+// Needs playwright-core (PW=<path to it>) and openssl; build the app first (node build.mjs).
+import { createServer } from "node:https";
+import { createServer as plain, request } from "node:http";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { createFilesServer } from "../server/server.ts";
+
+const pw = createRequire(import.meta.url)(process.env.PW || "playwright-core");
+const kind = process.argv[2] || "chromium", shots = process.argv[3];
+const tmp = mkdtempSync(join(tmpdir(), "vfe-")), dist = new URL("../dist/", import.meta.url);
+if (shots) mkdirSync(shots, { recursive: true });
+const listen = (s) => new Promise((ok) => s.listen(0, "127.0.0.1", () => ok(s.address().port)));
+
+const accounts = plain((q, r) => { r.writeHead(200, { "content-type": "application/json" }); r.end(JSON.stringify({ account: { email: Buffer.from((q.headers.authorization ?? "").slice(7), "hex").toString() } })); });
+const files = createFilesServer({ dataDir: join(tmp, "data"), blobDir: join(tmp, "blobs"), accountUrl: `http://127.0.0.1:${await listen(accounts)}`, owners: ["maro@x.dev"], keepFree: 0 });
+const api = await listen(files);
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2" };
+const arrived = [];   // [time, bytes] of upload pieces, as they come in
+let down = false;     // marobotic.dev "unreachable"
+execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(tmp, "k.pem"), "-out", join(tmp, "c.pem"), "-days", "2", "-subj", "/CN=localhost"], { stdio: "ignore", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
+const site = createServer({ key: readFileSync(join(tmp, "k.pem")), cert: readFileSync(join(tmp, "c.pem")) }, (q, r) => {
+  const path = new URL(q.url, "http://x").pathname;
+  if (path.startsWith("/api/")) {
+    if (down) return void q.socket.destroy();
+    const up = request({ host: "127.0.0.1", port: api, path: q.url, method: q.method, headers: q.headers }, (a) => { r.writeHead(a.statusCode, a.headers); a.pipe(r); });
+    up.on("error", () => r.destroy());
+    if (q.method === "PUT" && path.endsWith("/data")) q.on("data", (c) => arrived.push([performance.now(), c.length]));
+    return void q.pipe(up);
+  }
+  if (path === "/auth/config") { r.writeHead(200, { "content-type": "application/json" }); return void r.end('{"recaptcha":null}'); }
+  if (path === "/auth/login") { let b = ""; q.on("data", (c) => (b += c)); return void q.on("end", () => { r.writeHead(200, { "content-type": "application/json" }); r.end(JSON.stringify({ session: Buffer.from(JSON.parse(b).email).toString("hex") })); }); }
+  const f = new URL(`.${path === "/" ? "/index.html" : path}`, dist);
+  if (!existsSync(f)) { r.writeHead(404); return void r.end(); }
+  r.writeHead(200, { "content-type": MIME[extname(f.pathname)] ?? "application/octet-stream", "content-security-policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'self'" });
+  r.end(readFileSync(f));
+});
+const url = `https://localhost:${await listen(site)}/`;
+
+// a profile of its own per device: Safari has no file storage in the private windows a plain test context is
+const open = [], launch = kind === "chromium" ? { channel: "chrome", args: ["--disable-gpu"] } : {};
+const problems = [];
+async function device(viewport, name) {
+  const cx = await pw[kind].launchPersistentContext(join(tmp, `profile-${name}`), { ...launch, viewport, ignoreHTTPSErrors: true, acceptDownloads: true, hasTouch: viewport.width < 500 });
+  open.push(cx);
+  const page = cx.pages()[0] ?? await cx.newPage();
+  page.on("pageerror", (e) => problems.push(`${name}: ${e.message}`));
+  page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|ERR_|net::/.test(m.text())) problems.push(`${name}: ${m.text()}`); });
+  await page.goto(url);
+  return page;
+}
+const shot = async (p, n) => { if (shots) await p.screenshot({ path: join(shots, `${n}.png`) }); };
+const pin = async (p, digits) => { for (const d of digits) await p.locator(".pad").getByText(d, { exact: true }).click(); };
+async function signIn(p) {
+  await p.locator('input[type=email]').fill("maro@x.dev"); await p.locator('input[type=password]').fill("correct horse");
+  await p.getByRole("button", { name: "Sign in", exact: true }).click();
+}
+const twoPins = async (p, d) => { await p.getByText("Choose a PIN").waitFor(); await pin(p, d); await p.getByText("Once more").waitFor(); await pin(p, d); await p.locator(".bar.main").waitFor(); };
+const noBio = async (p) => { const c = p.getByRole("button", { name: "Cancel" }); if (await c.waitFor({ timeout: 1500 }).then(() => true, () => false)) await c.click(); };
+const put = async (p, menu, list) => { await p.getByRole("button", { name: "Add", exact: true }).click(); const [c] = await Promise.all([p.waitForEvent("filechooser"), p.getByRole("menuitem", { name: menu }).click()]); await c.setFiles(list); };
+const card = (p, n) => p.locator(".file", { hasText: n });
+const said = (p, n, re, timeout = 60_000) => card(p, n).locator("small").filter({ hasText: re }).waitFor({ timeout });
+const step = (s) => console.log(`  ${s}`);
+let code = 0;
+try {
+  const a = await device({ width: 1200, height: 800 }, "A");
+  await a.getByText("Sign in with your marobotic").waitFor(); await shot(a, "1-signin");
+  await signIn(a);
+  await a.getByText("Keep this code").waitFor(); await shot(a, "2-recovery");
+  await a.getByRole("button", { name: "I saved it" }).click();
+  await a.getByText("Choose a PIN").waitFor(); await pin(a, "123456"); await a.getByText("harder to guess").waitFor();
+  await twoPins(a, "804215"); await noBio(a);
+  await a.getByText("Nothing here yet").waitFor(); await shot(a, "3-empty");
+  step("signed in, recovery code, PIN");
+
+  // pictures and a video made in the browser
+  const made = await a.evaluate(async () => {
+    const c = document.createElement("canvas"); c.width = 1280; c.height = 960; const x = c.getContext("2d");
+    const paint = (t) => { const g = x.createLinearGradient(0, 0, 1280, 960); g.addColorStop(0, `hsl(${190 + t} 45% 30%)`); g.addColorStop(1, `hsl(${30 + t} 70% 62%)`); x.fillStyle = g; x.fillRect(0, 0, 1280, 960); x.fillStyle = "#fff8"; x.beginPath(); x.arc(300 + t * 6, 420, 130, 0, 7); x.fill(); };
+    const b64 = async (b) => { const u = new Uint8Array(await b.arrayBuffer()); let s = ""; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
+    paint(0); const png = await b64(await new Promise((r) => c.toBlob(r, "image/png")));
+    let webm = null;
+    if (globalThis.MediaRecorder && MediaRecorder.isTypeSupported("video/webm")) { const rec = new MediaRecorder(c.captureStream(20), { mimeType: "video/webm" }), parts = []; rec.ondataavailable = (e) => parts.push(e.data); rec.start(); for (let t = 0; t < 40; t++) { paint(t * 3); await new Promise((r) => setTimeout(r, 50)); } await new Promise((r) => { rec.onstop = r; rec.stop(); }); webm = await b64(new Blob(parts)); }
+    return { png, webm };
+  });
+  const w = (n, d) => { const p = join(tmp, n); writeFileSync(p, d); return p; };
+  const secret = randomBytes(24).toString("hex"), big = Buffer.concat([Buffer.from(secret), randomBytes(1_500_000 - 48)]);
+  await put(a, "Pictures", [w("Beach.png", Buffer.from(made.png, "base64")), ...(made.webm ? [w("Waves.webm", Buffer.from(made.webm, "base64"))] : [])]);
+  await said(a, "Beach.png", /On this device/); if (made.webm) await said(a, "Waves.webm", /On this device/);
+  await card(a, "Beach.png").locator("img").waitFor();
+  await a.waitForTimeout(500); arrived.length = 0;
+  await put(a, "Files", [w("Backup.bin", big)]);
+  await said(a, "Backup.bin", /Uploading [1-9]/); await shot(a, "4-uploading");
+  await said(a, "Backup.bin", /On this device/);
+  const t0 = arrived[0][0], secs = (arrived.at(-1)[0] - t0) / 1000, sum = arrived.reduce((n, [, b]) => n + b, 0);
+  const worst = Math.max(...arrived.map(([t]) => arrived.filter(([u]) => u >= t && u < t + 1000).reduce((n, [, b]) => n + b, 0)));
+  step(`limit 1000 kbps: average ${Math.round((sum * 8) / secs / 1000)}, fastest second ${Math.round((worst * 8) / 1000)}`);
+  assert.ok((worst * 8) / 1000 <= 1250 && (sum * 8) / secs / 1000 > 700, "the limit holds");
+
+  // text
+  await a.getByRole("button", { name: "Add", exact: true }).click(); await a.getByRole("menuitem", { name: "Write text" }).click();
+  await a.getByLabel("Title").fill("Shopping"); await a.getByLabel("Text", { exact: true }).fill("Milk\nBread"); await shot(a, "5-write"); await a.getByRole("button", { name: "Save" }).click();
+  await said(a, "Shopping.txt", /On this device/);
+  await files.settle(); await files.settle();
+
+  // the server has nothing readable
+  const all = [], walk = (d) => { for (const n of readdirSync(d)) { const p = join(d, n); statSync(p).isDirectory() ? walk(p) : all.push(readFileSync(p)); } }; walk(tmp + "/data"); walk(tmp + "/blobs");
+  for (const word of [secret, "Beach", "Shopping", "Bread", "Backup.bin"]) assert.ok(!all.some((b) => b.includes(word)), `${word} is readable on the server`);
+  step("nothing readable on the server");
+
+  // a second device
+  const b = await device({ width: 390, height: 800 }, "B");
+  await signIn(b); await twoPins(b, "739105"); await noBio(b);
+  await said(b, "Backup.bin", /Online only/); await card(b, "Beach.png").locator("img").waitFor(); await b.waitForTimeout(400); await shot(b, "6-phone");
+  await card(b, "Beach.png").click(); await b.locator(".stage img").waitFor(); await b.waitForFunction(() => document.querySelector(".stage img").naturalWidth === 1280); await b.waitForTimeout(300); await shot(b, "7-phone-picture");
+  await b.goBack(); await said(b, "Beach.png", /On this device/);
+  if (made.webm) { await card(b, "Waves.webm").click(); await b.waitForFunction(() => document.querySelector(".stage video")?.currentTime > 0.2); await b.goBack(); }
+  await card(b, "Shopping.txt").click(); await b.getByText("Milk").waitFor(); await b.goBack();
+  await card(b, "Backup.bin").getByLabel("More").click(); await shot(b, "8-phone-menu"); await b.getByRole("menuitem", { name: "Save outside" }).click();
+  const [dl] = await Promise.all([b.waitForEvent("download"), b.getByRole("button", { name: "Save", exact: true }).click()]);
+  assert.equal(createHash("sha256").update(readFileSync(await dl.path())).digest("hex"), createHash("sha256").update(big).digest("hex"));
+  step("the second device shows, plays and saves them, byte for byte");
+
+  // changes travel both ways
+  await card(b, "Shopping.txt").getByLabel("More").click(); await b.getByRole("menuitem", { name: "Edit" }).click();
+  await b.getByLabel("Text", { exact: true }).fill("Milk\nEggs"); await b.getByRole("button", { name: "Save" }).click(); await said(b, "Shopping.txt", /On this device/);
+  await card(b, "Backup.bin").getByLabel("More").click(); await b.getByRole("menuitem", { name: "Delete" }).click(); await b.getByRole("button", { name: "Delete" }).click();
+  await card(a, "Backup.bin").waitFor({ state: "detached", timeout: 40_000 }); await a.waitForFunction(() => document.querySelectorAll(".file").length === (globalThis.n ?? 3) || document.querySelectorAll(".file").length === 2);
+  await card(a, "Shopping.txt").click(); await a.getByText("Eggs").waitFor(); await a.goBack();
+  assert.equal(await card(a, "Shopping.txt").count(), 1);
+  step("an edit and a delete reach the first device");
+
+  // cut off in the middle: the network, then the app itself; goes on behind the PIN
+  const more = randomBytes(900_000); await put(a, "Files", [w("Long.bin", more)]);
+  await said(a, "Long.bin", /Uploading [1-9]/); down = true; await a.getByText("can't be reached").waitFor({ timeout: 20_000 }); await shot(a, "9-offline"); down = false;
+  await said(a, "Long.bin", /Uploading [3-9]\d/);
+  await a.reload(); await a.getByText("Forgot PIN").waitFor(); await shot(a, "10-locked");
+  await said(b, "Long.bin", /Online only/, 60_000);
+  step("an upload survives a dead line and a restart, and finishes while locked");
+  await pin(a, "111222"); await a.getByText("Wrong PIN").waitFor(); assert.equal(await a.locator(".file").count(), 0);
+  await pin(a, "804215"); await said(a, "Long.bin", /On this device/);
+  await card(b, "Long.bin").getByLabel("More").click(); await b.getByRole("menuitem", { name: "Keep on" }).click(); await said(b, "Long.bin", /On this device/);
+  await a.getByRole("button", { name: "Settings" }).click(); await a.getByText("Upload limit").waitFor(); await a.waitForTimeout(300); await shot(a, "11-settings"); await a.goBack();
+  await a.getByRole("button", { name: "Lock" }).click(); await a.getByText("Forgot PIN").waitFor(); assert.equal(await a.locator(".file").count(), 0);
+  for (let i = 0; i < 10; i++) { await pin(a, "111222"); await a.waitForFunction((n) => document.querySelector(".wrong")?.textContent || document.querySelector("input[type=password]"), i); await a.waitForTimeout(100); if (await a.locator("input[type=password]").count()) { assert.equal(i, 9); break; } await a.evaluate(() => { document.querySelector(".wrong").textContent = ""; }); }
+  await a.getByText("Sign in with your marobotic").waitFor();
+  await signIn(a); await twoPins(a, "804215"); await said(a, "Long.bin", /On this device/);
+  step("wrong PINs, ten of them, back in with the password");
+  assert.deepEqual(problems, []);
+  console.log(`${kind}: all good`);
+} catch (e) { code = 1; console.error(e, problems); for (const c of open) for (const p of c.pages()) await p.screenshot({ path: join(shots ?? tmp, `failed-${c.pages().indexOf(p)}-${Date.now()}.png`) }).catch(() => {}); }
+await Promise.all(open.map((c) => c.close())); site.close(); files.close(); accounts.close();
+try { rmSync(tmp, { recursive: true, force: true }); } catch { /* Windows holds it a moment */ }
+process.exit(code);

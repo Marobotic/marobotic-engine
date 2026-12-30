@@ -1,0 +1,84 @@
+# Vault-Files: the tests (also in Safari's engine, on a Mac), the iPhone app and the Android app. The apps come out unsigned:
+# the signing keys never leave Maro's machines.
+name: Vault-Files
+on:
+  push:
+    branches: [main]
+    paths: ["apps/vault-files/**", "packages/crypto/**", "packages/ui/marochy2/**", ".github/workflows/vault-files.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: { group: vault-files, cancel-in-progress: true }
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, browser: webkit }
+          - { os: ubuntu-24.04, browser: chromium }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - run: npm install
+      - run: node --test apps/vault-files/test/core.test.ts apps/vault-files/test/server.test.ts
+      - run: node apps/vault-files/build.mjs
+      - run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright-core@1.57
+          node "$RUNNER_TEMP/pw/node_modules/playwright-core/cli.js" install --with-deps ${{ matrix.browser == 'webkit' && 'webkit' || 'chrome' }}
+          PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "shots-${{ matrix.browser }}", path: shots, retention-days: 7 }
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - run: rustup target add aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: apps/vault-files/src-tauri -> target }
+      - run: npm install
+      - run: node apps/vault-files/build.mjs
+      - name: Build (unsigned)
+        working-directory: apps/vault-files
+        run: |
+          npx tauri ios init
+          cp src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
+          npx tauri ios build --export-method debugging --no-sign || true
+          APP=$(find src-tauri/gen/apple/build -name "*.app" -maxdepth 4 2>/dev/null | head -1)
+          if [ -z "$APP" ]; then
+            xcodebuild -project src-tauri/gen/apple/vault-files.xcodeproj -scheme vault-files_iOS -configuration release -sdk iphoneos -destination 'generic/platform=iOS' \
+              -derivedDataPath src-tauri/gen/apple/build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            APP=$(find src-tauri/gen/apple/build -name "*.app" -maxdepth 6 | head -1)
+          fi
+          echo "APP=$APP"
+          # iOS ends an app that opens the camera or Face ID without these lines
+          for K in NSFaceIDUsageDescription NSCameraUsageDescription NSMicrophoneUsageDescription NSPhotoLibraryAddUsageDescription; do /usr/libexec/PlistBuddy -c "Print :$K" "$APP/Info.plist"; done
+          mkdir -p Payload && cp -R "$APP" Payload/ && zip -qr Vault-Files.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: vault-files-ipa, path: apps/vault-files/Vault-Files.ipa, if-no-files-found: error }
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-linux-android" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: apps/vault-files/src-tauri -> target }
+      - run: echo "NDK_HOME=$(ls -d "$ANDROID_HOME"/ndk/27.* | sort -V | tail -1)" >> "$GITHUB_ENV"
+      - run: npm install
+      - run: npx tauri android build --apk --target aarch64 --ci
+        working-directory: apps/vault-files
+      - uses: actions/upload-artifact@v4
+        with: { name: vault-files-apk, path: "apps/vault-files/src-tauri/gen/android/app/build/outputs/apk/**/*.apk", if-no-files-found: error }

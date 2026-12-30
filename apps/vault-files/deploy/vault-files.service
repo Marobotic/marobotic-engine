@@ -1,0 +1,25 @@
+[Unit]
+Description=Vault-Files server (sealed files), https://files.marobotic.dev
+After=network-online.target vault-files-gdrive.service
+Wants=network-online.target vault-files-gdrive.service
+[Service]
+User=vault-files
+Group=vault-files
+Environment=NODE_ENV=production FILES_PORT=8952 FILES_DATA=/var/lib/vault-files FILES_BLOBS=/mnt/vault-files FILES_BLOBS_MOUNTED=1
+# FILES_OWNERS: the accounts without a space limit
+EnvironmentFile=/etc/marobotic/vault-files.env
+ExecStart=/usr/bin/node --max-old-space-size=160 /opt/vault-files/server.mjs
+Restart=always
+RestartSec=2
+MemoryHigh=260M
+MemoryMax=350M
+LimitNOFILE=16384
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+StateDirectory=vault-files
+StateDirectoryMode=0700
+ReadWritePaths=/mnt/vault-files
+[Install]
+WantedBy=multi-user.target

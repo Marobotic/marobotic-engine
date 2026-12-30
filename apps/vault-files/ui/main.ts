@@ -338,8 +338,8 @@ function library() {
   const grid = h("div", { class: "grid" }), empty = h("div", { class: "m-empty" }), moving = h("div", { class: "moving", hidden: true }), note = h("div", { class: "note", hidden: true });
   const tabs = h("div", { class: "m-tabs", role: "tablist" }, ...TABS.map(([name, k]) => h("button", { type: "button", role: "tab", class: tab === k ? "on" : "", onclick: (e: Event) => { tab = k; for (const b of tabs.children) b.classList.toggle("on", b === e.currentTarget); update(); } }, name)));
   const search = h("input", { class: "m-field", type: "search", placeholder: "Search", "aria-label": "Search", value: find, oninput: () => { find = search.value; update(); } });
-  const add = h("button", { type: "button", class: "m-btn primary", onclick: () => menu(add, [
-    { icon: "image", label: "Pictures and videos", go: () => pick("image/*,video/*") }, { icon: "file", label: "Files", go: () => pick() }, { icon: "notes", label: "Write text", go: () => writer() }]) }, icon("plus"), "Add");
+  const add = h("button", { type: "button", class: "m-btn primary add", "aria-label": "Add", onclick: () => menu(add, [
+    { icon: "image", label: "Pictures and videos", go: () => pick("image/*,video/*") }, { icon: "file", label: "Files", go: () => pick() }, { icon: "notes", label: "Write text", go: () => writer() }]) }, icon("plus"), h("span", {}, "Add"));
   const pause = ibtn("pause", "Pause uploads", () => set({ paused: !sets.paused }));
   const rate = h("button", { type: "button", class: "m-btn compact ghost", onclick: () => rateMenu(rate) });
   const line = h("div", {}, h("b"), h("small"));
@@ -550,7 +550,8 @@ addEventListener("dragover", (e) => e.preventDefault());
 addEventListener("drop", (e) => { e.preventDefault(); over = 0; drag.hidden = true; if (box && e.dataTransfer?.files.length) void addFiles(e.dataTransfer.files); });
 addEventListener("paste", (e) => { if (box && !layers.length && e.clipboardData?.files.length) void addFiles(e.clipboardData.files); });
 void init().then(async () => {
-  if (!navigator.storage?.getDirectory || !navigator.locks) return gate(mark(), h("h1", {}, "Vault-Files"), h("p", {}, "This browser can't keep files safely (or this is a private window). Use an up-to-date Chrome, Edge, Firefox or Safari."));
+  const room = navigator.locks && await navigator.storage?.getDirectory?.().catch(() => null);   // Safari refuses it in a private window
+  if (!room) return gate(mark(), h("h1", {}, "Vault-Files"), h("p", {}, "This browser can't keep files safely (or this is a private window). Use an up-to-date Chrome, Edge, Firefox or Safari."));
   if (!me) return signInScreen();
   lockScreen();
   await start().catch(failed);   // uploads go on behind the PIN

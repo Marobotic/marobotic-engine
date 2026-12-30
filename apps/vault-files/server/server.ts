@@ -315,7 +315,7 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
   return Object.assign(server, { settle, backup });
 }
 
-if (process.argv[1]?.endsWith("server.ts")) {
+if (/server\.(ts|mjs)$/.test(process.argv[1] ?? "")) {
   const e = process.env, port = Number(e.FILES_PORT) || 8952;
   createFilesServer({
     dataDir: e.FILES_DATA || "/var/lib/vault-files", blobDir: e.FILES_BLOBS || "/mnt/vault-files", mounted: e.FILES_BLOBS_MOUNTED === "1",

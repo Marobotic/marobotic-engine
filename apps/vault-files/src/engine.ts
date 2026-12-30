@@ -111,7 +111,7 @@ export function engine(tell: (s: State) => void) {
         } finally { out.close(); }
       } catch (e) {
         await forget(id);
-        throw store.fullDisk(e) ? new Error(`There is no room on this device for ${info.name}.`) : e instanceof DOMException ? new Error(`${info.name} couldn't be read.`) : e;
+        throw store.fullDisk(e) ? new Error(`There is no room on this device for ${info.name}.`) : e instanceof DOMException ? new Error(e.name === "NotSupportedError" ? "This browser can't keep files. Use an up-to-date Chrome, Edge, Firefox or Safari." : `${info.name} couldn't be read.`) : e;
       }
       here.set(id, size);
       job.state = "waiting"; await store.put("queue", id, job); say();
