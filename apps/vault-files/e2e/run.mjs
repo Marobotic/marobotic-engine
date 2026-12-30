@@ -125,13 +125,13 @@ async function explorer() {
   await signIn(a); await a.getByRole("button", { name: "I saved it" }).click(); await twoPins(a, "804215");
   const names = () => a.locator(".file b").allTextContents(), has = (list) => a.waitForFunction((l) => [...document.querySelectorAll(".file b")].map((x) => x.textContent).join("|") === l, list.join("|"));
   const key = (k) => a.keyboard.press(k), one = (n) => a.locator(".file").filter({ has: a.getByText(n, { exact: true }) }), pic = (n) => one(n).locator(".pic");
-  const folder = async (n) => { await a.getByRole("button", { name: "Add", exact: true }).click(); await a.getByRole("menuitem", { name: "New folder" }).click(); await a.getByRole("textbox", { name: "Name" }).fill(n); await a.getByRole("button", { name: "Create" }).click(); await one(n).waitFor(); };
+  const folder = async (n) => { await a.getByRole("button", { name: "Add", exact: true }).click(); await a.getByRole("menuitem", { name: "New folder" }).click(); await a.getByRole("textbox", { name: "Name" }).fill(n); await a.getByRole("button", { name: "Create" }).click(); await one(n).waitFor(); await a.locator(".m-overlay").waitFor({ state: "detached" }); };
   await folder("Work"); await folder("Home");
   await put(a, "Files", [w("b.bin", randomBytes(3000)), w("a10.bin", randomBytes(2000)), w("a9.bin", randomBytes(1000))]);
   await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]); await said(a, "b.bin", /On this device/);
-  // two steps back at once, and one forward: the screen and the history stay together
+  // two steps back in one (Safari makes one step of two back() in a row), and one forward: the screen and the history stay together
   await pic("Work").dblclick(); await a.getByText("This folder is empty").waitFor(); await a.getByRole("button", { name: "Add", exact: true }).click(); await a.locator(".m-menu").waitFor();
-  await a.evaluate(() => { history.back(); history.back(); }); await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]); await a.locator(".m-menu").waitFor({ state: "detached" });
+  await a.evaluate(() => history.go(-2)); await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]); await a.locator(".m-menu").waitFor({ state: "detached" });
   await a.evaluate(() => history.forward()); await a.waitForTimeout(300); await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]);
   // cut and paste with the keyboard, into a folder in a folder
   await pic("Work").dblclick(); await a.getByText("This folder is empty").waitFor(); await folder("2026"); await a.goBack(); await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]);
