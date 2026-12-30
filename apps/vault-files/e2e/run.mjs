@@ -48,11 +48,13 @@ api = await listen(files);
 
 // a profile of its own per device: Safari has no file storage in the private windows a plain test context is
 const open = [], launch = kind === "chromium" ? { channel: "chrome", args: ["--disable-gpu"] } : {};
-const problems = [];
+const problems = [], toasts = [];
 async function device(viewport, name) {
   const cx = await pw[kind].launchPersistentContext(join(tmp, `profile-${name}`), { ...launch, viewport, ignoreHTTPSErrors: true, acceptDownloads: true, hasTouch: viewport.width < 500 });
   open.push(cx);
   const page = cx.pages()[0] ?? await cx.newPage();
+  await cx.addInitScript(() => new MutationObserver((l) => l.forEach((m) => m.addedNodes.forEach((n) => { if (n.classList?.contains("m-toast")) console.info(`toast: ${n.textContent}`); }))).observe(document, { childList: true, subtree: true }));
+  page.on("console", (m) => { if (m.text().startsWith("toast: ")) toasts.push(`${name} ${m.text()}`); });
   page.on("pageerror", (e) => problems.push(`${name}: ${e.message}`));
   page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|ERR_|net::/.test(m.text())) problems.push(`${name}: ${m.text()}`); });
   await page.goto(url);
@@ -130,7 +132,7 @@ async function explorer() {
   // cut and paste with the keyboard, into a folder in a folder
   await pic("Work").dblclick(); await a.getByText("This folder is empty").waitFor(); await folder("2026"); await a.goBack(); await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]);
   await pic("a9.bin").click(); await pic("b.bin").click({ modifiers: ["Shift"] }); await a.getByText("3 selected").waitFor(); await shot(a, "14-selected");
-  await pic("a10.bin").click({ modifiers: ["Control"] }); await key("Control+x"); await pic("Work").dblclick(); await pic("2026").dblclick(); await a.getByText("This folder is empty").waitFor(); await key("Control+v"); await has(["a9.bin", "b.bin"]); await shot(a, "15-in-a-folder");
+  await pic("a10.bin").click({ modifiers: ["ControlOrMeta"] }); await key("Control+x"); await pic("Work").dblclick(); await pic("2026").dblclick(); await a.getByText("This folder is empty").waitFor(); await key("Control+v"); await has(["a9.bin", "b.bin"]); await shot(a, "15-in-a-folder");
   await a.locator(".crumbs").getByText("Work").click(); await has(["2026"]); await one("2026").getByText("2 items").waitFor(); await a.locator(".crumbs").getByText("Vault-Files").click(); await has(["Home", "Work", "a10.bin"]);
   // a folder copied, without an upload; the copy lives on when the first is deleted
   await a.waitForTimeout(300); arrived.length = 0;
@@ -154,6 +156,10 @@ async function explorer() {
   await said(a, "page.html", /On this device/); assert.equal((await names()).filter((n) => n === "page.html").length, 1);
   await one("page.html").getByLabel("More").click(); await a.getByRole("menuitem", { name: "Save outside" }).click(); const [d2] = await Promise.all([a.waitForEvent("download"), a.getByRole("button", { name: "Save", exact: true }).click()]);
   assert.equal(readFileSync(await d2.path(), "utf8"), "\uFEFF<h1>Hi</h1>\r\n<p>two</p>\r\n");
+  for (let i = 0; i < 12; i++) {
+    await one("page.html").getByLabel("More").click(); await a.getByRole("menuitem", { name: "Edit" }).click(); await a.getByLabel("Text", { exact: true }).fill(`round ${i}`); await key("Control+s"); await a.locator("textarea").waitFor({ state: "detached" });
+    await one("page.html").locator(".pic").dblclick(); await a.locator("pre", { hasText: `round ${i}` }).waitFor({ timeout: 5000 }); await a.goBack(); await a.locator("pre").waitFor({ state: "detached" });
+  }
   await one("bad.txt").getByLabel("More").click(); await a.getByRole("menuitem", { name: "Edit" }).click(); await a.getByText("would damage it").waitFor();
   // what is being written survives the lock
   await a.getByRole("button", { name: "Add", exact: true }).click(); await a.getByRole("menuitem", { name: "New text file" }).click(); await a.getByRole("textbox", { name: "Name" }).fill("half.md"); await a.getByLabel("Text", { exact: true }).fill("half a tho");
@@ -249,7 +255,7 @@ try {
   step("wrong PINs, ten of them, back in with the password");
   assert.deepEqual(problems, []);
   console.log(`${kind}: all good`);
-} catch (e) { if (e) { code = 1; console.error(e, problems); for (const c of open) for (const p of c.pages()) await p.screenshot({ path: join(shots ?? tmp, `failed-${c.pages().indexOf(p)}-${Date.now()}.png`) }).catch(() => {}); } }
+} catch (e) { if (e) { code = 1; console.error(e, problems, toasts.slice(-8)); for (const c of open) for (const p of c.pages()) await p.screenshot({ path: join(shots ?? tmp, `failed-${c.pages().indexOf(p)}-${Date.now()}.png`) }).catch(() => {}); } }
 await Promise.all(open.map((c) => c.close())); site.close(); files.close(); accounts.close();
 try { rmSync(tmp, { recursive: true, force: true }); } catch { /* Windows holds it a moment */ }
 process.exit(code);

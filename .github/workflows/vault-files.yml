@@ -38,7 +38,9 @@ jobs:
         if: always()
         with: { name: "shots-${{ matrix.browser }}", path: shots, retention-days: 7 }
   iphone:
-    runs-on: macos-15-intel   # the arm64 ones are often queued for long
+    # both: the arm64 ones are often queued for long, the Intel ones build Homebrew's tools from source; take the first
+    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-15-intel] } }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +68,7 @@ jobs:
           for K in NSFaceIDUsageDescription NSCameraUsageDescription NSMicrophoneUsageDescription NSPhotoLibraryAddUsageDescription; do /usr/libexec/PlistBuddy -c "Print :$K" "$APP/Info.plist"; done
           mkdir -p Payload && cp -R "$APP" Payload/ && zip -qr Vault-Files.ipa Payload
       - uses: actions/upload-artifact@v4
-        with: { name: vault-files-ipa, path: apps/vault-files/Vault-Files.ipa, if-no-files-found: error }
+        with: { name: "vault-files-ipa-${{ matrix.os }}", path: apps/vault-files/Vault-Files.ipa, if-no-files-found: error }
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 40

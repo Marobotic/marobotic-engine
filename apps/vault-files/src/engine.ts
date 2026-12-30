@@ -72,6 +72,9 @@ export function engine(tell: (s: State) => void) {
   /** At most ten times a second, however busy the queue is. */
   const say = () => { telling ||= setTimeout(() => { telling = 0; tell(state()); }, 100) as unknown as number; };
 
+  /** Now, if something is waiting to be told: a change that is done is on the screen before whoever asked for it hears so. */
+  const flush = () => { if (telling) { clearTimeout(telling); telling = 0; tell(state()); } };
+
   /** Remembers how the last request went; true when it was only the connection. */
   function noted(e: unknown): boolean {
     if (e instanceof ApiError && e.status === 401) { signedOut = true; say(); return true; }
@@ -102,7 +105,8 @@ export function engine(tell: (s: State) => void) {
     if (jobs.has(blob) || [...files.values()].some((f) => !gone.has(f.id) && (f.blob ?? f.id) === blob)) return;
     here.delete(blob); await store.wipe("sealed", blob);
   }
-  async function settledDelete(id: string) { gone.delete(id); await store.put("kv", "gone", [...gone]); }
+  /** The server deleted it: gone from the list too, now, not only when the next list says so. */
+  async function settledDelete(id: string) { files.delete(id); gone.delete(id); await store.del("files", id); await store.del("thumbs", id); await store.put("kv", "gone", [...gone]); }
 
   // ------------------------------------------------------------------ adding: sealed on this device first
   let sealing: Promise<unknown> = Promise.resolve();
@@ -203,9 +207,11 @@ export function engine(tell: (s: State) => void) {
     if (j.thumb) await net.putThumb(j.id, j.thumb);
     // On the server now, whole. Only here does the old version of an edited text go.
     const f: Known = { id: j.id, size: j.size, done: true, meta: j.meta, thumb: !!j.thumb, created: Date.now() };
-    files.set(f.id, f); await store.put("files", f.id, f);
+    // in one go: the old version is never seen beside the new one
+    files.set(f.id, f); jobs.delete(j.id); if (j.replaces) gone.add(j.replaces);
+    await store.put("files", f.id, f);
     if (j.thumb) await store.put("thumbs", j.id, j.thumb);
-    jobs.delete(j.id); await store.del("queue", j.id);
+    await store.del("queue", j.id);
     if (j.replaces) await remove(j.replaces);
     if (!settings.keep) { await store.wipe("sealed", j.id); here.delete(j.id); }
     if (sending === j.id) sending = ""; say();
@@ -381,7 +387,7 @@ export function engine(tell: (s: State) => void) {
     async lock() { box = null; metas.clear(); await store.wipe("open", tab); say(); },
     session(s: string) { session = s; signedOut = false; void refresh(); void send(); },
     set(s: Settings) { settings = s; say(); void send(); },
-    refresh, add, view, close, thumb, move, copy,
+    flush, refresh, add, view, close, thumb, move, copy,
     rename: (id: string, name: string) => change(id, { name }),
     folder: (name: string, inside?: string) => add(new Blob([]), { name: freeName(name, inside, true, namesIn(inside)), type: "", dir: true, in: inside }, null),
     async remove(ids: string[]) { for (const i of withInside(ids)) await remove(i.id); void refresh(); },
