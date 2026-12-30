@@ -98,9 +98,9 @@ function page(title: string, ...right: Kid[]) {
 /** `pin`: none when this browser opens only with a passkey. `key`: a passkey has opened it here before. */
 type Me = { email: string; session: string; device: string; pin?: string; bio?: string; key?: boolean };
 const ME = "vf.me", SET = "vf.set";
-type Sets = Settings & { lock: number; sort: "name" | "added" | "size" | "type"; desc: boolean; rows: boolean };
+type Sets = Settings & { lock: number; sort: "name" | "added" | "size" | "type"; desc: boolean; rows: boolean; covers: boolean };
 const load = <T>(k: string): T | null => { try { return JSON.parse(localStorage.getItem(k) ?? "null"); } catch { return null; } };
-let me = load<Me>(ME), sets: Sets = { ...DEFAULTS, lock: 1, sort: "name", desc: false, rows: false, ...load<Partial<Sets>>(SET) };
+let me = load<Me>(ME), sets: Sets = { ...DEFAULTS, lock: 1, sort: "name", desc: false, rows: false, covers: true, ...load<Partial<Sets>>(SET) };
 if (me?.bio && !inApp) delete me.bio;   // the first version's Windows Hello, now a passkey
 const saveMe = () => localStorage.setItem(ME, JSON.stringify(me));
 let session = me?.session ?? "";
@@ -297,7 +297,7 @@ async function opened(b: Uint8Array) {
 function lock() {
   if (!box) return;
   if (unsaved) void unsaved().catch(() => {});
-  unsaved = null; clip = null; sel.clear();
+  unsaved = null; clip = null; dragged = []; sel.clear();
   box.fill(0); box = null; popAll(); pics.forEach((u) => u && URL.revokeObjectURL(u)); pics.clear();
   void eng.lock(); failedOnce = false; lockScreen();
 }
@@ -331,6 +331,8 @@ const TABS = [["All", ""], ["Pictures", "image"], ["Videos", "video"], ["Text", 
 let tab = "", find = "", cwd: string | undefined, anchor = "";
 const sel = new Set<string>();
 let clip: { ids: string[]; cut: boolean } | null = null;
+let dragged: string[] = [];                      // files of the vault, while they are being dragged
+const fromOutside = (e: DragEvent) => !dragged.length && !!e.dataTransfer?.types.includes("Files");
 const pics = new Map<string, string | null>();   // id -> the small picture's address
 const fine = matchMedia("(any-pointer: fine)").matches;
 const itemOf = (id: string | undefined) => state?.items.find((i) => i.id === id);
@@ -476,21 +478,38 @@ function library() {
     tools, picked, crumbs, note, held, scroll, moving));
 
   // dragging onto a folder, or onto one in the path
-  let dragged: string[] = [];
   const takes = (el: HTMLElement, id: string | undefined) => {
-    const ok = () => dragged.length > 0 && !dragged.includes(id ?? "");
-    el.addEventListener("dragover", (e) => { if (!ok()) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer!.dropEffect = e.ctrlKey ? "copy" : "move"; el.classList.add("over"); });
-    el.addEventListener("dragleave", () => el.classList.remove("over"));
-    el.addEventListener("drop", (e) => { el.classList.remove("over"); if (!ok()) return; e.preventDefault(); e.stopPropagation(); const ids = dragged; dragged = []; sel.clear(); void put(ids, !e.ctrlKey, id); });
+    const ok = (e: DragEvent) => fromOutside(e) || (dragged.length > 0 && !dragged.includes(id ?? ""));
+    el.addEventListener("dragover", (e) => { if (!ok(e)) return; e.preventDefault(); e.dataTransfer!.dropEffect = e.ctrlKey || !dragged.length ? "copy" : "move"; el.classList.add("over"); });
+    el.addEventListener("dragleave", (e) => { if (!el.contains(e.relatedTarget as Node | null)) el.classList.remove("over"); });
+    el.addEventListener("drop", (e) => {
+      el.classList.remove("over"); if (!ok(e)) return;
+      e.preventDefault(); e.stopPropagation();
+      if (!dragged.length) return void dropped(e.dataTransfer!).then((l) => addFiles(l, id)).catch(failed);
+      const ids = dragged; dragged = []; sel.clear(); void put(ids, !e.ctrlKey, id);
+    });
   };
+  /** What hangs on the pointer: the file's picture and name, or how many there are. The browser's own would be the picture alone, squeezed. */
+  function ghost(e: DragEvent, i: Item) {
+    const g = h("div", { class: "ghost" }, pics.get(i.id) ? h("img", { src: pics.get(i.id)!, alt: "" }) : icon(kindOf(i)), h("b", {}, dragged.length > 1 ? plural(dragged.length, "item") : i.name));
+    document.body.append(g); e.dataTransfer!.setDragImage(g, 20, 20); setTimeout(() => g.remove());
+  }
 
   const seen = new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { seen.unobserve(e.target); void picture(e.target as HTMLElement); } }, { rootMargin: "400px" });
+  const picOf = async (id: string) => {
+    if (!pics.has(id)) { const b = await eng.thumb(id).catch(() => null); if (!box || !b) return null; if (!pics.has(id)) pics.set(id, URL.createObjectURL(b)); }
+    return pics.get(id)!;
+  };
+  /** The picture of a file; of a folder, up to four from inside it. */
   async function picture(el: HTMLElement) {
-    const id = el.dataset.id!;
-    if (!pics.has(id)) { const b = await eng.thumb(id).catch(() => null); if (!box) return; if (!b) return void setTimeout(() => el.isConnected && seen.observe(el), 5000); pics.set(id, URL.createObjectURL(b)); }
-    const img = h("img", { src: pics.get(id)!, alt: "", draggable: false }), pic = el.querySelector(".pic")!;
-    pic.querySelector("img")?.remove(); pic.prepend(img);
+    const ids = el.dataset.pics!, urls = (await Promise.all(ids.split(" ").filter(Boolean).map(picOf)));
+    if (!box || el.dataset.pics !== ids) return;
+    if (urls.includes(null)) setTimeout(() => el.isConnected && seen.observe(el), 5000);   // not reachable just now
+    const got = urls.filter((u) => u !== null), pic = el.querySelector(".pic")!;
+    pic.querySelector(".shots")?.remove(); pic.classList.toggle("has", got.length > 0);
+    if (got.length) pic.prepend(h("div", { class: `shots n${got.length}` }, ...got.map((src) => h("img", { src, alt: "", draggable: "false" }))));
   }
+  const show = (el: HTMLElement, ids: string) => { if ((el.dataset.pics ?? "") === ids) return; el.dataset.pics = ids; seen.unobserve(el); seen.observe(el); };
   const cards = new Map<string, HTMLElement>();
   let touch = false, longPress = 0, pressed = false;
   const toggle = (id: string) => { if (!sel.delete(id)) sel.add(id); anchor = id; update(); };
@@ -517,12 +536,11 @@ function library() {
       ondblclick: (e: MouseEvent) => { if (!touch && !(e.target as Element).closest("button")) { sel.clear(); open(now()!); } },
       onkeydown: (e: KeyboardEvent) => { if (e.target !== el) return; if (e.key === "Enter") { e.preventDefault(); sel.clear(); open(now()!); } if (e.key === " ") { e.preventDefault(); toggle(id); } },
       oncontextmenu: (e: MouseEvent) => { e.preventDefault(); if (touch) return; if (!sel.has(id)) { sel.clear(); sel.add(id); anchor = id; update(); } itemMenu({ x: e.clientX, y: e.clientY }, id); },
-      ondragstart: (e: DragEvent) => { if (touch) return e.preventDefault(); dragged = meant(id); e.dataTransfer!.setData("text/plain", ""); e.dataTransfer!.effectAllowed = "copyMove"; }, ondragend: () => { dragged = []; } },
+      ondragstart: (e: DragEvent) => { if (touch) return e.preventDefault(); dragged = meant(id); e.dataTransfer!.clearData(); e.dataTransfer!.setData("application/x-vault-files", "1"); e.dataTransfer!.effectAllowed = "copyMove"; ghost(e, now()!); }, ondragend: () => { dragged = []; } },
       h("div", { class: "pic" }, icon(kindOf(i)), i.secs !== undefined && h("span", { class: "secs" }, clock(i.secs)), h("div", { class: "m-prog", hidden: true }, h("i"))),
       h("button", { type: "button", class: "tick", tabindex: "-1", "aria-label": "Select" }, icon("check")),
       h("div", { class: "say" }, h("div", {}, h("b"), h("small")), h("span", { class: "when" }, day(i.added)), ibtn("more", "More", (e) => itemMenu(e.currentTarget as HTMLElement, id), "compact")));
     if (i.dir) takes(el, id);
-    if (i.thumb) seen.observe(el);
     cards.set(id, el);
     return el;
   }
@@ -530,8 +548,14 @@ function library() {
   function update() {
     if (!state || !box || !grid.isConnected) return;
     if (cwd && !itemOf(cwd)?.dir) cwd = undefined;      // deleted on another device
-    const list = shown(), keep = new Set(list.map((i) => i.id)), inside = new Map<string | undefined, number>();
-    for (const i of state.items) inside.set(i.in, (inside.get(i.in) ?? 0) + 1);
+    const list = shown(), keep = new Set(list.map((i) => i.id)), inside = new Map<string | undefined, number>(), kids = new Map<string | undefined, Item[]>();
+    for (const i of state.items) { inside.set(i.in, (inside.get(i.in) ?? 0) + 1); if (sets.covers) { const k = kids.get(i.in); if (k) k.push(i); else kids.set(i.in, [i]); } }
+    /** The newest pictures and videos in a folder, then in the folders in it. */
+    const cover = (id: string) => {
+      const out: string[] = [], next = [id];
+      for (let f; out.length < 4 && (f = next.shift());) for (const i of kids.get(f) ?? []) { if (i.dir) next.push(i.id); else if (i.thumb && out.length < 4) out.push(i.id); }
+      return out.join(" ");
+    };
     for (const id of sel) if (!keep.has(id)) sel.delete(id);
     if (clip && !clip.ids.some(itemOf)) clip = null;
     for (const [id, el] of cards) if (!keep.has(id)) { seen.unobserve(el); el.remove(); cards.delete(id); }
@@ -544,6 +568,7 @@ function library() {
       if (b.textContent !== i.name) { b.textContent = i.name; el.title = i.name; }
       if (s.textContent !== say) s.textContent = say;
       p.hidden = part === null; if (part !== null) p.style.setProperty("--v", `${part * 100}%`);
+      show(el, i.dir ? cover(i.id) : i.thumb ? i.id : "");
       el.classList.toggle("failed", i.up?.state === "failed"); el.classList.toggle("sel", sel.has(i.id)); el.classList.toggle("cut", !!clip?.cut && clip.ids.includes(i.id));
     }
     grid.classList.toggle("choosing", sel.size > 0);
@@ -731,6 +756,8 @@ async function settingsPage() {
       h("section", {}, h("div", { class: "m-section" }, "Uploads"),
         row("Upload limit", "Your other traffic keeps the rest of the line.", pickBtn(rateName(sets.rate), (at) => rateMenu(at, render))),
         row("Keep a copy after uploading", "Off: files you add here are only online once uploaded.", sw("Keep a copy after uploading", sets.keep, (keep) => set({ keep })))),
+      h("section", {}, h("div", { class: "m-section" }, "Folders"),
+        row("Thumbnails on folders", "Pictures from inside a folder, on the folder.", sw("Thumbnails on folders", sets.covers, (covers) => { set({ covers }); draw?.(); }))),
       h("section", {}, h("div", { class: "m-section" }, "Lock"),
         row("Lock when you leave", "", pickBtn(LOCKS.find(([n]) => n === sets.lock)?.[1] ?? "", (at) => menu(at, LOCKS.map(([n, label]) => ({ label, on: n === sets.lock, go: () => { set({ lock: n }); render(); } }))))),
         hasBio && row(bio.name, "", sw(bio.name, !!me.bio, setBio)),
@@ -756,13 +783,15 @@ async function signOut() {
 
 // ------------------------------------------------------------------ go
 appShell(".copyable");
-let over = 0;
-const drag = h("div", { class: "drop", hidden: true }, "Drop to add");
+// "Drop to add" is only for files from outside, and leaves the folders in sight: they take a drop too. It goes when the drag
+// has been quiet for a moment, since not every browser says that one ended.
+const drag = h("div", { class: "drop", hidden: true }, h("b", {}, "Drop to add"));
 document.body.append(drag);
-addEventListener("dragenter", (e) => { if (box && e.dataTransfer?.types.includes("Files")) { over++; drag.hidden = false; } });
-addEventListener("dragleave", () => { if (over && !--over) drag.hidden = true; });
-addEventListener("dragover", (e) => e.preventDefault());
-addEventListener("drop", (e) => { e.preventDefault(); over = 0; drag.hidden = true; if (box && e.dataTransfer?.files.length) void dropped(e.dataTransfer).then((l) => addFiles(l)).catch(failed); });
+let quietDrag = 0;
+const dragOver = () => { clearTimeout(quietDrag); drag.hidden = true; document.querySelectorAll(".over").forEach((x) => x.classList.remove("over")); };
+for (const n of ["dragenter", "dragover"] as const) addEventListener(n, (e) => { e.preventDefault(); if (!box || covered() || !fromOutside(e)) return; drag.hidden = false; clearTimeout(quietDrag); quietDrag = setTimeout(dragOver, 700) as unknown as number; });
+for (const n of ["drop", "dragend"] as const) addEventListener(n, () => setTimeout(dragOver), true);
+addEventListener("drop", (e) => { e.preventDefault(); if (box && !covered() && !dragged.length && e.dataTransfer?.files.length) void dropped(e.dataTransfer).then((l) => addFiles(l)).catch(failed); dragged = []; });
 addEventListener("paste", (e) => { if (box && !covered() && e.clipboardData?.files.length) void addFiles(plainFiles(e.clipboardData.files)); });
 void init().then(async () => {
   const room = navigator.locks && await navigator.storage?.getDirectory?.().catch(() => null);   // Safari refuses it in a private window

@@ -149,6 +149,20 @@ async function explorer() {
   await pic("Work (2)").click(); await key("Control+x"); await pic("Work (2)").dblclick(); await key("Control+v"); await a.getByText("can't be moved into itself").waitFor(); await key("Escape"); await key("Backspace"); await has(["Home", "Work (2)", "a10.bin"]);
   await pic("a10.bin").click(); await key("F2"); await a.getByRole("textbox", { name: "Name" }).fill("z.bin"); await a.getByRole("button", { name: "Save" }).click(); await has(["Home", "Work (2)", "z.bin"]);
   await pic("z.bin").dragTo(pic("Home")); await has(["Home", "Work (2)"]); await one("Home").getByText("1 item").waitFor();
+  // a picture is dragged as a file of the vault, not as a picture of the page: nothing is added, no "Drop to add", no box left behind
+  const png = await a.evaluate(() => { const c = document.createElement("canvas"); c.width = 900; c.height = 300; const x = c.getContext("2d"); x.fillStyle = "#4a8"; x.fillRect(0, 0, 900, 300); return c.toDataURL("image/png").split(",")[1]; });
+  await put(a, "Pictures", [w("wide.png", Buffer.from(png, "base64"))]); await said(a, "wide.png", /On this device/); await one("wide.png").locator("img").waitFor(); await a.waitForTimeout(300);
+  await a.evaluate(() => { globalThis.seenBox = false; setInterval(() => { if (document.querySelector(".drop:not([hidden])")) globalThis.seenBox = true; }, 5); });
+  const from = await one("wide.png").locator("img").boundingBox(), to = await pic("Home").boundingBox();
+  await a.mouse.move(from.x + 60, from.y + 60); await a.mouse.down(); await a.mouse.move(from.x + 40, from.y + 70, { steps: 4 }); await a.mouse.move(to.x + 60, to.y + 60, { steps: 12 }); await a.waitForTimeout(300); await shot(a, "18-dragging"); await a.mouse.up();
+  await has(["Home", "Work (2)"]); await one("Home").getByText("2 items").waitFor(); assert.equal(await a.evaluate(() => globalThis.seenBox), false, "no box while dragging within the vault"); assert.equal(await a.locator(".drop").isVisible(), false);
+  await one("Home").locator(".shots img").waitFor(); assert.equal(await one("Home").locator(".shots img").evaluate((i) => i.draggable), false);
+  await a.getByRole("button", { name: "Settings" }).click(); await a.getByRole("switch", { name: "Thumbnails on folders" }).click(); await a.goBack(); await one("Home").locator(".shots").waitFor({ state: "detached" });
+  await a.getByRole("button", { name: "Settings" }).click(); await a.getByRole("switch", { name: "Thumbnails on folders" }).click(); await a.goBack(); await one("Home").locator(".shots img").waitFor(); await a.waitForTimeout(250); await shot(a, "20-folder-thumbnails");
+  // files from outside: the folders stay in sight and take them; the box goes even when the browser never says the drag ended
+  const outsideDrag = (sel, types) => a.evaluate(([sel, types]) => { const d = new DataTransfer(); d.items.add(new File(["from outside"], "outside.txt", { type: "text/plain" })); for (const t of types) document.querySelector(sel).dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: d })); }, [sel, types]);
+  await outsideDrag(".grid", ["dragenter", "dragover"]); await a.locator(".drop").waitFor(); await shot(a, "19-from-outside"); await a.locator(".drop").waitFor({ state: "hidden", timeout: 3000 });
+  await outsideDrag(".file.dir", ["dragenter", "dragover", "drop"]); await one("Home").getByText("3 items").waitFor(); await a.locator(".drop").waitFor({ state: "hidden", timeout: 3000 }); await has(["Home", "Work (2)"]);
   step("dragging, renaming, the keys; no folder inside itself");
   // text files, exactly as they were but for the edit
   await put(a, "Files", [w("page.html", "\uFEFF<h1>Hi</h1>\r\n<p>one</p>\r\n"), w("bad.txt", Buffer.from([0x41, 0xff, 0xfe, 0x42]))]); await said(a, "page.html", /On this device/);
