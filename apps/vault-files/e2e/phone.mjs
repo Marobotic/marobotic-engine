@@ -158,7 +158,7 @@ const sim = (...a) => run("xcrun", "simctl", ...a), anIphone = () => Object.valu
 
 /** Fingers as iOS itself gives them to the app, through Appium: where they are must be where it zooms, and then one moves the picture. */
 async function photo() {
-  const phone = anIphone(); step(phone.name); sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("install", phone.udid, app); go = "photo";
+  const phone = Object.values(JSON.parse(sim("list", "devices", "available", "-j")).devices).flat().filter((d) => /^iPhone \d+( Pro)?$/.test(d.name)).at(-1);   // one with Face ID step(phone.name); sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("install", phone.udid, app); go = "photo";
   // not fetch: that gives up after five minutes, and the first start can take longer
   const ask = (path, body) => new Promise((ok, no) => { const q = request(process.env.APPIUM + path, { method: "POST", headers: { "content-type": "application/json" } }, (r) => { let t = ""; r.on("data", (d) => (t += d)); r.on("end", () => { const v = JSON.parse(t).value; if (v?.error) no(new Error(v.message)); else ok(v); }); }); q.on("error", no); q.end(JSON.stringify(body)); });
   const { sessionId } = await ask("/session", { capabilities: { alwaysMatch: { platformName: "iOS", "appium:automationName": "XCUITest", "appium:udid": phone.udid, "appium:bundleId": ID, "appium:noReset": true, "appium:isHeadless": true, "appium:simulatorStartupTimeout": 400_000, "appium:wdaLaunchTimeout": 400_000, "appium:wdaConnectionTimeout": 400_000, "appium:newCommandTimeout": 300 } } });
@@ -166,8 +166,10 @@ async function photo() {
   const told = (k, secs, each) => until(k, async () => { const bad = reports.find((r) => r.error); if (bad) throw new Error(bad.error); await each?.(); return reports.some((r) => k in r); }, secs);
   // Face ID, as at every opening: turned on, the app closed, opened again
   await script("mobile: enrollBiometric", { isEnabled: true }); await told("faceOn", 300).catch((e) => { shot("face-0-never"); throw e; }); await script("mobile: terminateApp", { bundleId: ID }); await script("mobile: launchApp", { bundleId: ID });
-  await told("locked", 60); assert.ok(reports.find((r) => r.locked).button, "a button for Face ID"); await sleep(1500); shot("face-1-asks"); await script("mobile: alert", { action: "accept" }).catch(() => {}); await sleep(1500); shot("face-2-asks");
-  await told("faced", 60, async () => { await script("mobile: sendBiometricMatch", { type: "faceId", match: true }); await sleep(1500); }).catch((e) => { shot("face-3-never"); throw e; }); assert.deepEqual(reports.find((r) => r.faced).toasts, []); step("Face ID opens the app when it is opened again");
+  await told("locked", 60); assert.ok(reports.find((r) => r.locked).button, "a button for Face ID"); await sleep(1500); shot("face-1-asks"); 
+  // "Do you want to allow Face ID?" the first time; its sheet has buttons as well, and those are left alone
+  const allow = async () => { const b = await script("mobile: alert", { action: "getButtons" }).catch(() => []); if (b.length) console.log("   asked:", b); const yes = b.find((n) => /^(OK|Allow)$/.test(n)); if (yes) { await script("mobile: alert", { action: "accept", buttonLabel: yes }); await sleep(1500); shot("face-2-asks"); } };
+  await told("faced", 60, async () => { await allow(); await script("mobile: sendBiometricMatch", { type: "faceId", match: true }); await sleep(1500); }).catch((e) => { shot("face-3-never"); throw e; }); assert.deepEqual(reports.find((r) => r.faced).toasts, []); step("Face ID opens the app when it is opened again");
   await until("the photo is open", () => { const bad = reports.find((r) => r.error); if (bad) throw new Error(bad.error); return where; }, 300).catch((e) => { sim("io", phone.udid, "screenshot", "phone-shots/photo-0-never.png"); throw e; });
   const rest = async () => { let was; do { was = JSON.stringify(where); await sleep(700); } while (was !== JSON.stringify(where)); return where; };
   // a finger: where it comes down, after how long (ms), and where it goes; [x, y, ms] is a place to move to, [ms] is holding still

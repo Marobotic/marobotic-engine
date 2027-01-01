@@ -201,5 +201,5 @@ input, textarea, .copyable { -webkit-user-select: text; user-select: text; }
   .tools { gap: 2px; } .picked .m-btn { width: 44px; padding: 0; } .picked .m-btn span { display: none; } .rows .file .when { display: none; } .rows .file { padding-left: 4px; } .rows.choosing .file { padding-left: 40px; }
   .tools .add { width: 40px; padding: 0; } .tools .add span { display: none; }
 }
-@media (max-height: 640px) { .gate { gap: 14px; } .gate .mark { width: 48px; height: 48px; } .pad button { height: 50px; } }
+@media (max-height: 700px) { .gate { gap: 14px; } .gate .mark { width: 48px; height: 48px; } .pad button { height: 50px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
