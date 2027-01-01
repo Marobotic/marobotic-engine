@@ -111,6 +111,19 @@ async function second() {
   await put(a, "Files", many); await a.getByText(/^Encrypting/).waitFor(); await a.getByRole("button", { name: "Lock" }).click(); await a.getByText("Forgot PIN").waitFor(); await pin(a, "804215");
   for (const n of [1, 2, 3, 4]) await card(a, `Lot ${n}.bin`).waitFor();
   step("a file is safe once it shows, and a lock while adding loses none");
+  // closed in the middle, the way 0.2.0 left it: one whole but failed, one half saved
+  const left = (ids) => a.evaluate(async (ids) => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle("sealed"); return Promise.all(ids.map(async (id) => (await (await d.getFileHandle(id)).getFile()).size)).catch((e) => e.name); }, ids);
+  const made = await a.evaluate(async () => {
+    const db = await new Promise((ok) => { const r = indexedDB.open("vault-files"); r.onsuccess = () => ok(r.result); }), d = await (await navigator.storage.getDirectory()).getDirectoryHandle("sealed");
+    const all = (s) => new Promise((ok) => { const r = db.transaction(s).objectStore(s).getAll(); r.onsuccess = () => ok(r.result); }), f = (await all("files")).find((x) => x.size > 1e7);
+    const save = async (id, bytes, state) => { const w = await (await d.getFileHandle(id, { create: true })).createWritable(); await w.write(bytes); await w.close(); await new Promise((ok) => { const t = db.transaction("queue", "readwrite"); t.objectStore("queue").put({ id, size: f.size, meta: f.meta, thumb: null, state, got: 0, added: Date.now() }, id); t.oncomplete = ok; }); };
+    const bytes = await (await (await d.getFileHandle(f.id)).getFile()).arrayBuffer(); await save("a".repeat(32), bytes, "failed"); await save("b".repeat(32), bytes.slice(0, 9e6), "sealing"); return f.size;
+  });
+  const sent = async () => (await (await fetch(url + "api/files", { headers: { authorization: "Bearer " + Buffer.from("maro@x.dev").toString("hex") } })).json()).files;
+  for (const again of [0, 1]) { await a.reload(); await a.getByText("Forgot PIN").waitFor(); await a.waitForTimeout(1500); assert.equal((await left(["b".repeat(32)]))[0], 9e6, "the half stays"); }
+  for (let n = 0; ; n++) { if ((await sent()).find((f) => f.id === "a".repeat(32))?.done) break; assert.ok(n < 60, "the failed one goes up, still locked"); await a.waitForTimeout(250); }
+  assert.ok(!(await sent()).some((f) => f.id === "b".repeat(32))); assert.ok(made); await pin(a, "804215"); await a.locator(".bar.main").waitFor();
+  step("after a stop in the middle: what failed goes up behind the PIN, and half a file is kept");
   // five minutes of sound, 53 MB
   const secs = 300, wav = Buffer.alloc(44 + secs * 176400); wav.write("RIFF", 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(2, 22); wav.writeUInt32LE(44100, 24); wav.writeUInt32LE(176400, 28); wav.writeUInt16LE(4, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
   for (let n = 44; n < wav.length; n += 4) { const v = Math.round(Math.sin(n / 400) * 3000); wav.writeInt16LE(v, n); wav.writeInt16LE(v, n + 2); }
@@ -268,15 +281,18 @@ try {
   if (kind === "chromium") {   // fingers as the browser itself gets them; on an iPhone: e2e/phone.mjs
     const cdp = await b.context().newCDPSession(b), touch = (type, ...p) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: p.map(([x, y], id) => ({ x, y, id })) });
     const move = async (from, to, steps = 12) => { for (let n = 1; n <= steps; n++) { await touch("touchMove", ...from.map(([x, y], i) => [x + ((to[i][0] - x) * n) / steps, y + ((to[i][1] - y) * n) / steps])); await b.waitForTimeout(16); } await b.waitForTimeout(120); };
-    const pinch = async (why, from, to, steps) => { const r = await at(), mid = (p, i) => (p[0][i] + p[1][i]) / 2; await touch("touchStart", from[0]); await touch("touchStart", ...from); await move(from, to, steps); await held(why, mid(to, 0), mid(to, 1), (mid(from, 0) - r.x) / r.w, (mid(from, 1) - r.y) / r.h); };
+    const pinch = async (why, from, to, steps) => { const r = await at(), mid = (p, i) => (p[0][i] + p[1][i]) / 2; await touch("touchStart", ...from); await move(from, to, steps); await held(why, mid(to, 0), mid(to, 1), (mid(from, 0) - r.x) / r.w, (mid(from, 1) - r.y) / r.h); };
     const r = await at(), y = r.y + r.h * 0.4;
-    await pinch("the place between two fingers stays there", [[260, y], [300, y]], [[185, y + 20], [305, y + 20]]); await touch("touchEnd", [185, y + 20]); await touch("touchEnd"); await b.waitForTimeout(500);
+    await touch("touchStart", [260, y]); await pinch("the place between two fingers stays there", [[260, y], [300, y]], [[185, y + 20], [305, y + 20]]); await touch("touchEnd", [185, y + 20]); await touch("touchEnd"); await b.waitForTimeout(500);
     await sized("three times as far apart", (z) => Math.abs(z - 3) < 0.15); await shot(b, "22b-pinched");
     for (const by of [-120, 150, -60]) { const was = (await at()).x; await touch("touchStart", [200, 500]); await move([[200, 500]], [[200 + by, 500]]); await touch("touchEnd"); await b.waitForTimeout(600); const went = (await at()).x - was; assert.ok(Math.abs(went - by) < 25, `one finger moves it: ${went} for ${by}`); }
     assert.ok(await b.getByText("Beach.png").first().isVisible(), "no other file while it is zoomed"); await whole();
+    {   // the first finger slides a little before the second is down, as hands do
+      const r = await at(), y = r.y + r.h / 2; await touch("touchStart", [180, y]); await move([[180, y]], [[150, y]], 6); await pinch("a finger that slid first", [[150, y], [210, y]], [[100, y], [260, y]], 30); await touch("touchEnd", [100, y]); await touch("touchEnd"); await b.waitForTimeout(500); await sized("it still zooms", (z) => Math.abs(z - 2.67) < 0.2); await whole();
+    }
     if (made.webm) {   // one finger comes down on the arrow; then a swipe
       const arrow = await b.locator(".stage .side").first().boundingBox(), ax = arrow.x + arrow.width / 2, ay = arrow.y + arrow.height / 2, in1 = ax > 195 ? -1 : 1;
-      await pinch("also from an arrow", [[ax, ay], [ax + in1 * 60, ay]], [[ax, ay], [ax + in1 * 120, ay]], 40); await touch("touchEnd", [ax, ay]); await touch("touchEnd"); await b.waitForTimeout(500); await whole();
+      await touch("touchStart", [ax, ay]); await pinch("also from an arrow", [[ax, ay], [ax + in1 * 60, ay]], [[ax, ay], [ax + in1 * 120, ay]], 40); await touch("touchEnd", [ax, ay]); await touch("touchEnd"); await b.waitForTimeout(500); await whole();
       await touch("touchStart", [195, 600]); await move([[195, 600]], [[195 + in1 * 120, 600]], 5); await touch("touchEnd"); await b.locator(".stage .player").waitFor(); await b.waitForTimeout(300);
       await b.locator(".stage .side").first().click(); await b.locator(".stage img").waitFor();
     }

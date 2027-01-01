@@ -19,7 +19,7 @@ export type State = {
   used: number; limit: number | null; onDevice: number;
 };
 export type Settings = { rate: number; keep: boolean; paused: boolean };   // rate: kilobits a second, 0 = no limit
-export type Job = { id: string; size: number; meta: string; thumb: Uint8Array | null; state: "sealing" | "waiting" | "small" | "failed"; got: number; added: number; error?: string; replaces?: string; native?: boolean; moved?: boolean };
+export type Job = { id: string; size: number; meta: string; thumb: Uint8Array | null; state: "sealing" | "cut" | "waiting" | "small" | "failed"; got: number; added: number; error?: string; replaces?: string; native?: boolean; moved?: boolean };
 export type Background = { base: string; session: string; settings: Settings };
 type Known = Exclude<Remote, { deleted: true }>;
 
@@ -52,7 +52,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
       const replaced = new Set([...jobs.values()].map((j) => j.replaces));
       for (const j of jobs.values()) {
         const m = metaOf(j.id, j.meta);
-        if (m && j.state !== "sealing") items.push({ ...m, id: j.id, blob: j.id, here: here.get(j.id) === c.sealedSize(m.size), thumb: !!j.thumb,
+        if (m && j.state !== "sealing" && j.state !== "cut") items.push({ ...m, id: j.id, blob: j.id, here: here.get(j.id) === c.sealedSize(m.size), thumb: !!j.thumb,
           up: { state: sending === j.id || j.state === "small" || (j.native && j.got > 0 && !settings.paused) ? "sending" : j.state, got: j.got, size: j.size, error: j.error } });
       }
       for (const f of files.values()) {
@@ -451,21 +451,27 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
       for (const f of await store.all<Known>("files")) files.set(f.id, f);
       rev = (await store.get<number>("kv", "rev")) ?? 0;
       for (const id of (await store.get<string[]>("kv", "gone")) ?? []) gone.add(id);
-      const cut: string[] = [];
+      const cut: string[] = [], halves = new Set<string>();
       const sealingElsewhere = alive.size > 1 && [...alive].some((n) => n?.startsWith("vault-files-tab-") && n !== `vault-files-tab-${tab}`);
       for (const j of await store.all<Job>("queue")) {
+        if (j.state === "cut") { halves.add(j.id); continue; }
         if (j.state === "sealing") {
           if (sealingElsewhere) continue;
-          if (await store.sizeOf("sealed", j.id) !== j.size) { cut.push(j.id); await forget(j.id); continue; }
+          const have = await store.sizeOf("sealed", j.id);
+          if (have !== j.size) {   // the app was closed before it was whole. What there is stays: the original may be deleted by now, and each chunk opens on its own
+            cut.push(j.id);
+            if (have > 0) { j.state = "cut"; halves.add(j.id); await store.put("queue", j.id, j); } else await forget(j.id);
+            continue;
+          }
           j.state = "waiting"; await store.put("queue", j.id, j);
         }
-        if (j.state === "small") j.state = "waiting";
+        if (j.state === "small" || j.state === "failed") { j.state = "waiting"; delete j.error; }   // once more every time the app opens
         if (!useNative) delete j.native;
         jobs.set(j.id, j);
       }
       for (const n of await store.names("sealed")) {
         if (files.has(n) || jobs.has(n) || [...files.values()].some((f) => f.blob === n)) here.set(n, await store.sizeOf("sealed", n));
-        else if (!sealingElsewhere) await store.wipe("sealed", n);
+        else if (!sealingElsewhere && !halves.has(n)) await store.wipe("sealed", n);
       }
       void navigator.storage.persist?.().catch(() => {});
       await background(); say(); void refresh().then(stageAll); void send();

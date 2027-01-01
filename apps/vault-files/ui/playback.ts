@@ -123,6 +123,9 @@ export function zoomPhoto(stage: HTMLElement, image: HTMLImageElement, zoomIn: H
     photo.on("zoomPanUpdate", tools);
     // or iOS picks the picture up after a second of holding still, and it no longer follows the finger
     photo.on("contentAppend", ({ content }) => { if (content.element) content.element.draggable = false; });
+    // One picture has nothing to swipe to. A finger that slides before the second is down would begin a swipe all the same, and
+    // PhotoSwipe doesn't zoom during one.
+    photo.mainScroll.moveTo = () => {};
     photo.init(); photo.element?.setAttribute("role", "group");
     resize.observe(stage); stage.addEventListener("pointerdown", down); stage.addEventListener("pointercancel", cancel);
   };
