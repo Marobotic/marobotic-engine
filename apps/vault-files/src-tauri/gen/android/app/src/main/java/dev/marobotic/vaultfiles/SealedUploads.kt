@@ -1,10 +1,12 @@
 package dev.marobotic.vaultfiles
 
+import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
@@ -51,12 +53,10 @@ internal class SealedUploads(private val context: Context) {
 
     fun config(session: String, paused: Boolean, rate: Int) {
         val changed = session != prefs.getString("session", "") || paused != prefs.getBoolean("paused", true) || rate != prefs.getInt("rate", 0)
-        if (changed) {
-            check(prefs.edit().putString("session", session).putBoolean("paused", paused).putInt("rate", rate).commit())
-            work.cancelUniqueWork(NAME)
-        }
+        // Who is uploading sees the change within a moment and stops by itself (enabled, below).
+        if (changed) check(prefs.edit().putString("session", session).putBoolean("paused", paused).putInt("rate", rate).commit())
         if (session.isEmpty()) folder.listFiles()?.forEach { it.delete() }
-        else if (!paused) wake(ExistingWorkPolicy.KEEP)   // also when nothing changed: Android may have given up on it
+        else if (!paused) wake(if (changed) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP)   // also when nothing changed: Android may have given up on it
     }
 
     fun remove(id: String) {
@@ -92,14 +92,14 @@ class SealedUploadWorker(context: Context, params: WorkerParameters) : Worker(co
         val session = queue.prefs.getString("session", "").orEmpty()
         val rate = queue.prefs.getInt("rate", 0)
         if (session.isEmpty() || queue.prefs.getBoolean("paused", true)) return Result.success()
-        val tasks = queue.folder.listFiles().orEmpty().filter { it.extension == "upload" }.sortedBy { it.lastModified() }
-        if (tasks.isEmpty()) return Result.success()
+        // With the app on the screen it may become a service, which goes on for hours without the app. Started again by Android
+        // in the background it may not: asking all the same ends the app. Then it is an ordinary job, some minutes at a time.
+        val began = SystemClock.elapsedRealtime()
+        val service = onScreen() && next() != null && runCatching { setForegroundAsync(notification()).get() }.isSuccess
         return try {
-            // Started again while the app is out of sight, Android may refuse this; then it has ten minutes at a time, and carries on.
-            runCatching { setForegroundAsync(notification()).get() }
-            for (file in tasks) {
-                if (isStopped || !enabled(session, rate)) return Result.success()
-                if (!file.exists()) continue
+            while (true) {
+                val file = next() ?: break
+                if (isStopped || !enabled(session, rate)) break
                 val code = send(file, session, rate)
                 if (!file.exists() || !enabled(session, rate)) continue
                 if (code == 408 || code == 409 || code == 429 || (code >= 500 && code != 507)) return Result.retry()
@@ -107,12 +107,21 @@ class SealedUploadWorker(context: Context, params: WorkerParameters) : Worker(co
                 val tmp = File(queue.folder, "${file.nameWithoutExtension}.result")
                 tmp.writeText(code.toString())
                 check(tmp.renameTo(status))
-                file.delete()
+                check(file.delete())
                 if (code == 401) break
             }
             Result.success()
-        } catch (_: Exception) { if (isStopped) Result.success() else Result.retry() }
+        } catch (_: Exception) { if (isStopped || !enabled(session, rate)) Result.success() else Result.retry() }
+        finally {
+            // A service that ends before Android has seen it begin ends the app too.
+            val left = 3000 - (SystemClock.elapsedRealtime() - began)
+            if (service && left > 0) Thread.sleep(left)
+        }
     }
+
+    private fun next() = queue.folder.listFiles().orEmpty().filter { it.extension == "upload" }.minByOrNull { it.lastModified() }
+    private fun onScreen() = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }.importance <=
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
 
     override fun onStopped() { request?.disconnect() }
 

@@ -132,6 +132,6 @@ let bad = 0;
 try { await (what === "android" ? android : iphone)(); console.log(`${what}: all good`); }
 catch (e) {
   bad = 1; console.error(e, { bySystem, byPage }); console.error(await listed().catch(() => "no list"));
-  try { if (what === "android") { writeFileSync("phone-shots/failed.png", execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1e8 })); console.error(run("adb", "shell", "logcat -d | grep -iE 'vaultfiles|WM-|AndroidRuntime|Console|SealedUpload' | tail -60")); } else console.error(run("xcrun", "simctl", "spawn", "booted", "log", "show", "--last", "4m", "--style", "compact", "--predicate", `process CONTAINS[c] "vault" OR (process == "nsurlsessiond" AND eventMessage CONTAINS "vaultfiles")`).split("\n").slice(-60).join("\n")); } catch { /* nothing more to tell */ }
+  try { if (what === "android") { writeFileSync("phone-shots/failed.png", execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1e8 })); console.error(run("adb", "shell", "logcat -d | grep -iE 'vaultfiles|WM-|AndroidRuntime' | grep -vE 'NetworkFactory|ConnectivityService|AppsFilter|tiktok|dialer' | tail -130")); } else console.error(run("xcrun", "simctl", "spawn", "booted", "log", "show", "--last", "4m", "--style", "compact", "--predicate", `process CONTAINS[c] "vault" OR (process == "nsurlsessiond" AND eventMessage CONTAINS "vaultfiles")`).split("\n").slice(-60).join("\n")); } catch { /* nothing more to tell */ }
 }
 process.exit(bad);
