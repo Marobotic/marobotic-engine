@@ -135,7 +135,7 @@ async function android() {
   const more = (n, go) => js(`[...document.querySelectorAll(".file")].find((f) => f.querySelector("b").textContent === "${n}").querySelector("[aria-label=More]").click()`).then(() => sleep(400)).then(() => js(`[...document.querySelectorAll("[role=menuitem]")].find((b) => b.textContent === "${go}").click()`));
   await more("Film.mp4", "Remove from this device"); await until("only online", async () => /Online only/.test(await card("Film.mp4")));
   served = 0; await js(`[...document.querySelectorAll(".file")].find((f) => f.querySelector("b").textContent === "Film.mp4").focus(), document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
-  const size = readFileSync(film).length, t = Date.now(); await until("it plays", () => js(`document.querySelector(".player video")?.currentTime > 0.5`), 40); step(`a film plays after ${((Date.now() - t) / 1000).toFixed(1)} s with ${(served / 1e6).toFixed(1)} of ${(size / 1e6).toFixed(1)} MB here`);
+  const size = readFileSync(film).length, t = Date.now(); await until("it plays", () => js(`document.querySelector(".player video")?.currentTime > 0.5`), 40); const early = served; step(`a film plays after ${((Date.now() - t) / 1000).toFixed(1)} s with ${(served / 1e6).toFixed(1)} of ${(size / 1e6).toFixed(1)} MB here`);
   // the whole screen: the page is as high as the phone, and says where the bars are; they go with the controls
   const page = () => js(`JSON.stringify({ high: Math.round(innerHeight * devicePixelRatio), stage: Math.round(document.querySelector(".stage").getBoundingClientRect().height * devicePixelRatio), top: parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top")), bare: !!document.querySelector(".page.media.bare") })`).then(JSON.parse), [wide, high] = /(\d+)x(\d+)\s*$/.exec(sh("wm size").trim()).slice(1).map(Number);
   await until("the controls go by themselves", async () => (await page()).bare, 15); await sleep(800); shot("2-film-bare"); sh(`input tap ${wide >> 1} ${high >> 1}`); await until("one tap shows them", async () => !(await page()).bare, 2); await sleep(600); shot("2-film"); { const p = await page(); assert.ok(Math.abs(p.stage - high) <= 2 && p.top > 10, `the whole screen: ${JSON.stringify(p)} of ${high}`); step("the film has the whole screen, its controls go and come"); }
@@ -150,7 +150,7 @@ async function android() {
       const v = document.createElement("video"); v.onerror = () => out.push("video error " + v.error.code + " " + v.error.message); addEventListener("securitypolicyviolation", (e) => out.push("csp " + e.effectiveDirective + " " + e.blockedURI)); v.src = url; v.load();
       await at("asked for a piece", asked); await at("piece sent", t.core.invoke("media_piece", { text: "AAAA" }, { headers: { "x-vf-piece": "1" } }).then(() => "ok")); await new Promise((r) => setTimeout(r, 1500)); return out.join(" | "); })()`));
   }
-  assert.match(src, /^http:\/\/127\.0\.0\.1:\d+\//); assert.ok(served < size * 0.8, "it didn't wait for the whole film");
+  assert.match(src, /^http:\/\/127\.0\.0\.1:\d+\//); assert.ok(early < size * 0.8, "it didn't wait for the whole film");
   const crash = sh("logcat -d -b crash"); assert.ok(!crash.includes(ID), crash);
 }
 
