@@ -151,6 +151,15 @@ async function android() {
       await at("asked for a piece", asked); await at("piece sent", t.core.invoke("media_piece", { text: "AAAA" }, { headers: { "x-vf-piece": "1" } }).then(() => "ok")); await new Promise((r) => setTimeout(r, 1500)); return out.join(" | "); })()`));
   }
   assert.match(src, /^http:\/\/127\.0\.0\.1:\d+\//); assert.ok(early < size * 0.8, "it didn't wait for the whole film");
+  // photos as big as a camera's, one swipe after another, and a film beside one of them
+  await js("history.back()"); await sleep(1500); await until("the files again", () => js(`!document.querySelector(".page.media")`));
+  for (let n = 1; n <= 8; n++) await add(`Cam${n}.jpg`, `await (async () => { const c = document.createElement("canvas"), x = c.getContext("2d"); c.width = 4000; c.height = 3000; for (let i = 0; i < 3000; i++) { x.fillStyle = \`hsl(${n * 40 + 7} \${30 + Math.random() * 60}% \${20 + Math.random() * 60}%)\`; x.fillRect(Math.random() * 4000, Math.random() * 3000, 200, 200); } return new Promise((r) => c.toBlob(r, "image/jpeg", 0.95)); })()`);
+  await until("the photos are up", async () => /On this device/.test(await card("Cam8.jpg")), 120); const born = await js("performance.timeOrigin"), h1 = () => js(`document.querySelector(".page.media h1")?.textContent ?? ""`), key = (n) => js(`[...document.querySelectorAll(".file")].find((f) => f.querySelector("b").textContent === "${n}").focus(), document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
+  served = 0; await key("Cam8.jpg"); await sleep(8000); step(`with a film beside the open photo ${(served / 1e6).toFixed(1)} MB of it came`); assert.ok(served < 9e6, "no more than its beginning");
+  const swipe = (by) => sh(`input swipe ${(wide >> 1) - by / 2} ${high >> 1} ${(wide >> 1) + by / 2} ${high >> 1} 180`), slow = [];
+  for (const [by, names] of [[500, [7, 6, 5, 4, 3, 2, 1]], [-500, [2, 3, 4, 5, 6, 7, 8]]]) for (const n of names) { const t = Date.now(); swipe(by); await until(`photo ${n}`, async () => (await h1()) === `Cam${n}.jpg` && (await js(`!!document.querySelector(".stage img.pswp__img")?.complete && !document.querySelector(".stage > .beside")`)), 20); slow.push(Date.now() - t); if (n === 4) shot("5-camera"); }
+  swipe(-500); await until("the film beside them plays", async () => (await h1()) === "Film.mp4" && (await js(`document.querySelector(".player video")?.currentTime > 0.3`)), 30);
+  assert.equal(await js("performance.timeOrigin"), born, "the page was never started again"); step(`14 swipes over photos of 12 megapixels, each there after ${Math.min(...slow)} to ${Math.max(...slow)} ms, then the film plays`);
   const crash = sh("logcat -d -b crash"); assert.ok(!crash.includes(ID), crash);
 }
 

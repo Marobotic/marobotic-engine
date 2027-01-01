@@ -10,7 +10,7 @@ import { newKeyRecord, newShare, openBox, openByPassword, openByRecovery, pinOf,
 import { DEFAULTS, type Engine, type Item, type Settings, type State } from "../src/engine.ts";
 import { android, bio, half, ios, passkey, saveOutside, wholeScreen, WrongPin } from "./native.ts";
 import { look } from "./thumb.ts";
-import { connectMedia, registerService, scheduleBackground, zoomPhoto } from "./playback.ts";
+import { connectMedia, registerService, scheduleBackground, zoomPhoto, type Photo } from "./playback.ts";
 import { nativeUploads, upload, type NativeUpload } from "./native-upload.ts";
 
 declare const VF_BASE: string;   // build.mjs; only the phone tests (e2e/phone.mjs) set another
@@ -771,9 +771,9 @@ function outside(i: Item) {
 // ------------------------------------------------------------------ one file
 class Broken extends Error {}
 type Film = { url: string; token: string; v: HTMLVideoElement; close: () => void };
-/** A photo or a video got ready: `is` once the photo is whole and drawn, `film` with its beginning on the way (null: it can't be
- *  played from pieces here). */
-type Near = { img?: Promise<HTMLImageElement>; is?: HTMLImageElement; film?: Promise<Film | null>; free: () => void };
+/** A photo or a video got ready. Of a photo the file is open, and `is` is a drawing of it as big as the screen: three of a
+ *  camera's own size would be hundreds of megabytes. `film`: null when it can't be played from pieces here. */
+type Near = { img?: Promise<Photo>; is?: HTMLCanvasElement; drawn?: Promise<void>; film?: Promise<Film | null>; free: () => void };
 function viewer(id: string) {
   let cur = id, end: (() => void) | null = null, turn = 0;
   const more = ibtn("more", "More", (e) => itemMenu(e.currentTarget as HTMLElement, cur, () => setTimeout(() => { if (layers.at(-1)?.el === p.el) history.back(); }, 80)));
@@ -800,15 +800,19 @@ function viewer(id: string) {
     const n: Near = { free: () => { gone = true; drop(); drop = () => {}; } }, left = (close: () => void) => { if (gone || !box) { close(); throw new Error("stopped"); } drop = close; };
     near.set(i.id, n);
     if (kindOf(i) === "image") n.img = (async () => {
-      const url = URL.createObjectURL(await eng.view(i.id)), image = h("img", { alt: i.name, draggable: "false" });
-      left(() => { URL.revokeObjectURL(url); void eng.close(i.id); });
-      await new Promise<void>((ok, no) => { image.onload = () => ok(); image.onerror = () => no(new Broken()); image.src = url; });
-      await image.decode().catch(() => {});   // drawn now, not when it comes into view
-      return n.is = image;
+      const src = URL.createObjectURL(await eng.view(i.id)), image = h("img", {});
+      left(() => { URL.revokeObjectURL(src); void eng.close(i.id); });
+      await new Promise<void>((ok, no) => { image.onload = () => ok(); image.onerror = () => no(new Broken()); image.src = src; });
+      const width = image.naturalWidth || stage.clientWidth, height = image.naturalHeight || stage.clientHeight;
+      n.drawn = image.decode().then(() => {
+        const k = Math.min(1, Math.min(stage.clientWidth / width, stage.clientHeight / height) * Math.min(3, devicePixelRatio)), c = h("canvas", { width: String(Math.ceil(width * k)), height: String(Math.ceil(height * k)) }), x = c.getContext("2d")!;
+        x.imageSmoothingQuality = "high"; x.drawImage(image, 0, 0, c.width, c.height); if (!gone) n.is = c;
+      }).catch(() => {});
+      return { src, alt: i.name, width, height };
     })();
     else n.film = (async () => {
       const got = await pieces(i.id); if (!got) return null;
-      const v = h("video", { preload: "auto", playsinline: true, src: got.url });
+      const v = h("video", { preload: "metadata", playsinline: true, src: got.url });
       left(() => { v.removeAttribute("src"); v.load(); got.close(); });
       void picOf(i.id).then((u) => { if (u && !gone) v.poster = u; });
       return { ...got, v };
@@ -824,9 +828,9 @@ function viewer(id: string) {
     const mine = turn;
     for (const d of [way, -way]) {
       const i = mine === turn && box ? beside(d) : undefined; if (!i) continue;
-      const n = load(i), film = await (n.img ?? n.film)!.catch(() => null);
-      // an iPhone fetches next to nothing of a film before it plays: its first pieces are opened here
-      if (isIos && film && "token" in film) for (let k = 0; k < 3 && k * 1048576 < i.size && mine === turn; k++) await eng.mediaChunk(film.token, k).catch(() => {});
+      const n = load(i); await n.img?.catch(() => {}); await n.drawn;
+      const film = await n.film?.catch(() => null);   // of a film the first 3 MB, so that it begins at once and no more is used
+      if (film) for (let k = 0; k < 3 && k * 1048576 < i.size && mine === turn; k++) await eng.mediaChunk(film.token, k).catch(() => {});
     }
   }
 
@@ -909,12 +913,13 @@ function viewer(id: string) {
         if (got) end = player(stage, i, got.url, got.close, whole, true, bare); else whole();
         return;
       }
-      const n = load(i), film = await n.film!.catch(() => null);
+      const early = near.has(which), n = load(i), film = await n.film!.catch(() => null);
       if (mine !== turn || !box) return;
       if (!film) return whole();
       near.delete(which);   // the player's now
+      film.v.preload = "auto";
       const { v } = film, on = cover, drawn = () => { if (cover === on) uncover(); };
-      end = player(stage, i, film.url, n.free, whole, true, bare, { v, cover, full: () => void hot() });
+      end = player(stage, i, film.url, n.free, early ? () => { if (mine === turn) void show(which); } : whole, true, bare, { v, cover, full: () => void hot() });
       if (v.readyState >= 2) requestAnimationFrame(drawn); else { v.addEventListener("loadeddata", drawn, { once: true }); setTimeout(drawn, 400); }
       arrows();
       return;
@@ -922,12 +927,12 @@ function viewer(id: string) {
     const prog = h("div", { class: "m-prog" }, h("i")), text = h("span", {}, i.here ? "Opening…" : "Downloading…"), wait = h("div", { class: "wait", role: "status" }, text, prog);
     put(); const later = setTimeout(() => { if (mine === turn) stage.append(wait); }, 150);
     const tick = setInterval(() => { const n = itemOf(which); prog.hidden = n?.down === undefined; if (n?.down !== undefined) { prog.style.setProperty("--v", `${(n.down / n.size) * 100}%`); text.textContent = `Downloading, ${mb(n.down)} of ${mb(n.size)}`; } else text.textContent = "Opening…"; }, 200);
-    let b: Blob | HTMLImageElement;
+    let b: Blob | Photo;
     try { b = await (kind === "image" ? load(i).img! : eng.view(which)); }
     catch (e) { if (mine === turn && box) { if (e instanceof Broken) cant(); else say((e as Error).message, again()); } return; }
     finally { clearInterval(tick); clearTimeout(later); }
     if (mine !== turn || !box) { if (b instanceof Blob) void eng.close(which); return; }
-    if (b instanceof HTMLImageElement) {
+    if (!(b instanceof Blob)) {
       const zin = ibtn("plus", "Zoom in", () => {}), zout = ibtn("minus", "Zoom out", () => {}), fit = btn("Fit", () => {}, "subtle compact");
       fit.title = "Fit to the screen";
       put(h("div", { class: "media-tools", role: "group", "aria-label": "Photo zoom" }, zout, fit, zin));

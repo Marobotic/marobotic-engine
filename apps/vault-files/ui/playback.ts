@@ -76,10 +76,11 @@ export async function connectMedia(preview: Preview): Promise<{ url: string; clo
 
 /**
  * One picture in the stage, zoomed and moved by PhotoSwipe. Of its gallery nothing is used: the neighbours would have to be
- * downloaded and opened, and the stage also shows films. `image` is loaded: it gives the size. `tap`: one tap, or one
+ * downloaded and opened, and the stage also shows films. `image` is known to load here. `tap`: one tap, or one
  * click, that turns out not to be the first of two. `drawn`: the picture is on the screen. `carry` moves it, before a pinch.
  */
-export function zoomPhoto(stage: HTMLElement, image: HTMLImageElement, zoomIn: HTMLButtonElement, zoomOut: HTMLButtonElement, reset: HTMLButtonElement, tap: () => void, drawn: () => void) {
+export type Photo = { src: string; alt: string; width: number; height: number };
+export function zoomPhoto(stage: HTMLElement, image: Photo, zoomIn: HTMLButtonElement, zoomOut: HTMLButtonElement, reset: HTMLButtonElement, tap: () => void, drawn: () => void) {
   let photo: PhotoSwipe | undefined, gone = false, one = 0, click = { at: 0, x: 0, y: 0 };
   const level = () => { const s = photo?.currSlide; return s ? s.currZoomLevel / s.zoomLevels.initial : 1; };
   const zoom = (to: number, at?: Point, ms: number | false = 250) => photo?.currSlide?.zoomTo(to * photo.currSlide.zoomLevels.initial, at, ms);
@@ -101,7 +102,7 @@ export function zoomPhoto(stage: HTMLElement, image: HTMLImageElement, zoomIn: H
   const start = () => {
     if (gone || photo) return;
     photo = new PhotoSwipe({
-      dataSource: [{ src: image.src, alt: image.alt, width: image.naturalWidth || stage.clientWidth, height: image.naturalHeight || stage.clientHeight }],
+      dataSource: [{ ...image }],
       appendToEl: stage, getViewportSizeFn: () => ({ x: stage.clientWidth, y: stage.clientHeight }),
       showHideAnimationType: "none", bgOpacity: 1, loop: false, allowPanToNext: false, pinchToClose: false, closeOnVerticalDrag: false,
       trapFocus: false, returnFocus: false, escKey: false, arrowKeys: false, arrowPrev: false, arrowNext: false, zoom: false, close: false, counter: false,

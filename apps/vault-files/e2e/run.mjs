@@ -179,7 +179,7 @@ async function swipes() {
   for (let n = 1; n <= 5; n++) await said(a, `P${n}.png`, /Online only/);
   const title = (n) => a.locator(".page.media h1", { hasText: `P${n}.png` }).waitFor(), drawn = (n) => a.waitForFunction((n) => { const i = document.querySelector(".stage img.pswp__img"); return i?.alt === `P${n}.png` && i.naturalWidth === 1200 && !document.querySelector(".stage > .beside"); }, n);
   // every frame, whether a picture is in the stage at all
-  await a.evaluate(() => { globalThis.empty = 0; globalThis.frames = 0; const look = () => { if (document.querySelector(".page.media") && globalThis.watch) { frames++; if (![...document.querySelectorAll(".stage :is(.beside img, img.pswp__img)")].some((i) => i.complete && i.naturalWidth)) empty++; } requestAnimationFrame(look); }; look(); });
+  await a.evaluate(() => { globalThis.empty = 0; globalThis.frames = 0; const look = () => { if (document.querySelector(".page.media") && globalThis.watch) { frames++; if (![...document.querySelectorAll(".stage :is(.beside img, .beside canvas, img.pswp__img)")].some((i) => i.tagName === "CANVAS" || i.complete && i.naturalWidth)) empty++; } requestAnimationFrame(look); }; look(); });
   const here = async (n) => { for (let t = 0; !/On this device/.test(await card(a, `P${n}.png`).locator("small").textContent()); t++) { assert.ok(t < 60, `P${n} is loaded ahead`); await a.waitForTimeout(100); } };
   await enter(a, "P2.png"); await title(2); await drawn(2); await here(3); await here(1); await a.waitForTimeout(400);
   assert.match(await card(a, "P4.png").locator("small").textContent(), /Online only/, "only the ones beside it"); step("the one after and the one before are loaded while a photo is open");
@@ -189,7 +189,7 @@ async function swipes() {
     const drag = async (by, steps = 10) => { await touch("touchStart", [195, 400]); for (let n = 1; n <= steps; n++) { await touch("touchMove", [195 + (by * n) / steps, 400]); await a.waitForTimeout(16); } };
     const left = (s) => a.evaluate((s) => Math.round(document.querySelector(s).getBoundingClientRect().left), s);
     await drag(-60); await a.waitForTimeout(150); assert.ok(Math.abs(await left(".stage .pswp") + 52) <= 1, `it goes with the finger: ${await left(".stage .pswp")}`); await touch("touchEnd"); await a.waitForTimeout(400); assert.equal(await left(".stage .pswp"), 0); await title(2); assert.equal(await a.locator(".beside").count(), 0);
-    await drag(-170); await a.waitForTimeout(60); assert.ok(Math.abs(await left(".stage .beside") - (390 + 24 - 162)) <= 1, "the next one right behind it"); assert.equal(await a.evaluate(() => document.querySelector(".beside img").naturalWidth), 1200, "the whole picture, not the small one"); await shot(a, "40-swipe"); await touch("touchEnd");
+    await drag(-170); await a.waitForTimeout(60); assert.ok(Math.abs(await left(".stage .beside") - (390 + 24 - 162)) <= 1, "the next one right behind it"); assert.ok(await a.evaluate(() => document.querySelector(".beside canvas").width >= 390), "the picture itself, not the small one"); await shot(a, "40-swipe"); await touch("touchEnd");
     const t = Date.now(); await title(3); await drawn(3); step(`a swipe: it goes with the finger and the next photo is there ${Date.now() - t} ms after letting go, with no line`);
     await drag(60, 3); await touch("touchEnd"); await title(2); await drawn(2); step("a short quick one is enough, back too");
     await drag(40, 4); await touch("touchMove", [235, 400]); await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 235, y: 400, id: 0 }, { x: 295, y: 400, id: 1 }] }); for (let n = 1; n <= 12; n++) { await touch("touchMove", [235 - n * 5, 400], [295 + n * 5, 400]); await a.waitForTimeout(16); } await touch("touchEnd"); await a.waitForTimeout(500);
@@ -388,7 +388,7 @@ try {
     if (made.webm) {   // one finger comes down on the arrow; then a swipe
       const arrow = await b.locator(".stage .side").first().boundingBox(), ax = arrow.x + arrow.width / 2, ay = arrow.y + arrow.height / 2, in1 = ax > 195 ? -1 : 1;
       await touch("touchStart", [ax, ay]); await pinch("also from an arrow", [[ax, ay], [ax + in1 * 60, ay]], [[ax, ay], [ax + in1 * 120, ay]], 40); await touch("touchEnd", [ax, ay]); await touch("touchEnd"); await b.waitForTimeout(500); await whole();
-      await touch("touchStart", [195, 600]); await move([[195, 600]], [[195 + in1 * 120, 600]], 5); await touch("touchEnd"); await b.locator(".stage .player").waitFor(); await b.waitForTimeout(300);
+      await touch("touchStart", [195, 600]); await move([[195, 600]], [[195 + in1 * 120, 600]], 5); await touch("touchEnd"); await b.waitForFunction(() => document.querySelector(".stage .player video")?.currentTime > 0.2); await b.waitForTimeout(200); step("a film that was loaded ahead plays after a swipe");
       await b.locator(".stage .side").first().click(); await b.locator(".stage img.pswp__img").waitFor();
     }
     step("fingers zoom where they are and move the picture");
