@@ -3,7 +3,7 @@ import { ApiError, Offline } from "./api.ts";
 import { engine, type Engine } from "./engine.ts";
 import type { NativeUpload } from "../ui/native-upload.ts";
 
-const post = (m: unknown) => (self as unknown as { postMessage(m: unknown): void }).postMessage(m);
+const post = (m: unknown, give: Transferable[] = []) => (self as unknown as { postMessage(m: unknown, give: Transferable[]): void }).postMessage(m, give);
 const pending = new Map<number, [(v: unknown) => void, (e: Error) => void]>();
 let serial = 0;
 const native = ((op, ...args) => new Promise((ok, no) => {
@@ -19,7 +19,7 @@ addEventListener("message", async (ev: MessageEvent<{ id: number; name: keyof En
     return;
   }
   const { id, name, args } = ev.data;
-  try { const ok = await e[name]!(...args); if (CHANGES.has(name)) e.flush!(); post({ id, ok }); }
+  try { const ok = await e[name]!(...args); if (CHANGES.has(name)) e.flush!(); post({ id, ok }, ok instanceof ImageBitmap ? [ok] : []); }
   catch (x) { post({ id, error: (x as Error).message || String(x), offline: x instanceof Offline, status: x instanceof ApiError ? x.status : 0 }); }
 });
 addEventListener("online", () => { void e.refresh!(); });

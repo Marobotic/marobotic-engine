@@ -510,6 +510,12 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
     rename: (id: string, name: string) => change(id, { name }),
     folder: (name: string, inside?: string) => add(new Blob([]), { name: freeName(name, inside, true, namesIn(inside)), type: "", dir: true, in: inside }, null),
     async remove(ids: string[]) { for (const i of withInside(ids)) await remove(i.id); void refresh(); },
+    /** A photo no bigger than that, drawn here: a camera's takes long enough to hold up a finger on the screen. */
+    async fit(photo: Blob, w: number, h: number): Promise<ImageBitmap> {
+      const all = await createImageBitmap(photo), k = Math.min(1, w / all.width, h / all.height);
+      if (k === 1) return all;
+      try { return await createImageBitmap(all, { resizeWidth: Math.ceil(all.width * k), resizeHeight: Math.ceil(all.height * k), resizeQuality: "high" }); } finally { all.close(); }
+    },
     download: (id: string) => download(id),
     drop, pause,
     async dropAll() { for (const id of [...here.keys()]) if (!jobs.has(id)) { downs.get(id)?.stop.abort(); await downs.get(id)?.done.catch(() => {}); here.delete(id); await store.wipe("sealed", id); } say(); },

@@ -800,14 +800,18 @@ function viewer(id: string) {
     const n: Near = { free: () => { gone = true; drop(); drop = () => {}; } }, left = (close: () => void) => { if (gone || !box) { close(); throw new Error("stopped"); } drop = close; };
     near.set(i.id, n);
     if (kindOf(i) === "image") n.img = (async () => {
-      const src = URL.createObjectURL(await eng.view(i.id)), image = h("img", {});
+      const file = await eng.view(i.id), src = URL.createObjectURL(file), image = h("img", {});
       left(() => { URL.revokeObjectURL(src); void eng.close(i.id); });
       await new Promise<void>((ok, no) => { image.onload = () => ok(); image.onerror = () => no(new Broken()); image.src = src; });
       const width = image.naturalWidth || stage.clientWidth, height = image.naturalHeight || stage.clientHeight;
-      n.drawn = image.decode().then(() => {
-        const k = Math.min(1, Math.min(stage.clientWidth / width, stage.clientHeight / height) * Math.min(3, devicePixelRatio)), c = h("canvas", { width: String(Math.ceil(width * k)), height: String(Math.ceil(height * k)) }), x = c.getContext("2d")!;
-        x.imageSmoothingQuality = "high"; x.drawImage(image, 0, 0, c.width, c.height); if (!gone) n.is = c;
-      }).catch(() => {});
+      n.drawn = (async () => {
+        const fine = Math.min(3, devicePixelRatio), w = stage.clientWidth * fine, high = stage.clientHeight * fine, k = Math.min(1, w / width, high / height), c = h("canvas", {});
+        try { const small = await eng.fit(file, w, high); c.width = small.width; c.height = small.height; c.getContext("bitmaprenderer")!.transferFromImageBitmap(small); }
+        catch {   // a kind only the page can draw
+          await image.decode(); c.width = Math.ceil(width * k); c.height = Math.ceil(height * k); c.getContext("2d")!.drawImage(image, 0, 0, c.width, c.height);
+        }
+        if (!gone) n.is = c;
+      })().catch(() => {});
       return { src, alt: i.name, width, height };
     })();
     else n.film = (async () => {
@@ -882,7 +886,8 @@ function viewer(id: string) {
     const t = touch; touch = null;
     if (!t?.on) return;
     const from = t.was.find(([at]) => e.timeStamp - at < 100), last = t.was.at(-1)!, fast = from && last[0] > from[0] ? (last[1] - from[1]) / (last[0] - from[0]) : 0;
-    if (next && e.type === "touchend" && (Math.abs(t.dx) > stage.clientWidth / 4 ? fast * t.dx >= 0 || Math.abs(fast) < 0.3 : Math.abs(fast) > 0.4 && fast * t.dx > 0)) over(); else back();
+    // far enough, or a quick one. A phone that is busy may cut the touch off: far enough counts then too
+    if (next && (Math.abs(t.dx) > stage.clientWidth / 4 ? fast * t.dx >= 0 || Math.abs(fast) < 0.3 : e.type === "touchend" && Math.abs(fast) > 0.4 && fast * t.dx > 0)) over(); else back();
   };
   stage.addEventListener("touchend", lift); stage.addEventListener("touchcancel", lift);
   // A second finger makes it a pinch, from where the first has taken the picture. Before PhotoSwipe hears of it.
