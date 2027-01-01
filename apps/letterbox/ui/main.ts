@@ -3,6 +3,8 @@
 // has multi-select; the reader; compose with attachments and a From picker; Settings adds and removes
 // mailboxes. Talks to server/server.ts (relative URLs on the web, marobotic.dev/letterbox in the app).
 import type { Folder, Summary, Message, Upload, ProviderId as Provider } from "../server/mail.ts";
+import { classifyMail, defaultCategories, PRIMARY_TAB, ALL_TAB, type CategoryTab, type UserCategories } from "../server/categories.ts";
+import type { SubscriptionService } from "../server/unsubscribe.ts";
 import * as platform from "./platform.ts";
 import { appShell } from "../../../packages/ui/app-shell.ts";
 import { drawIcons, figure, icon, label, mark } from "./icons.ts";
@@ -26,11 +28,15 @@ const ICONS: Record<string, string> = {
 // Each mailbox's colour, by its place in the person's list (the server hands out 0-5).
 const COLORS = ["var(--accent)", "var(--teal)", "var(--gold)", "var(--orange)", "#8E6BBF", "var(--grey)"];
 // Not real folders: lists drawn from every folder of the mailboxes shown.
-const INBOX: Folder = { id: "p:/Inbox", name: "Inbox", type: "Inbox", path: "/Inbox" };   // until the folders load
+const ALL_MAIL: Folder = { id: "all", name: "All mail", type: "All", path: "" };        // every folder but Spam and Trash
 const UNREAD: Folder = { id: "unread", name: "Unread", type: "Unread", path: "" };      // every folder but Spam and Trash
 const IMPORTANT: Folder = { id: "important", name: "Important", type: "Important", path: "" };
 const SEARCH: Folder = { id: "search", name: "Search", type: "Search", path: "" };
-const MIXED = new Set([UNREAD, IMPORTANT, SEARCH]);   // lists whose mail comes from many folders
+const UNSUBSCRIBE: Folder = { id: "unsubscribe", name: "Unsubscribe", type: "Unsubscribe", path: "" };
+const MIXED = new Set([ALL_MAIL, UNREAD, IMPORTANT, SEARCH]);   // lists whose mail comes from many folders
+const TABBED = new Set([ALL_MAIL, UNREAD]);                     // views that split mail into category tabs
+const HIDDEN_FOLDERS = new Set(["Templates", "Snoozed", "Outbox"]);
+const MORE_FOLDERS_KEY = "letterbox.moreFolders";
 const SENT_LIKE = new Set(["Sent", "Drafts", "Outbox", "Templates"]);
 const ALL = "all";
 
@@ -102,8 +108,9 @@ $("drawer-scrim").onclick = closeMobileDrawer;
     if (!phoneLayout.matches || e.touches.length !== 1 || $("app").hidden) return;
     const target = e.target as Element;
     wasOpen = isOpen();
-    // Closed: only from the mail list (not a letter, Settings or Compose on top). Open: the drawer or its shade.
-    if (wasOpen ? !(side.contains(target) || target === scrim) : (!$("listview").contains(target) || !$("reader").hidden || !$("settings").hidden)) return;
+    // Closed: only from the mail list or Unsubscribe view (not a letter, Settings or Compose on top). Open: the drawer or its shade.
+    const onList = $("listview").contains(target) || $("unsubview").contains(target);
+    if (wasOpen ? !(side.contains(target) || target === scrim) : (!onList || !$("reader").hidden || !$("settings").hidden)) return;
     if (!wasOpen && !$("composer").hidden) return;
     const t = e.touches[0]!;
     x0 = lastX = t.clientX; y0 = t.clientY; t0 = lastT = e.timeStamp; speed = 0;
@@ -156,7 +163,11 @@ const state = {
   folders: new Map<string, Folder[]>(),          // each mailbox's own folders
   folderErrors: new Map<string, string>(),
   account: ALL,                                  // the mailbox the current folder is in, or all of them
-  current: INBOX,
+  current: ALL_MAIL,
+  categories: defaultCategories() as UserCategories,
+  category: PRIMARY_TAB,
+  moreFolders: (() => { try { return localStorage.getItem(MORE_FOLDERS_KEY) === "1"; } catch { return false; } })(),
+  unreadList: [] as Mail[],                      // latest unread page for live tab unread badges
   messages: [] as Mail[],
   next: null as string | null,
   loading: false,
@@ -166,7 +177,18 @@ const state = {
   anchor: -1,                                    // the last row clicked, for shift-click ranges
   open: null as Mail | null,
   query: "",
-  before: { account: ALL, folder: INBOX },       // where a search was started from, for clearing it
+  before: { account: ALL, folder: ALL_MAIL },    // where a search was started from, for clearing it
+  unsub: {
+    services: [] as SubscriptionService[],
+    errors: [] as { account: string; email: string; error: string }[],
+    loading: false,
+    loaded: false,
+    account: ALL,
+    query: "",
+    selected: new Set<string>(),
+    busy: new Set<string>(),
+    manualLinks: [] as { account: string; sender: string; name: string; url: string }[],
+  },
 };
 const keyOf = (m: Pick<Mail, "account" | "id">) => `${m.account}:${m.id}`;
 const accountOf = (id: string) => state.accounts.find((a) => a.id === id);
@@ -315,6 +337,7 @@ function showGate(message = "", mode: GateMode = "signin") {
   $("app").hidden = true;
   $("composer").hidden = true;
   $("settings").hidden = true;
+  $("tab-modal").hidden = true;
   $("gate").hidden = false;
   const create = mode === "create", forgot = mode === "forgot";
   $("gate-switch").hidden = forgot;
@@ -421,7 +444,14 @@ async function loadAccounts() {
   state.canAdd = me.canAdd;
   state.providers = me.providers ?? (me.canAdd ? ["zoho"] : []);
   $("email").textContent = me.email;
-  const got = await api<{ account: string; folders?: Folder[]; error?: string }[]>("api/folders");
+  const [got, cats] = await Promise.all([
+    api<{ account: string; folders?: Folder[]; error?: string }[]>("api/folders"),
+    api<UserCategories>("api/categories").catch(() => defaultCategories()),
+  ]);
+  state.categories = cats;
+  if (state.category !== PRIMARY_TAB && state.category !== ALL_TAB && !cats.tabs.some((t) => t.id === state.category)) {
+    state.category = PRIMARY_TAB;
+  }
   state.folders.clear();
   state.folderErrors.clear();
   for (const f of got) {
@@ -601,7 +631,9 @@ async function removeAccount(a: Account) {
   try {
     await post("api/accounts/remove", { id: a.id });
     toast(`Removed ${a.email}`);
-    if (state.account === a.id) { state.account = ALL; state.current = INBOX; }
+    if (state.account === a.id) { state.account = ALL; state.current = ALL_MAIL; }
+    if (state.unsub.account === a.id) state.unsub.account = ALL;
+    state.unsub.loaded = false;
     await refreshAll();
   } catch (e) {
     toast(`Couldn't remove it: ${(e as Error).message}`);
@@ -611,7 +643,8 @@ async function removeAccount(a: Account) {
 async function refreshAll() {
   await loadAccounts();
   showMain();
-  openFolder(state.current);
+  if (state.current === UNSUBSCRIBE) void openUnsubscribe(true);
+  else openFolder(state.current);
   countUnread();
   countImportant();
   void countSpam();
@@ -871,13 +904,13 @@ function visibleFolders(): Folder[] {
   const seen = new Map<string, Folder>();
   for (const id of from) {
     for (const f of state.folders.get(id) ?? []) {
+      if (HIDDEN_FOLDERS.has(f.type)) continue;
       const pf = pathFolder(f);
       if (!seen.has(pf.id.toLowerCase())) seen.set(pf.id.toLowerCase(), pf);
     }
   }
   return [...seen.values()];
 }
-const inboxFolder = () => visibleFolders().find((f) => f.type === "Inbox" && (f.path || "").toLowerCase() === "/inbox") ?? INBOX;
 
 // Unread, important and spam, counted per mailbox from one page of up to 200 over all of them (past that, 200+).
 type Tally = "unread" | "important" | "spam";
@@ -909,8 +942,12 @@ function bump(kind: Tally, list: Pick<Mail, "account" | "id">[], delta: 1 | -1) 
 function navRow(f: Folder, pic: string, sub = false, iconCls = "") {
   const row = el("div", "m-nav" + (sub ? " sub" : "") + (f.id.toLowerCase() === state.current.id.toLowerCase() ? " current" : ""));
   row.append(icon(pic, iconCls), el("span", "name", f.name));
-  row.onclick = () => { closeMobileDrawer(); openFolder(f); };
-  if (f !== IMPORTANT) row.oncontextmenu = (e) => openFolderMenu(e, f, row);
+  row.onclick = () => {
+    closeMobileDrawer();
+    if (f === UNSUBSCRIBE) void openUnsubscribe(false);
+    else openFolder(f);
+  };
+  if (f !== IMPORTANT && f !== UNSUBSCRIBE) row.oncontextmenu = (e) => openFolderMenu(e, f, row);
   if (f === UNREAD) dropZone(row, "unread");
   else if (f === IMPORTANT) dropZone(row, "important");
   else if (f.type === "Trash" && !sub) dropZone(row, "delete");
@@ -966,32 +1003,66 @@ function renderFolders() {
   nav.replaceChildren();
   if (!state.accounts.length) return;
   nav.append(accountPicker(), el("div", "nav-sep"));
+  const allMail = navRow(ALL_MAIL, "inbox");
   const unread = navRow(UNREAD, "mail");
   const u = badge("unread");
   if (u) unread.append(el("span", "badge", u));
   const important = navRow(IMPORTANT, "star", false, "gold fill");
   const i = badge("important");
   if (i) important.append(el("span", "badge gold", i));
-  nav.append(unread, important, el("div", "nav-sep"));
+  nav.append(allMail, unread, important, el("div", "nav-sep"));
+
+  const unsub = navRow(UNSUBSCRIBE, "bell-off");
+  const activeSubs = state.unsub.loaded
+    ? state.unsub.services.filter((s) => (state.account === ALL || s.account === state.account) && (!s.unsubscribedAt || s.stillEmailing)).length
+    : 0;
+  if (activeSubs) unsub.append(el("span", "badge", String(activeSubs)));
+  nav.append(unsub);
+
   const err = state.account !== ALL ? state.folderErrors.get(state.account) : null;
   if (err) {
     const bad = el("div", "acct-err", err);
     bad.onclick = openSettings;
     nav.append(bad);
   }
-  for (const f of visibleFolders()) {
-    const sub = (f.path || "").split("/").filter(Boolean).length > 1;   // /Inbox/Receipts is a sub folder
-    const row = navRow(f, sub ? "folder" : ICONS[f.type] ?? "folder", sub);
-    const n = f.type === "Spam" && !sub ? badge("spam") : null;
-    if (n) row.append(el("span", "badge", n));
-    nav.append(row);
+
+  const extras = visibleFolders();
+  if (extras.length) {
+    const inExtra = extras.some((f) => f.id.toLowerCase() === state.current.id.toLowerCase());
+    const showExtras = state.moreFolders || inExtra;
+    nav.append(el("div", "nav-sep"));
+    const toggle = el("button", "m-nav nav-more");
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", String(showExtras));
+    toggle.append(icon(showExtras ? "down" : "right"), el("span", "name", showExtras ? "Less" : "More folders"));
+    toggle.onclick = () => {
+      state.moreFolders = !showExtras;
+      try { localStorage.setItem(MORE_FOLDERS_KEY, state.moreFolders ? "1" : "0"); } catch { /* private mode */ }
+      renderFolders();
+    };
+    nav.append(toggle);
+    if (showExtras) {
+      for (const f of extras) {
+        const sub = (f.path || "").split("/").filter(Boolean).length > 1;   // /Inbox/Receipts is a sub folder
+        const row = navRow(f, sub ? "folder" : ICONS[f.type] ?? "folder", sub);
+        const n = f.type === "Spam" && !sub ? badge("spam") : null;
+        if (n) row.append(el("span", "badge", n));
+        nav.append(row);
+      }
+    }
   }
 }
-/** Shows one mailbox (or all): the same folder when it has one, else its Inbox. */
+/** Shows one mailbox (or all): the same view when available, else All mail. */
 function pickAccount(id: string) {
   state.account = id;
+  if (state.current === UNSUBSCRIBE) {
+    state.unsub.account = id;
+    renderFolders();
+    renderUnsubscribe();
+    return;
+  }
   const keep = MIXED.has(state.current) || visibleFolders().some((f) => f.id.toLowerCase() === state.current.id.toLowerCase());
-  openFolder(keep ? state.current : inboxFolder());
+  openFolder(keep ? state.current : ALL_MAIL);
 }
 function notifyNewMail(all: Mail[]) {
   if (platform.onAndroid()) return;   // the phone apps (Android, iPhone): the server's push shows them there
@@ -1021,8 +1092,10 @@ async function countUnread(refreshList = true) {
   try {
     const page = (await api<Page>(`api/messages?${qs({ account: ALL, folder: "unread", limit: "200" })}`)).messages;
     if (folderOperation || seq !== unreadCountSeq) return;
+    state.unreadList = page;
     tally("unread", page);
     renderFolders();
+    renderCategoryTabs();
     platform.setBadge(page.length);
     if (seenUnread === null) {
       seenUnread = new Set(page.map(keyOf));
@@ -1032,7 +1105,7 @@ async function countUnread(refreshList = true) {
     for (const m of page) seenUnread.add(keyOf(m));
     if (fresh.length) {
       notifyNewMail(fresh);
-      if (refreshList && $("reader").hidden && !state.selected.size && !state.loading && state.current !== SEARCH && state.messages.length <= PAGE && $("list").scrollTop <= 40) {
+      if (refreshList && $("reader").hidden && $("unsubview").hidden && !state.selected.size && !state.loading && state.current !== SEARCH && state.messages.length <= PAGE && $("list").scrollTop <= 40) {
         load(true, true);
       }
     }
@@ -1065,6 +1138,7 @@ function openFolder(f: Folder) {
   if (state.account !== ALL && !accountOf(state.account)) state.account = ALL;
   state.current = f;
   state.selected.clear();
+  $("unsubview").hidden = true;
   if (f !== SEARCH) { state.query = ""; $<HTMLInputElement>("q").value = ""; }
   $("q-clear").hidden = f !== SEARCH;
   const where = state.account !== ALL && state.accounts.length > 1 ? accountOf(state.account)?.email ?? "" : "";
@@ -1072,8 +1146,699 @@ function openFolder(f: Folder) {
   closeContextMenu();
   closeReader();
   renderFolders();
+  renderCategoryTabs();
   load(true);
 }
+
+// ---------- category tabs: Primary, April, GitHub, Promotions, custom tabs, All ----------
+function tabLabel(id: string): string {
+  if (id === PRIMARY_TAB) return "Primary";
+  if (id === ALL_TAB) return "All";
+  return state.categories.tabs.find((t) => t.id === id)?.name ?? id;
+}
+
+function categoryUnreadCounts(): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const m of state.unreadList) {
+    if (state.account !== ALL && m.account !== state.account) continue;
+    const cat = classifyMail(m, state.categories);
+    out.set(cat, (out.get(cat) ?? 0) + 1);
+  }
+  return out;
+}
+
+function renderCategoryTabs() {
+  const bar = $("cat-tabs");
+  const show = state.accounts.length > 0 && TABBED.has(state.current);
+  bar.hidden = !show;
+  if (!show) return;
+  const unreadByTab = categoryUnreadCounts();
+  const totalUnread = [...unreadByTab.values()].reduce((a, b) => a + b, 0);
+  const items: { id: string; name: string; count: number; editable: boolean }[] = [
+    { id: PRIMARY_TAB, name: "Primary", count: unreadByTab.get(PRIMARY_TAB) ?? 0, editable: false },
+    ...state.categories.tabs.map((t) => ({ id: t.id, name: t.name, count: unreadByTab.get(t.id) ?? 0, editable: true })),
+    { id: ALL_TAB, name: "All", count: totalUnread, editable: false },
+  ];
+  const nodes: HTMLElement[] = items.map((item) => {
+    const active = state.category === item.id;
+    const btn = el("button", "cat-tab" + (active ? " on" : ""));
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", String(active));
+    btn.append(el("span", null, item.name));
+    if (item.count > 0 && item.id !== ALL_TAB) btn.append(el("span", "tab-count", String(item.count)));
+    btn.onclick = () => {
+      if (state.category === item.id) return;
+      state.category = item.id;
+      state.selected.clear();
+      $("list").scrollTop = 0;
+      renderCategoryTabs();
+      load(true);
+    };
+    if (item.editable) {
+      btn.oncontextmenu = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropContextMenu();
+        const menu = $("ctx");
+        menu.replaceChildren(
+          el("div", "t", item.name),
+          ctxItem("edit", `Edit "${item.name}"`, () => openTabModal(item.id)),
+          el("div", "sep"),
+          ctxItem("trash", `Delete "${item.name}"`, () => void deleteCategoryTab(item.id, item.name), "danger"),
+        );
+        placeMenu(menu, e);
+      };
+    }
+    return btn;
+  });
+  const add = el("button", "cat-tab-add");
+  add.type = "button";
+  add.append(icon("plus"));
+  add.title = "Add or edit category tabs";
+  add.setAttribute("aria-label", "Add or edit category tabs");
+  add.onclick = () => openTabModal();
+  nodes.push(add);
+  bar.replaceChildren(...nodes);
+}
+
+async function deleteCategoryTab(id: string, name: string) {
+  if (!(await ask({ title: `Delete "${name}" tab?`, text: "Its messages stay in your mail and move back to Primary or the next matching tab.", ok: "Delete tab", danger: true }))) return;
+  try {
+    const next: UserCategories = {
+      tabs: state.categories.tabs.filter((t) => t.id !== id),
+      primarySenders: [...state.categories.primarySenders],
+    };
+    state.categories = await post<UserCategories>("api/categories", next);
+    if (state.category === id) state.category = PRIMARY_TAB;
+    renderCategoryTabs();
+    if (TABBED.has(state.current)) load(true);
+    toast(`Deleted "${name}" tab`);
+  } catch (e) {
+    toast(`Couldn't delete tab: ${(e as Error).message}`);
+  }
+}
+
+async function moveSendersToTab(senders: string[], targetTabId: string) {
+  const unique = [...new Set(senders.map((s) => s.trim().toLowerCase()).filter(Boolean))];
+  if (!unique.length) return;
+  try {
+    for (const sender of unique) {
+      state.categories = await post<UserCategories>("api/categories", { action: "move", sender, tab: targetTabId });
+    }
+    const targetName = tabLabel(targetTabId);
+    renderCategoryTabs();
+    if (TABBED.has(state.current) && state.category !== ALL_TAB && state.category !== targetTabId) {
+      const moved = new Set(unique);
+      state.messages = state.messages.filter((m) => !moved.has((m.fromAddress || "").trim().toLowerCase()));
+      renderList();
+    } else if (TABBED.has(state.current)) {
+      load(true, true);
+    }
+    toast(unique.length === 1 ? `Moved ${unique[0]} to ${targetName}` : `Moved ${unique.length} senders to ${targetName}`);
+  } catch (e) {
+    toast(`Couldn't update tab rules: ${(e as Error).message}`);
+  }
+}
+
+// ---------- category tab editor modal ----------
+let tabDraft: UserCategories = defaultCategories();
+let editingTabIdx = 0; // -1 means adding a new tab
+const splitRuleList = (s: string) => s.split(/[\n,]/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+
+function syncEditorFromInputs(): boolean {
+  const name = $<HTMLInputElement>("tab-name").value.trim();
+  const senders = splitRuleList($<HTMLTextAreaElement>("tab-senders").value);
+  const subjects = splitRuleList($<HTMLTextAreaElement>("tab-subjects").value);
+  const promo = $("tab-promo").classList.contains("on");
+  if (editingTabIdx === -1) {
+    if (!name) return false;
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || `tab-${Date.now()}`;
+    tabDraft.tabs.push({ id, name, senders, subjects, ...(promo ? { promo: true } : {}) });
+    editingTabIdx = tabDraft.tabs.length - 1;
+    return true;
+  }
+  const cur = tabDraft.tabs[editingTabIdx];
+  if (!cur) return true;
+  if (!name) return false;
+  cur.name = name;
+  cur.senders = senders;
+  cur.subjects = subjects;
+  if (promo) cur.promo = true;
+  else delete cur.promo;
+  return true;
+}
+
+function renderTabEditor() {
+  const pick = $("tab-pick");
+  const btns: HTMLElement[] = tabDraft.tabs.map((t, idx) => {
+    const b = el("button", idx === editingTabIdx ? "on" : null, t.name);
+    b.type = "button";
+    b.onclick = () => {
+      if (editingTabIdx >= 0) syncEditorFromInputs();
+      editingTabIdx = idx;
+      renderTabEditor();
+    };
+    return b;
+  });
+  const add = el("button", editingTabIdx === -1 ? "on" : null);
+  add.type = "button";
+  add.append(icon("plus"), document.createTextNode("New tab"));
+  add.onclick = () => {
+    if (editingTabIdx >= 0) syncEditorFromInputs();
+    editingTabIdx = -1;
+    renderTabEditor();
+    $("tab-name").focus();
+  };
+  btns.push(add);
+  pick.replaceChildren(...btns);
+
+  const cur: CategoryTab | null = editingTabIdx >= 0 ? (tabDraft.tabs[editingTabIdx] ?? null) : null;
+  $<HTMLInputElement>("tab-name").value = cur?.name ?? "";
+  $<HTMLTextAreaElement>("tab-senders").value = cur ? cur.senders.join(", ") : "";
+  $<HTMLTextAreaElement>("tab-subjects").value = cur ? cur.subjects.join(", ") : "";
+  const promoOn = Boolean(cur?.promo);
+  const sw = $("tab-promo");
+  sw.classList.toggle("on", promoOn);
+  sw.setAttribute("aria-checked", String(promoOn));
+  $("tab-del").hidden = !cur;
+  $("tab-error").hidden = true;
+
+  const pBox = $("tab-primary-box");
+  pBox.hidden = !tabDraft.primarySenders.length;
+  $("tab-primary-chips").replaceChildren(...tabDraft.primarySenders.map((addr) => {
+    const chip = el("span", "m-chip", addr);
+    const x = el("button", null);
+    x.type = "button";
+    x.append(icon("x"));
+    x.title = `Remove ${addr} from Primary override`;
+    x.setAttribute("aria-label", x.title);
+    x.onclick = () => {
+      tabDraft.primarySenders = tabDraft.primarySenders.filter((s) => s !== addr);
+      renderTabEditor();
+    };
+    chip.append(x);
+    return chip;
+  }));
+}
+
+function openTabModal(focusId?: string) {
+  dropContextMenu();
+  tabDraft = {
+    tabs: state.categories.tabs.map((t) => ({ ...t, senders: [...t.senders], subjects: [...t.subjects] })),
+    primarySenders: [...state.categories.primarySenders],
+  };
+  const idx = focusId ? tabDraft.tabs.findIndex((t) => t.id === focusId) : -1;
+  editingTabIdx = idx >= 0 ? idx : (tabDraft.tabs.length ? 0 : -1);
+  renderTabEditor();
+  $("tab-modal").hidden = false;
+  $("tab-name").focus();
+}
+const closeTabModal = () => { $("tab-modal").hidden = true; };
+
+$("tab-promo").onclick = () => {
+  const sw = $("tab-promo");
+  const next = !sw.classList.contains("on");
+  sw.classList.toggle("on", next);
+  sw.setAttribute("aria-checked", String(next));
+};
+$("tab-close").onclick = closeTabModal;
+$("tab-cancel").onclick = closeTabModal;
+$("tab-modal").onclick = (e) => { if (e.target === $("tab-modal")) closeTabModal(); };
+$("tab-del").onclick = () => {
+  if (editingTabIdx < 0) return;
+  tabDraft.tabs.splice(editingTabIdx, 1);
+  editingTabIdx = tabDraft.tabs.length ? Math.min(editingTabIdx, tabDraft.tabs.length - 1) : -1;
+  renderTabEditor();
+};
+$("tab-reset").onclick = async () => {
+  if (!(await ask({ title: "Reset tabs to defaults?", text: "Restores April, GitHub and Promotions tabs and clears custom rules.", ok: "Reset" }))) return;
+  try {
+    state.categories = await post<UserCategories>("api/categories", { action: "reset" });
+    state.category = PRIMARY_TAB;
+    closeTabModal();
+    renderCategoryTabs();
+    if (TABBED.has(state.current)) load(true);
+    toast("Reset tabs to defaults");
+  } catch (e) {
+    $("tab-error").textContent = (e as Error).message;
+    $("tab-error").hidden = false;
+  }
+};
+$("tab-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("tab-error").hidden = true;
+  if (editingTabIdx === -1 && !$<HTMLInputElement>("tab-name").value.trim() && tabDraft.tabs.length) {
+    // Allow saving after deleting a tab without adding a blank new one.
+  } else if (!syncEditorFromInputs()) {
+    $("tab-error").textContent = "Enter a tab name.";
+    $("tab-error").hidden = false;
+    $("tab-name").focus();
+    return;
+  }
+  const btn = $<HTMLButtonElement>("tab-save");
+  btn.disabled = true;
+  btn.textContent = "Saving…";
+  try {
+    state.categories = await post<UserCategories>("api/categories", tabDraft);
+    if (state.category !== PRIMARY_TAB && state.category !== ALL_TAB && !state.categories.tabs.some((t) => t.id === state.category)) {
+      state.category = PRIMARY_TAB;
+    }
+    closeTabModal();
+    renderCategoryTabs();
+    if (TABBED.has(state.current)) load(true);
+    toast("Category tabs saved");
+  } catch (err) {
+    $("tab-error").textContent = (err as Error).message;
+    $("tab-error").hidden = false;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Save";
+  }
+};
+document.addEventListener("keydown", (e) => {
+  if ($("tab-modal").hidden) return;
+  e.stopImmediatePropagation();
+  if (e.key === "Escape") { e.preventDefault(); closeTabModal(); }
+}, true);
+
+// ---------- unsubscribe view: per-email list of subscribed services ----------
+const unsubKey = (s: Pick<SubscriptionService, "account" | "sender">) => `${s.account}:${s.sender}`;
+const isServiceActive = (s: SubscriptionService) => !s.unsubscribedAt || Boolean(s.stillEmailing);
+
+function visibleSubscriptions(): SubscriptionService[] {
+  const q = state.unsub.query.trim().toLowerCase();
+  return state.unsub.services.filter((s) => {
+    if (state.unsub.account !== ALL && s.account !== state.unsub.account) return false;
+    if (!q) return true;
+    return s.name.toLowerCase().includes(q)
+      || s.sender.toLowerCase().includes(q)
+      || s.domain.toLowerCase().includes(q)
+      || s.latestSubject.toLowerCase().includes(q);
+  });
+}
+
+async function openUnsubscribe(forceRefresh = false) {
+  if (state.account !== ALL && !accountOf(state.account)) state.account = ALL;
+  state.current = UNSUBSCRIBE;
+  state.unsub.account = state.account;
+  closeContextMenu();
+  closeLightbox();
+  state.open = null;
+  $("reader").hidden = true;
+  $("listview").hidden = true;
+  $("unsubview").hidden = false;
+  renderFolders();
+  renderUnsubscribe();
+  if (forceRefresh || !state.unsub.loaded) await loadSubscriptions(forceRefresh);
+}
+
+async function loadSubscriptions(refresh = false) {
+  if (!state.accounts.length || state.unsub.loading) return;
+  state.unsub.loading = true;
+  renderUnsubscribe();
+  sync("Scanning subscriptions…", "var(--faint)");
+  try {
+    const r = await api<{ services: SubscriptionService[]; errors: { account: string; email: string; error: string }[] }>(
+      `api/subscriptions?${qs({ account: ALL, ...(refresh ? { refresh: "1" } : {}) })}`,
+    );
+    state.unsub.services = r.services;
+    state.unsub.errors = r.errors;
+    state.unsub.loaded = true;
+    const validKeys = new Set(r.services.filter(isServiceActive).map(unsubKey));
+    for (const k of state.unsub.selected) if (!validKeys.has(k)) state.unsub.selected.delete(k);
+    synced();
+  } catch (e) {
+    sync("Offline", "var(--orange)");
+    state.unsub.errors = [{ account: "", email: "", error: (e as Error).message }];
+  } finally {
+    state.unsub.loading = false;
+    renderFolders();
+    renderUnsubscribe();
+  }
+}
+
+function renderUnsubAccounts() {
+  const bar = $("u-accounts");
+  const show = state.accounts.length > 1;
+  bar.hidden = !show;
+  if (!show) return;
+  const activeCount = (acctId: string) => state.unsub.services.filter((s) => (acctId === ALL || s.account === acctId) && isServiceActive(s)).length;
+  const makeTab = (id: string, text: string, useDot: boolean) => {
+    const on = state.unsub.account === id;
+    const btn = el("button", "cat-tab" + (on ? " on" : ""));
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", String(on));
+    if (useDot) btn.append(dot(id));
+    btn.append(el("span", null, text));
+    const n = activeCount(id);
+    if (n > 0) btn.append(el("span", "tab-count", String(n)));
+    btn.onclick = () => {
+      state.unsub.account = id;
+      renderUnsubscribe();
+    };
+    return btn;
+  };
+  bar.replaceChildren(
+    makeTab(ALL, "All accounts", false),
+    ...state.accounts.map((a) => makeTab(a.id, a.email, true)),
+  );
+}
+
+function renderUnsubManual() {
+  const box = $("u-manual");
+  const links = state.unsub.manualLinks;
+  box.hidden = !links.length;
+  if (!links.length) return;
+  const head = el("div", "u-manual-head");
+  head.append(el("span", null, `Finish in browser (${links.length})`), el("span", "grow"));
+  const dismiss = el("button", "m-btn subtle compact", "Dismiss");
+  dismiss.type = "button";
+  dismiss.onclick = () => { state.unsub.manualLinks = []; renderUnsubManual(); };
+  head.append(dismiss);
+  const list = el("div", "u-manual-list");
+  for (const item of links) {
+    const btn = el("button", "m-btn compact");
+    btn.type = "button";
+    btn.append(icon("external"), document.createTextNode(item.name));
+    btn.title = `${item.sender} — open unsubscribe page`;
+    btn.onclick = async () => {
+      void platform.openUrl(item.url);
+      await post("api/unsubscribe", {
+        items: [{ account: item.account, sender: item.sender, name: item.name, url: item.url }],
+        markUrlOpened: true,
+      }).catch(() => {});
+      const svc = state.unsub.services.find((s) => s.account === item.account && s.sender === item.sender);
+      if (svc) { svc.unsubscribedAt = Date.now(); svc.unsubscribedMethod = "url"; svc.stillEmailing = false; }
+      state.unsub.manualLinks = state.unsub.manualLinks.filter((x) => !(x.account === item.account && x.sender === item.sender));
+      renderFolders();
+      renderUnsubscribe();
+    };
+    list.append(btn);
+  }
+  box.replaceChildren(head, list);
+}
+
+function unsubRow(s: SubscriptionService): HTMLElement {
+  const key = unsubKey(s);
+  const active = isServiceActive(s);
+  const busy = state.unsub.busy.has(key);
+  const picked = state.unsub.selected.has(key);
+  const row = el("div", "unsub-row" + (!active ? " done" : "") + (picked ? " selected" : ""));
+
+  const box = el("label", "check pick");
+  box.title = active ? "Select service" : "Already unsubscribed";
+  const cb = el("input");
+  cb.type = "checkbox";
+  cb.checked = picked;
+  cb.disabled = !active || busy;
+  box.append(cb, el("span"));
+  cb.onchange = () => {
+    if (cb.checked) state.unsub.selected.add(key);
+    else state.unsub.selected.delete(key);
+    renderUnsubscribe();
+  };
+
+  const info = el("div", "u-info");
+  const head = el("div", "u-head");
+  head.append(el("span", "u-name", s.name));
+  if (s.unsubscribedAt && !s.stillEmailing) {
+    head.append(el("span", "m-chip u-chip-done", "Unsubscribed"));
+  } else {
+    if (s.stillEmailing) head.append(el("span", "m-chip u-chip-warn", "Still emailing"));
+    const mCls = s.method === "one-click" ? "u-chip-auto" : s.method === "mailto" ? "u-chip-mail" : "u-chip-web";
+    const mTxt = s.method === "one-click" ? "One-click" : s.method === "mailto" ? "Email" : "Web link";
+    head.append(el("span", `m-chip ${mCls}`, mTxt));
+  }
+  const meta = el("div", "u-meta", `${s.sender} · ${s.count} ${s.count === 1 ? "email" : "emails"} · Last ${when(s.latestTime)}`);
+  const subj = el("div", "u-subj", s.latestSubject);
+  info.append(head, meta, subj);
+
+  const acts = el("div", "u-acts");
+  const view = el("button", "m-ibtn compact");
+  view.type = "button";
+  view.append(icon("search"));
+  view.title = `View emails from ${s.sender}`;
+  view.setAttribute("aria-label", view.title);
+  view.onclick = () => {
+    state.before = { account: state.account, folder: UNSUBSCRIBE };
+    state.account = s.account;
+    state.query = `from:${s.sender}`;
+    $<HTMLInputElement>("q").value = state.query;
+    openFolder(SEARCH);
+  };
+  acts.append(view);
+
+  if (s.messageIds.length) {
+    const trash = el("button", "m-btn subtle compact danger");
+    trash.type = "button";
+    trash.append(icon("trash"));
+    trash.title = `Move ${s.messageIds.length} recent email${s.messageIds.length === 1 ? "" : "s"} to Trash`;
+    trash.setAttribute("aria-label", trash.title);
+    trash.disabled = busy;
+    trash.onclick = () => void trashSenderMail(s);
+    acts.append(trash);
+  }
+
+  const btn = el("button", active ? (s.method === "url" ? "m-btn compact" : "m-btn primary compact") : "m-btn subtle compact");
+  btn.type = "button";
+  btn.disabled = busy || !active;
+  if (busy) btn.textContent = "Working…";
+  else if (!active) btn.textContent = "Unsubscribed";
+  else if (s.stillEmailing) btn.textContent = "Unsubscribe again";
+  else if (s.method === "url") btn.append(icon("external"), document.createTextNode("Unsubscribe"));
+  else btn.textContent = "Unsubscribe";
+  btn.onclick = () => void unsubscribeServices([s], false, true);
+  acts.append(btn);
+
+  row.append(box, info, acts);
+  return row;
+}
+
+function renderUnsubscribe() {
+  if ($("unsubview").hidden) return;
+  const where = state.unsub.account !== ALL && state.accounts.length > 1 ? accountOf(state.unsub.account)?.email ?? "" : "";
+  for (const id of ["u-title", "mobile-title"]) $(id).replaceChildren("Unsubscribe", ...(where ? [el("span", "detail", where)] : []));
+  renderUnsubAccounts();
+  renderUnsubManual();
+
+  const items = visibleSubscriptions();
+  const active = items.filter(isServiceActive);
+  const doneCount = items.length - active.length;
+  const selectedActive = active.filter((s) => state.unsub.selected.has(unsubKey(s)));
+
+  const allCb = $<HTMLInputElement>("u-all");
+  allCb.disabled = !active.length;
+  allCb.checked = active.length > 0 && selectedActive.length === active.length;
+  allCb.indeterminate = selectedActive.length > 0 && selectedActive.length < active.length;
+
+  const bar = $("u-bar");
+  bar.hidden = !items.length;
+  if (items.length) {
+    bar.replaceChildren();
+    if (selectedActive.length) {
+      bar.append(el("span", "u-stat", `${selectedActive.length} selected`));
+      const go = el("button", "m-btn primary compact", `Unsubscribe (${selectedActive.length})`);
+      go.type = "button";
+      go.onclick = () => void unsubscribeServices(selectedActive, false, false);
+      const goTrash = el("button", "m-btn danger compact", "Unsubscribe & Trash");
+      goTrash.type = "button";
+      goTrash.onclick = () => void unsubscribeServices(selectedActive, true, false);
+      const clear = el("button", "m-ibtn compact");
+      clear.type = "button";
+      clear.append(icon("x"));
+      clear.title = "Clear selection";
+      clear.setAttribute("aria-label", "Clear selection");
+      clear.onclick = () => { state.unsub.selected.clear(); renderUnsubscribe(); };
+      bar.append(go, goTrash, el("span", "grow"), clear);
+    } else {
+      const stat = el("span", "u-stat");
+      stat.append(el("b", null, String(active.length)), document.createTextNode(` active${doneCount ? ` · ${doneCount} unsubscribed` : ""}`));
+      bar.append(stat, el("span", "grow"));
+      if (active.length) {
+        const allBtn = el("button", "m-btn danger compact", `Unsubscribe all (${active.length})`);
+        allBtn.type = "button";
+        allBtn.onclick = () => void unsubscribeServices(active, false, false);
+        bar.append(allBtn);
+      }
+    }
+  }
+
+  const list = $("u-list");
+  list.replaceChildren();
+  if (state.unsub.loading && !state.unsub.loaded) {
+    list.append(el("div", "empty", "Scanning your mailboxes for subscribed services…"));
+    return;
+  }
+  for (const err of state.unsub.errors) {
+    list.append(el("div", "error", err.email ? `${err.email}: ${err.error}` : `Couldn't scan subscriptions: ${err.error}`));
+  }
+  if (!items.length) {
+    list.append(el("div", "empty", state.unsub.query.trim()
+      ? `No services match "${state.unsub.query.trim()}".`
+      : "No subscribed services found in recent mail."));
+    return;
+  }
+
+  const grouped = state.unsub.account === ALL && state.accounts.length > 1;
+  if (!grouped) {
+    for (const s of items) list.append(unsubRow(s));
+    return;
+  }
+  const byAccount = new Map<string, SubscriptionService[]>();
+  for (const s of items) byAccount.set(s.account, [...(byAccount.get(s.account) ?? []), s]);
+  for (const a of state.accounts) {
+    const group = byAccount.get(a.id);
+    if (!group?.length) continue;
+    const groupActive = group.filter(isServiceActive);
+    const header = el("div", "u-acct-head");
+    const title = el("div", "m-section");
+    title.append(dot(a.id), el("span", null, `${a.email} · ${groupActive.length} active`));
+    header.append(title);
+    if (groupActive.length) {
+      const btn = el("button", "m-btn subtle compact danger", `Unsubscribe all (${groupActive.length})`);
+      btn.type = "button";
+      btn.onclick = () => void unsubscribeServices(groupActive, false, false);
+      header.append(btn);
+    }
+    list.append(header);
+    for (const s of group) list.append(unsubRow(s));
+  }
+}
+
+async function unsubscribeServices(list: SubscriptionService[], trashExisting: boolean, single: boolean) {
+  if (!list.length) return;
+  const autoCount = list.filter((s) => s.method === "one-click" || s.method === "mailto").length;
+  const webCount = list.length - autoCount;
+  if (!single || trashExisting) {
+    const details: string[] = [];
+    if (autoCount) details.push(`${autoCount} will unsubscribe automatically.`);
+    if (webCount) details.push(`${webCount} need a browser link to finish.`);
+    if (trashExisting) details.push("Recent emails from automatically unsubscribed senders will move to Trash.");
+    if (!(await ask({
+      title: list.length === 1 ? `Unsubscribe from ${list[0]!.name}?` : `Unsubscribe from ${list.length} services?`,
+      text: details.join(" "),
+      ok: trashExisting ? "Unsubscribe & Trash" : list.length === 1 ? "Unsubscribe" : `Unsubscribe (${list.length})`,
+      danger: trashExisting || list.length > 1,
+    }))) return;
+  }
+
+  for (const s of list) state.unsub.busy.add(unsubKey(s));
+  renderUnsubscribe();
+  sync("Unsubscribing…", "var(--faint)");
+  try {
+    const r = await post<{
+      results: { account: string; sender: string; status: "unsubscribed" | "open" | "failed"; method?: "one-click" | "mailto" | "url"; url?: string; error?: string; trashed?: number }[];
+    }>("api/unsubscribe", {
+      items: list.map((s) => ({
+        account: s.account,
+        sender: s.sender,
+        name: s.name,
+        sampleId: s.sampleId,
+        sampleFolderId: s.sampleFolderId,
+        oneClick: s.oneClick,
+        url: s.url,
+        mailto: s.mailto,
+        messageIds: s.messageIds,
+      })),
+      trashExisting,
+      markUrlOpened: single,
+    });
+    let done = 0, failed = 0, trashed = 0;
+    const manual: { account: string; sender: string; name: string; url: string }[] = [];
+    for (const res of r.results) {
+      const svc = state.unsub.services.find((s) => s.account === res.account && s.sender === res.sender);
+      const k = unsubKey(res);
+      if (res.status === "unsubscribed") {
+        done++;
+        trashed += res.trashed ?? 0;
+        if (svc) { svc.unsubscribedAt = Date.now(); svc.unsubscribedMethod = res.method ?? "one-click"; svc.stillEmailing = false; }
+        state.unsub.selected.delete(k);
+      } else if (res.status === "open" && res.url) {
+        if (single) {
+          void platform.openUrl(res.url);
+          if (svc) { svc.unsubscribedAt = Date.now(); svc.unsubscribedMethod = "url"; svc.stillEmailing = false; }
+          state.unsub.selected.delete(k);
+          done++;
+        } else {
+          manual.push({ account: res.account, sender: res.sender, name: svc?.name ?? res.sender, url: res.url });
+        }
+      } else {
+        failed++;
+      }
+    }
+    if (manual.length) {
+      const seen = new Set(state.unsub.manualLinks.map((x) => `${x.account}:${x.sender}`));
+      for (const m of manual) if (!seen.has(`${m.account}:${m.sender}`)) state.unsub.manualLinks.push(m);
+    }
+    synced();
+    const parts: string[] = [];
+    if (done) parts.push(single && list[0]!.method === "url" ? `Opened ${list[0]!.name}'s unsubscribe page` : `Unsubscribed from ${done} ${done === 1 ? "service" : "services"}`);
+    if (trashed) parts.push(`trashed ${trashed} mail${trashed === 1 ? "" : "s"}`);
+    if (manual.length) parts.push(`${manual.length} need browser confirmation`);
+    if (failed) parts.push(`${failed} failed`);
+    toast(parts.join(" · ") || "Nothing changed");
+    if (trashed) void countUnread(false);
+  } catch (e) {
+    sync("Offline", "var(--orange)");
+    toast(`Couldn't unsubscribe: ${(e as Error).message}`);
+  } finally {
+    for (const s of list) state.unsub.busy.delete(unsubKey(s));
+    renderFolders();
+    renderUnsubscribe();
+  }
+}
+
+async function trashSenderMail(s: SubscriptionService) {
+  const n = s.messageIds.length;
+  if (!n) return;
+  if (!(await ask({
+    title: `Trash ${n} email${n === 1 ? "" : "s"} from ${s.name}?`,
+    text: "They move to Trash.",
+    ok: "Move to Trash",
+    danger: true,
+  }))) return;
+  const key = unsubKey(s);
+  state.unsub.busy.add(key);
+  renderUnsubscribe();
+  try {
+    await post("api/actions", {
+      action: "delete",
+      items: s.messageIds.map((m) => ({ account: s.account, id: m.id, folder: m.folderId })),
+    });
+    s.messageIds = [];
+    s.count = 0;
+    toast(`Moved ${n} email${n === 1 ? "" : "s"} from ${s.name} to Trash`);
+    void countUnread(false);
+  } catch (e) {
+    toast(`Couldn't trash emails: ${(e as Error).message}`);
+  } finally {
+    state.unsub.busy.delete(key);
+    renderUnsubscribe();
+  }
+}
+
+$<HTMLInputElement>("u-all").onchange = (e) => {
+  const on = (e.target as HTMLInputElement).checked;
+  for (const s of visibleSubscriptions().filter(isServiceActive)) {
+    if (on) state.unsub.selected.add(unsubKey(s));
+    else state.unsub.selected.delete(unsubKey(s));
+  }
+  renderUnsubscribe();
+};
+$("u-refresh").onclick = () => void loadSubscriptions(true);
+$<HTMLInputElement>("u-q").oninput = () => {
+  state.unsub.query = $<HTMLInputElement>("u-q").value;
+  $("u-q-clear").hidden = !state.unsub.query;
+  renderUnsubscribe();
+};
+$("u-q-clear").onclick = () => {
+  state.unsub.query = "";
+  $<HTMLInputElement>("u-q").value = "";
+  $("u-q-clear").hidden = true;
+  renderUnsubscribe();
+};
 
 // ---------- pictures: the marobotic account's own (set here, in Vault or at marobotic.dev/dashboard) ----------
 const CACHE = "https://marobotic.dev/cache";
@@ -1136,11 +1901,21 @@ function renderList() {
   const list = $("list");
   list.replaceChildren();
   if (!state.messages.length) {
-    const none = state.current === UNREAD ? "You're all caught up."
+    const tabName = TABBED.has(state.current) && state.category !== ALL_TAB ? tabLabel(state.category) : "";
+    const none = state.current === UNREAD ? (tabName ? `No unread mail in ${tabName}.` : "You're all caught up.")
+      : state.current === ALL_MAIL ? (tabName ? `No recent mail in ${tabName}.` : "No mail yet.")
       : state.current === IMPORTANT ? "Nothing marked important yet."
       : state.current === SEARCH ? `Nothing matches "${state.query}".`
       : "Nothing in this folder.";
-    list.append(el("div", "empty", state.loading ? "Loading…" : none));
+    const empty = el("div", "empty", state.loading ? "Loading…" : none);
+    if (!state.loading && !state.done && state.next) {
+      const moreBtn = el("button", "m-btn compact", "Check older mail");
+      moreBtn.type = "button";
+      moreBtn.style.marginTop = "12px";
+      moreBtn.onclick = () => void load(false);
+      empty.append(document.createElement("br"), moreBtn);
+    }
+    list.append(empty);
   }
   let group: string | null = null;
   state.messages.forEach((m) => {
@@ -1222,7 +1997,7 @@ ${new Date(m.time).toLocaleString()}${state.accounts.length > 1 ? `\nTo ${accoun
   const info = el("div", "side-info");
   if (MIXED.has(state.current)) {
     const f = folderOf(m);
-    if (f) info.append(el("span", "m-chip", f.name));
+    if (f && (state.current !== ALL_MAIL || f.type !== "Inbox")) info.append(el("span", "m-chip", f.name));
   }
   if (m.threadCount > 1) info.append(el("span", "count", `(${m.threadCount})`));
   if (m.attachment) info.append(icon("clip"));
@@ -1347,7 +2122,30 @@ function openContextMenu(e: MouseEvent, m: Mail, rowEl: HTMLElement) {
   if (targets.some((x) => !x.unread)) menu.append(ctxItem("mail", "Mark as unread", () => void act("unread", targets)));
   const t = typeOf(targets[0]!);
   const inSpam = t === "Spam";
+  const senders = targets.map((x) => x.fromAddress).filter(Boolean);
+  const currentTab = classifyMail(m, state.categories);
+  const openMoveSubmenu = () => {
+    menu.replaceChildren(el("div", "t", "Move sender to tab"));
+    const back = el("button", "r");
+    back.type = "button";
+    back.setAttribute("role", "menuitem");
+    back.append(icon("left"), el("span", null, "Back"));
+    back.onclick = (ev) => { ev.stopPropagation(); openContextMenu(e, m, rowEl); };
+    menu.append(back, el("div", "sep"));
+    const choices = [{ id: PRIMARY_TAB, name: "Primary" }, ...state.categories.tabs.map((tab) => ({ id: tab.id, name: tab.name }))];
+    for (const c of choices) {
+      menu.append(ctxItem(c.id === currentTab ? "check" : "tag", c.name, () => void moveSendersToTab(senders, c.id)));
+    }
+  };
   menu.append(
+    ...(senders.length ? (() => {
+      const row = el("button", "r");
+      row.type = "button";
+      row.setAttribute("role", "menuitem");
+      row.append(icon("tag"), el("span", null, "Move to tab"), icon("right", "end"));
+      row.onclick = (ev) => { ev.stopPropagation(); openMoveSubmenu(); };
+      return [row];
+    })() : []),
     inSpam
       ? ctxItem("check", "Not spam", () => void act("notspam", targets))
       : ctxItem("ban", "Move to Spam", () => void act("spam", targets)),
@@ -1631,6 +2429,7 @@ async function load(reset: boolean, quiet = false) {
   try {
     const params: Record<string, string> = { account: state.account, limit: String(PAGE) };
     if (!reset && state.next) params.cursor = state.next;
+    if (TABBED.has(state.current) && state.category !== ALL_TAB) params.category = state.category;
     const page = await api<Page>(state.current === SEARCH
       ? `api/search?${qs({ ...params, q: state.query })}`
       : `api/messages?${qs({ ...params, folder: state.current.id })}`);
@@ -1741,8 +2540,11 @@ $("search").onsubmit = (e) => {
   openFolder(SEARCH);
 };
 function clearSearch() {
-  if (state.current === SEARCH) { state.account = state.before.account; openFolder(state.before.folder); }
-  else $<HTMLInputElement>("q").value = "";
+  if (state.current === SEARCH) {
+    state.account = state.before.account;
+    if (state.before.folder === UNSUBSCRIBE) void openUnsubscribe(false);
+    else openFolder(state.before.folder);
+  } else $<HTMLInputElement>("q").value = "";
 }
 $("q-clear").onclick = clearSearch;
 $("q").onkeydown = (e) => {
@@ -1759,7 +2561,7 @@ function autoRefresh() {
   if ($("app").hidden || folderOperation) return;
   if (!state.accounts.length) return void start();   // still offline from the first load
   countUnread();
-  if (document.hidden || !$("reader").hidden || state.selected.size || state.loading || state.current === SEARCH) return;
+  if (document.hidden || !$("reader").hidden || !$("unsubview").hidden || state.selected.size || state.loading || state.current === SEARCH) return;
   if (state.messages.length > PAGE || $("list").scrollTop > 40) return;
   load(true, true);
 }
@@ -1789,7 +2591,11 @@ async function act(action: Act, list: Mail[], quiet = false) {
       const unread = action === "unread";
       bump("unread", ok.filter((m) => m.unread !== unread), unread ? 1 : -1);
       bump("spam", ok.filter((m) => m.unread !== unread && typeOf(m) === "Spam"), unread ? 1 : -1);
+      const okKeys = new Set(ok.map(keyOf));
+      if (!unread) state.unreadList = state.unreadList.filter((m) => !okKeys.has(keyOf(m)));
+      else for (const m of ok) if (!state.unreadList.some((x) => keyOf(x) === keyOf(m))) state.unreadList.push(m);
       setReadState(ok, unread);
+      renderCategoryTabs();
     } else if (action === "important" || action === "unimportant") {
       const flagged = action === "important";
       bump("important", ok.filter((m) => m.flagged !== flagged), flagged ? 1 : -1);
@@ -1810,6 +2616,8 @@ async function act(action: Act, list: Mail[], quiet = false) {
       else bump("spam", ok.filter((m) => m.unread && typeOf(m) === "Spam"), -1);
       const gone = new Set(ok.map(keyOf));
       state.messages = state.messages.filter((m) => !gone.has(keyOf(m)));
+      state.unreadList = state.unreadList.filter((m) => !gone.has(keyOf(m)));
+      renderCategoryTabs();
     }
     for (const m of ok) state.selected.delete(keyOf(m));
     renderList();
@@ -2196,6 +3004,7 @@ async function openMessage(m: Mail) {
   closeLightbox();
   state.open = m;
   $("listview").hidden = true;
+  $("unsubview").hidden = true;
   $("reader").hidden = false;
   $("r-subject").textContent = m.subject || "(no subject)";
   $("r-line").textContent = `${m.from || m.fromAddress} · ${when(m.time)}`;
@@ -2244,7 +3053,11 @@ async function openMessage(m: Mail) {
     if (m.unread) {
       m.unread = false;
       post("api/actions", { action: "read", items: [{ account: m.account, id: m.id, folder: m.folderId }] })
-        .then(() => bump("unread", [m], -1), () => { m.unread = true; toast("Couldn't mark it read"); });
+        .then(() => {
+          state.unreadList = state.unreadList.filter((x) => keyOf(x) !== keyOf(m));
+          bump("unread", [m], -1);
+          renderCategoryTabs();
+        }, () => { m.unread = true; toast("Couldn't mark it read"); });
     }
   } catch (e) {
     if (state.open === m) showLetter(`<p style="color:#b14242">Couldn't open this message: ${String((e as Error).message).replace(/[<&]/g, "")}</p>`);
@@ -2259,9 +3072,11 @@ function closeReader() {
   closeLightbox();
   state.open = null;
   $("reader").hidden = true;
-  $("listview").hidden = false;
+  $("listview").hidden = state.current === UNSUBSCRIBE;
+  $("unsubview").hidden = state.current !== UNSUBSCRIBE;
   showLetter(null);
-  renderList();
+  if (state.current === UNSUBSCRIBE) renderUnsubscribe();
+  else renderList();
 }
 $("back").onclick = closeReader;
 async function readerAct(action: Act) {
@@ -2488,6 +3303,7 @@ document.addEventListener("keydown", (e) => {
   else if (!$("acct-menu").hidden) closeAccountMenu();
   else if (!$("ctx").hidden) closeContextMenu();
   else if (!$("composer").hidden) closeCompose();
+  else if (!$("tab-modal").hidden) closeTabModal();
   else if (!$("settings").hidden) closeSettings();
   else if (!$("reader").hidden) closeReader();
   else if (state.selected.size) { state.selected.clear(); renderList(); }
@@ -2499,7 +3315,8 @@ document.addEventListener("keydown", (e) => {
 function showMain() {
   const none = !state.accounts.length;
   $("welcome").hidden = !none;
-  $("listview").hidden = none;
+  $("listview").hidden = none || state.current === UNSUBSCRIBE;
+  $("unsubview").hidden = none || state.current !== UNSUBSCRIBE;
   if (none) { $("reader").hidden = true; renderFolders(); sync("No mailboxes yet", "var(--faint)"); }
 }
 // The first load can fail for a moment: the server restarting, the laptop waking, or the app's own
@@ -2558,7 +3375,7 @@ async function start() {
       history.replaceState(null, "", location.pathname);
     }
     if (!state.accounts.length) return;
-    openFolder(inboxFolder());
+    openFolder(ALL_MAIL);
     countUnread();
     countImportant();
     void countSpam();
@@ -2620,6 +3437,7 @@ platform.onNotificationClick((m) => openFromToast(m));
   else if (!$("acct-menu").hidden) closeAccountMenu();
   else if (!$("ctx").hidden) closeContextMenu();
   else if (!$("composer").hidden) closeCompose();
+  else if (!$("tab-modal").hidden) closeTabModal();
   else if (!$("settings").hidden) closeSettings();
   else if (!$("reader").hidden) closeReader();
   else if (state.selected.size) { state.selected.clear(); renderList(); }

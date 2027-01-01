@@ -26,7 +26,8 @@
 //
 // Not done here, on purpose: Tuta's client-side spam classification and inbox rules (ProcessInboxService), and writing
 // resolved session keys back (UpdateSessionKeysService). Both only run while an official Tuta client is open.
-import type { PasswordProvider, Mailbox, MailboxInfo, Folder, Summary, Message, Attachment, Action, FolderAction, Upload, Outgoing, LoginStep } from "./mail.ts";
+import type { PasswordProvider, Mailbox, MailboxInfo, Folder, Summary, Message, Attachment, Action, FolderAction, Upload, Outgoing, LoginStep, UnsubscribeInfo } from "./mail.ts";
+import { parseUnsubscribeHeaders } from "./unsubscribe.ts";
 import { decode, versionOf, type Instance } from "./tuta/codec.ts";
 import { inlineCid, imageType } from "./zoho.ts";
 import { b64, b64url, utf8, random, encryptKey, aesEncrypt, passphraseKey, authVerifier, pqEncapsulate, rsaEncrypt, kyberPublicKeyFromTuta } from "./tuta/crypto.ts";
@@ -231,6 +232,11 @@ export class TutaMailbox implements Mailbox {
       const all = await this.acrossFolders(UNREAD_PER_FOLDER, UNREAD_PER_FOLDER * 20, new Set(["2", "3", "5", "6", "10"]), (m) => Boolean(m.unread));
       return page(all, start, limit);
     }
+    if (!folderId && !unread && !flagged) {
+      const perFolder = Math.max(50, Math.min(MAX_LISTED, start - 1 + limit));
+      const all = await this.acrossFolders(perFolder, Math.min(MAX_LISTED, perFolder * 6), new Set(["3", "5"]), () => true);
+      return page(all, start, limit);
+    }
     const set = folderId ? await this.set(folderId) : await this.system("1");
     const id = joinId(set._id);
     if (unread || flagged) {
@@ -320,6 +326,30 @@ export class TutaMailbox implements Mailbox {
       html,
       attachments,
     };
+  }
+
+  async unsubscribeHeaders(items: { folderId: string; id: string }[]): Promise<Map<string, UnsubscribeInfo | null>> {
+    const out = new Map<string, UnsubscribeInfo | null>();
+    if (!items.length) return out;
+    const s = await this.s();
+    for (let i = 0; i < items.length; i += 6) {
+      await Promise.all(items.slice(i, i + 6).map(async ({ id }) => {
+        try {
+          const { mail, raw } = await this.mail(id);
+          if (!mail.listUnsubscribe || !mail.mailDetails) return void out.set(id, null);
+          const sk = await s.sessionKey("tutanota", "Mail", raw, mail);
+          const [archiveId, blobId] = mail.mailDetails as string[];
+          const blobs = await s.blobElements("tutanota", "MailDetailsBlob", archiveId!, [blobId!]);
+          if (!blobs[0]) return void out.set(id, null);
+          const details = (await s.open("tutanota", "MailDetailsBlob", blobs[0], sk)).details;
+          const rawHeaders: string = details?.headers?.compressedHeaders || details?.headers?.headers || "";
+          out.set(id, parseUnsubscribeHeaders(rawHeaders));
+        } catch {
+          out.set(id, null);
+        }
+      }));
+    }
+    return out;
   }
 
   async attachment(_folderId: string, id: string, attachmentId: string): Promise<Response> {

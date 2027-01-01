@@ -48,6 +48,9 @@ import { SAFE_ID, PROVIDER_NAMES, type Mailbox, type Action, type FolderAction, 
 import { AccountStore, publicAccount, providerOf, type Account } from "./accounts.ts";
 import { RecentCodes } from "./codes.ts";
 import { Apns, cleanSettings, Fcm, NotifiedStore, PushStore, sendIos, watchMail, type MailNote } from "./push.ts";
+import { ALL_TAB, classifyMail } from "./categories.ts";
+import { UserStateStore } from "./user-state.ts";
+import { executeOneClickPost, parseMailto, scanMailboxSubscriptions, type LookupFn, type SubscriptionService } from "./unsubscribe.ts";
 
 const MAX_JSON = 1024 * 1024;
 const MAX_FILE = 20 * 1024 * 1024;
@@ -87,7 +90,7 @@ export function textToHtml(text: string): string {
 
 const ORIGINS = new Set(["http://tauri.localhost", "https://tauri.localhost", "tauri://localhost", "http://127.0.0.1:8970"]);
 const ACCOUNT_ID = /^[0-9a-f]{12}$/;
-const VIEWS = new Set(["inbox", "unread", "important"]);   // lists that also work over every mailbox at once
+const VIEWS = new Set(["all", "inbox", "unread", "important"]);   // lists that also work over every mailbox at once
 
 /** Where each mailbox of a list is up to: its next 1-based start, or -1 once it has nothing more. */
 type Cursor = Record<string, number>;
@@ -126,6 +129,73 @@ export async function merged(accounts: string[], cursor: Cursor, limit: number, 
   return { messages, next: done ? null : writeCursor(next), errors };
 }
 
+/** One category-filtered page over several mailboxes, newest first, advancing each raw cursor without skipping or duplicating mail. */
+export async function mergedFiltered(
+  accounts: string[],
+  cursor: Cursor,
+  limit: number,
+  keep: (m: Summary) => boolean,
+  page: (account: string, start: number, batchSize: number) => Promise<Summary[]>,
+  opts: { batchSize?: number; maxScan?: number } = {},
+) {
+  const batchSize = opts.batchSize ?? Math.min(100, Math.max(limit, 60));
+  const maxScan = opts.maxScan ?? 300;
+  type ScanState = { start: number; scanned: number; eof: boolean; failed: boolean; matches: { m: Summary; rawPos: number }[] };
+  const states = new Map<string, ScanState>();
+  for (const a of accounts) {
+    if (cursor[a] !== -1) states.set(a, { start: cursor[a] ?? 1, scanned: 0, eof: false, failed: false, matches: [] });
+  }
+  const errors: { account: string; error: string }[] = [];
+
+  for (;;) {
+    let totalMatches = 0;
+    const toPull: string[] = [];
+    for (const [a, st] of states) {
+      totalMatches += st.matches.length;
+      if (!st.eof && !st.failed && st.scanned < maxScan) toPull.push(a);
+    }
+    if (totalMatches >= limit || !toPull.length) break;
+    const got = await Promise.allSettled(toPull.map((a) => {
+      const st = states.get(a)!;
+      const want = Math.min(batchSize, maxScan - st.scanned);
+      return page(a, st.start + st.scanned, want).then((raw) => ({ raw, want }));
+    }));
+    toPull.forEach((a, i) => {
+      const st = states.get(a)!;
+      const g = got[i]!;
+      if (g.status !== "fulfilled") {
+        st.failed = true;
+        errors.push({ account: a, error: (g.reason as Error).message });
+        return;
+      }
+      const { raw, want } = g.value;
+      for (let j = 0; j < raw.length; j++) {
+        const m = raw[j]!;
+        if (keep(m)) st.matches.push({ m: { ...m, account: a }, rawPos: st.start + st.scanned + j });
+      }
+      st.scanned += raw.length;
+      if (raw.length < want) st.eof = true;
+    });
+  }
+
+  const pool: { m: Summary; rawPos: number }[] = [];
+  for (const st of states.values()) pool.push(...st.matches);
+  pool.sort((x, y) => y.m.time - x.m.time);
+  const chosen = pool.slice(0, limit);
+  const chosenSet = new Set(chosen);
+
+  const next: Cursor = { ...cursor };
+  for (const [a, st] of states) {
+    if (st.failed) { next[a] = -1; continue; }
+    const firstUnused = st.matches.find((x) => !chosenSet.has(x));
+    if (firstUnused) next[a] = firstUnused.rawPos;
+    else if (st.eof) next[a] = -1;
+    else next[a] = st.start + st.scanned;
+  }
+  const done = accounts.every((a) => next[a] === -1);
+  return { messages: chosen.map((x) => x.m), next: done ? null : writeCursor(next), errors };
+}
+
 /** Zoho's side of adding an account; the tests stand in a fake. */
 export type ZohoApi = {
   exchange(code: string, accounts: string): Promise<string>;
@@ -152,8 +222,15 @@ export function createLetterboxServer(opts: {
   passwordProviders?: Partial<Record<"proton" | "tuta", PasswordProvider>>;
   accountUrl: string; users?: string[]; webDir: string; cookiePath?: string; secure?: boolean;
   push?: PushStore; fcm?: Fcm | null; apns?: Apns | null; notified?: NotifiedStore;
+  userState?: UserStateStore;
+  unsubscribeFetch?: typeof fetch;
+  unsubscribeLookup?: LookupFn;
 }) {
   const { store, zoho, accountUrl, webDir, cookiePath = "/", secure = true } = opts;
+  const userState = opts.userState ?? new UserStateStore();
+  // 10-minute subscription scan cache per (owner, accountId); refreshed on demand.
+  const subCache = new Map<string, { at: number; services: SubscriptionService[] }>();
+  const SUB_CACHE_TTL = 10 * 60_000;
   const zohoApi: ZohoApi = opts.zohoApi ?? {
     exchange: (code, accounts) => exchange(zoho!, code, accounts),
     revoke,
@@ -548,6 +625,8 @@ export function createLetterboxServer(opts: {
         const a = store.remove(email, String(id ?? ""));
         if (!a) return send(404, { error: "That mailbox isn't in your Letterbox" });
         forget(a.id);
+        userState.forgetAccount(email, a.id);
+        subCache.delete(`${email}:${a.id}`);
         const secret = store.open(a.token), provider = providerOf(a);
         // A carried-over mailbox's token belongs to the old Self Client, so it is left alone. A shared sign-in
         // (several Zoho mailboxes or Proton addresses) is only ended with the last mailbox it opens.
@@ -598,21 +677,181 @@ export function createLetterboxServer(opts: {
           (e: Error) => ({ account: a.id, error: e.message }),
         ))));
       }
+      if (path === "/api/categories" && req.method === "GET") {
+        return send(200, userState.getCategories(email));
+      }
+      if (path === "/api/categories" && req.method === "POST") {
+        const body = await json<{ action?: string; sender?: string; tab?: string; tabs?: unknown; primarySenders?: unknown }>(req);
+        if (body.action === "reset") return send(200, userState.resetCategories(email));
+        if (body.action === "move") {
+          const sender = String(body.sender ?? "").trim().toLowerCase();
+          const tab = String(body.tab ?? "").trim().toLowerCase();
+          if (!ADDRESS.test(sender) || !tab) return send(400, { error: "sender and tab are required" });
+          return send(200, userState.moveSender(email, sender, tab));
+        }
+        return send(200, userState.setCategories(email, body));
+      }
+
+      if (path === "/api/subscriptions" && req.method === "GET") {
+        const targets = q("account") === "all" || !q("account") ? mine() : [pick(q("account"))];
+        const refresh = q("refresh") === "1";
+        const unsubscribed = userState.getUnsubscribed(email);
+        const now = Date.now();
+        const got = await Promise.allSettled(targets.map(async (a) => {
+          const key = `${email}:${a.id}`;
+          const hit = !refresh ? subCache.get(key) : undefined;
+          let list: SubscriptionService[];
+          if (hit && now - hit.at < SUB_CACHE_TTL) {
+            list = hit.services;
+          } else {
+            list = await scanMailboxSubscriptions({
+              accountId: a.id,
+              accountEmail: a.email,
+              box: box(a),
+              folders: await folders(a),
+              unsubscribed,
+            });
+            subCache.set(key, { at: now, services: list });
+          }
+          // Re-apply latest persisted unsubscribed records even on cache hits.
+          return list.map((s) => {
+            const prev = unsubscribed.get(`${a.id}:${s.sender}`);
+            if (!prev) return s;
+            return { ...s, unsubscribedAt: prev.at, unsubscribedMethod: prev.method, stillEmailing: s.latestTime > prev.at + 60_000 };
+          });
+        }));
+        const services: SubscriptionService[] = [];
+        const errors: { account: string; email: string; error: string }[] = [];
+        targets.forEach((a, i) => {
+          const r = got[i]!;
+          if (r.status === "fulfilled") services.push(...r.value);
+          else errors.push({ account: a.id, email: a.email, error: (r.reason as Error).message });
+        });
+        services.sort((x, y) => {
+          const xd = x.unsubscribedAt && !x.stillEmailing ? 1 : 0;
+          const yd = y.unsubscribedAt && !y.stillEmailing ? 1 : 0;
+          return xd - yd || y.count - x.count || y.latestTime - x.latestTime;
+        });
+        return send(200, { services, errors, scannedAt: now });
+      }
+
+      if (path === "/api/unsubscribe" && req.method === "POST") {
+        type UnsubReqItem = {
+          account?: string; sender?: string; name?: string; sampleId?: string; sampleFolderId?: string;
+          oneClick?: boolean; url?: string; mailto?: string; messageIds?: { id?: string; folderId?: string }[];
+        };
+        const body = await json<{ items?: UnsubReqItem[]; trashExisting?: boolean; markUrlOpened?: boolean }>(req);
+        if (!Array.isArray(body.items) || !body.items.length || body.items.length > 100) {
+          return send(400, { error: "Pick at least one service to unsubscribe from" });
+        }
+        const resolved = body.items.map((raw) => {
+          const acct = pick(String(raw.account ?? ""));
+          const sender = String(raw.sender ?? "").trim().toLowerCase();
+          if (!ADDRESS.test(sender)) throw fail(400, "Invalid sender address");
+          const url = typeof raw.url === "string" && /^https?:\/\//i.test(raw.url.trim()) ? raw.url.trim() : undefined;
+          const mailto = typeof raw.mailto === "string" && /^mailto:/i.test(raw.mailto.trim()) ? raw.mailto.trim() : undefined;
+          const messageIds = (Array.isArray(raw.messageIds) ? raw.messageIds : [])
+            .slice(0, 200)
+            .map((m) => ({ id: String(m?.id ?? ""), folderId: String(m?.folderId ?? "") }))
+            .filter((m) => SAFE_ID.test(m.id) && SAFE_ID.test(m.folderId));
+          return {
+            acct,
+            sender,
+            name: String(raw.name ?? sender).slice(0, 120),
+            sampleId: typeof raw.sampleId === "string" && SAFE_ID.test(raw.sampleId) ? raw.sampleId : undefined,
+            oneClick: Boolean(raw.oneClick && url && /^https:\/\//i.test(url)),
+            url,
+            mailto,
+            messageIds,
+          };
+        });
+        type UnsubResult = {
+          account: string; sender: string; status: "unsubscribed" | "open" | "failed";
+          method?: "one-click" | "mailto" | "url"; url?: string; error?: string; trashed?: number;
+        };
+        const results: UnsubResult[] = new Array(resolved.length);
+        const trashExisting = Boolean(body.trashExisting);
+        const markUrlOpened = Boolean(body.markUrlOpened);
+        for (let i = 0; i < resolved.length; i += 4) {
+          await Promise.all(resolved.slice(i, i + 4).map(async (item, off) => {
+            const idx = i + off;
+            const mail = box(item.acct);
+            let doneMethod: "one-click" | "mailto" | null = null;
+            let lastErr = "";
+            if (item.oneClick && item.url) {
+              try {
+                const nativeOk = item.sampleId && mail.nativeUnsubscribe ? await mail.nativeUnsubscribe(item.sampleId) : false;
+                if (!nativeOk) await executeOneClickPost(item.url, { fetchFn: opts.unsubscribeFetch, lookupFn: opts.unsubscribeLookup });
+                doneMethod = "one-click";
+              } catch (e) {
+                lastErr = (e as Error).message;
+              }
+            }
+            if (!doneMethod && item.mailto) {
+              const parsed = parseMailto(item.mailto);
+              if (parsed) {
+                try {
+                  await mail.send({ to: parsed.to, subject: parsed.subject, html: textToHtml(parsed.body) });
+                  doneMethod = "mailto";
+                } catch (e) {
+                  lastErr = (e as Error).message;
+                }
+              }
+            }
+            if (doneMethod) {
+              userState.markUnsubscribed(email, { account: item.acct.id, sender: item.sender, name: item.name, at: Date.now(), method: doneMethod });
+              let trashed = 0;
+              if (trashExisting && item.messageIds.length) {
+                const gone = new Set((await folders(item.acct)).filter((f) => f.type === "Trash" || f.type === "Spam").map((f) => f.id));
+                const toTrash = item.messageIds.filter((m) => !gone.has(m.folderId));
+                for (let j = 0; j < toTrash.length; j += 6) {
+                  const batch = await Promise.allSettled(toTrash.slice(j, j + 6).map((m) => mail.remove(m.folderId, m.id, false)));
+                  trashed += batch.filter((r) => r.status === "fulfilled").length;
+                }
+                if (trashed) subCache.delete(`${email}:${item.acct.id}`);
+              }
+              results[idx] = { account: item.acct.id, sender: item.sender, status: "unsubscribed", method: doneMethod, ...(trashed ? { trashed } : {}) };
+              return;
+            }
+            if (item.url) {
+              if (markUrlOpened) {
+                userState.markUnsubscribed(email, { account: item.acct.id, sender: item.sender, name: item.name, at: Date.now(), method: "url" });
+              }
+              results[idx] = { account: item.acct.id, sender: item.sender, status: "open", method: "url", url: item.url, ...(lastErr ? { error: lastErr } : {}) };
+              return;
+            }
+            results[idx] = { account: item.acct.id, sender: item.sender, status: "failed", error: lastErr || "No unsubscribe method found" };
+          }));
+        }
+        return send(200, { results });
+      }
+
       if (path === "/api/messages" && req.method === "GET") {
         const folder = q("folder");
+        const category = q("category").trim().toLowerCase();
         const { cursor, limit, targets } = listArgs();
         // A folder by its path (p:/Inbox, p:/Inbox/Receipts) is the same folder in every mailbox that has it.
         const byPath = folder.startsWith("p:") && folder.length <= 302 ? folder.slice(2).toLowerCase() : null;
         if (!VIEWS.has(folder) && !byPath && (!SAFE_ID.test(folder) || targets.length !== 1)) return send(400, { error: "folder is required" });
-        return send(200, await merged(targets.map((a) => a.id), cursor, limit, async (id, start) => {
+        const fetchPage = async (id: string, start: number, pageLimit: number) => {
           const a = pick(id);
-          if (folder === "unread") return box(a).messages({ unread: true, start, limit });
-          if (folder === "important") return box(a).messages({ flagged: true, start, limit });
+          if (folder === "all") return box(a).messages({ start, limit: pageLimit });
+          if (folder === "unread") return box(a).messages({ unread: true, start, limit: pageLimit });
+          if (folder === "important") return box(a).messages({ flagged: true, start, limit: pageLimit });
           const folderId = folder === "inbox" ? (await folders(a)).find((f) => f.type === "Inbox")?.id
             : byPath !== null ? (await folders(a)).find((f) => (f.path || "").toLowerCase() === byPath)?.id
             : folder;
-          return folderId ? box(a).messages({ folderId, start, limit }) : [];
-        }));
+          return folderId ? box(a).messages({ folderId, start, limit: pageLimit }) : [];
+        };
+        if (category && category !== ALL_TAB) {
+          const cats = userState.getCategories(email);
+          return send(200, await mergedFiltered(
+            targets.map((a) => a.id), cursor, limit,
+            (m) => classifyMail(m, cats) === category,
+            fetchPage,
+          ));
+        }
+        return send(200, await merged(targets.map((a) => a.id), cursor, limit, (id, start) => fetchPage(id, start, limit)));
       }
       if (path === "/api/search" && req.method === "GET") {
         const text = q("q").trim().slice(0, 300);
@@ -672,8 +911,8 @@ export function createLetterboxServer(opts: {
         const targets = body.account === "all" ? mine() : [pick(String(body.account ?? ""))];
         // A folder by its path is that folder in every mailbox; Unread is every folder but Spam and Trash.
         const byPath = folder.startsWith("p:") && folder.length <= 302 ? folder.slice(2).toLowerCase() : null;
-        const unread = folder === "unread" && action === "readall";
-        if (folder === "unread" && !unread) return send(400, { error: "Unread can only be marked read" });
+        const unread = (folder === "unread" || folder === "all") && action === "readall";
+        if ((folder === "unread" || folder === "all") && !unread) return send(400, { error: "Only Spam and Trash can be emptied" });
         if (!unread && !byPath && (!SAFE_ID.test(folder) || targets.length !== 1)) return send(400, { error: "folder is required" });
         const resolveFolders = async () => {
           const work: { a: Account; f: Folder }[] = [];
@@ -837,6 +1076,7 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "
   const host = env.LETTERBOX_HOST || "127.0.0.1";
   createLetterboxServer({
     store, zoho, fcm, apns, microsoft, passwordProviders,
+    userState: new UserStateStore(join(dataDir, "user-state.json")),
     push: new PushStore(join(dataDir, "push.json")),
     notified: new NotifiedStore(join(dataDir, "notified.json")),
     accountUrl: (env.MARO_ACCOUNT_URL || "http://127.0.0.1:8900").replace(/\/+$/, ""),

@@ -19,6 +19,13 @@ export type Summary = {
   account?: string;   // which of the person's mailboxes it is in (the server fills it in)
 };
 export type Attachment = { id: string; name: string; size: number };
+export type UnsubscribeInfo = {
+  url?: string;
+  mailto?: string;
+  oneClick?: boolean;
+  listId?: string;
+  source: "header" | "body";
+};
 export type Message = {
   id: string; folderId: string; from: string; fromAddress: string; to: string; cc: string;
   subject: string; time: number; html: string; attachments: Attachment[];
@@ -53,6 +60,10 @@ export interface Mailbox {
   folderAction(action: FolderAction, folderId: string, until?: number, onProgress?: (ids: string[]) => void | Promise<void>): Promise<{ deleted: number; more: boolean }>;
   upload(name: string, body: Buffer): Promise<Upload>;
   send(m: Outgoing): Promise<void>;
+  /** Batch-reads List-Unsubscribe / List-Unsubscribe-Post headers for the given messages (by message id). */
+  unsubscribeHeaders?(items: { folderId: string; id: string }[]): Promise<Map<string, UnsubscribeInfo | null>>;
+  /** Optional provider-native one-click unsubscribe (e.g. Proton's server-side endpoint). */
+  nativeUnsubscribe?(id: string): Promise<boolean>;
 }
 
 /** What the server checks of any id before a provider sees it. */
