@@ -116,9 +116,11 @@ async function android() {
   assert.ok(bySystem > 20 && byPage < 5, `the system uploads, not the page (${bySystem}, ${byPage})`);
 
   // 3: a film that is only online
-  await open(); await js(`localStorage.setItem("vf.set", JSON.stringify({ rate: 0, paused: true })), location.reload()`).catch(() => {}); await sleep(2500); await until("the lock", () => js(`!!document.querySelector(".pad")`)); await pin(); await until("the files", () => js(`!!document.querySelector(".bar.main")`));
+  await open();
+  const again = async (set) => { await js(`localStorage.setItem("vf.set", JSON.stringify(${JSON.stringify(set)})), location.reload()`).catch(() => {}); await sleep(2500); await until("the lock", () => js(`!!document.querySelector(".pad")`)); await pin(); await until("the files", () => js(`!!document.querySelector(".bar.main")`)); };
+  await again({ rate: 0 });
   await until("the second one is done", async () => /On this device/.test(await card("Killed.bin")), 30);
-  await add("Held.bin", random(9)); await until("it waits", async () => /Waiting/.test(await card("Held.bin"))); await click("Transfers"); await click("Pause Held.bin"); await click("Resume all"); await sleep(6000);
+  await again({ rate: 0, paused: true }); await add("Held.bin", random(9)); await until("it waits", async () => /Waiting/.test(await card("Held.bin"))); await click("Transfers"); await click("Pause Held.bin"); await click("Resume all"); await sleep(6000);
   assert.ok(!(await ofSize(9 * 1048576))?.done, "paused by hand, it stays here"); shot("4-transfers"); await click("Resume Held.bin"); await until("resumed, it goes up", async () => (await ofSize(9 * 1048576))?.done, 60); await until("the page says so", () => js(`document.body.textContent.includes("Everything is uploaded")`), 30); await js("history.back()"); await sleep(600); step("one upload pauses and resumes in Android's own uploader");
   await add("Film.mp4", `await (await fetch("http://127.0.0.1:8971/film.mp4")).arrayBuffer()`); await until("the film is uploaded", async () => /On this device/.test(await card("Film.mp4")), 90);
   const more = (n, go) => js(`[...document.querySelectorAll(".file")].find((f) => f.querySelector("b").textContent === "${n}").querySelector("[aria-label=More]").click()`).then(() => sleep(400)).then(() => js(`[...document.querySelectorAll("[role=menuitem]")].find((b) => b.textContent === "${go}").click()`));

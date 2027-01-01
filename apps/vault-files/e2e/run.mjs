@@ -288,7 +288,8 @@ try {
   const t0 = arrived[0][0], secs = (arrived.at(-1)[0] - t0) / 1000, sum = arrived.reduce((n, [, b]) => n + b, 0);
   const worst = Math.max(...arrived.map(([t]) => arrived.filter(([u]) => u >= t && u < t + 1000).reduce((n, [, b]) => n + b, 0)));
   step(`limit 1000 kbps: average ${Math.round((sum * 8) / secs / 1000)}, fastest second ${Math.round((worst * 8) / 1000)}`);
-  assert.ok((worst * 8) / 1000 <= 1250 && (sum * 8) / secs / 1000 > 700, "the limit holds");
+  // up to four pieces of an eighth of a second each are on their way at once, and a busy computer may see them arrive together
+  assert.ok((worst * 8) / 1000 <= 1500 && (sum * 8) / secs / 1000 > 700, "the limit holds");
 
   // text
   await a.getByRole("button", { name: "Add", exact: true }).click(); await a.getByRole("menuitem", { name: "New text file" }).click();
