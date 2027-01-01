@@ -149,7 +149,8 @@ jobs:
           echo "$VF_BASE" > src-tauri/test-server.txt
           npx tauri ios build --debug --target aarch64-sim --ci --config test.conf.json || true
           APP=$(find src-tauri/gen/apple/build -name "*.app" -maxdepth 6 | head -1); echo "APP=$APP"; cp -R "$APP" ../../Test.app; ls -la "$APP"; grep -rlE "127.0.0.1:8970" "$APP" || true
-      - run: node apps/vault-files/e2e/phone.mjs iphone Test.app
+      - run: brew install -q ffmpeg >/dev/null 2>&1; ffmpeg -loglevel error -f lavfi -i "testsrc2=s=1280x720:r=30,noise=alls=40:allf=t" -f lavfi -i "sine=f=440" -t 60 -c:v libx264 -preset veryfast -b:v 4M -pix_fmt yuv420p -c:a aac film.mp4; ls -l film.mp4
+      - run: node apps/vault-files/e2e/phone.mjs iphone Test.app film.mp4
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: iphone-works, path: phone-shots, if-no-files-found: ignore }

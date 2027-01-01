@@ -1,7 +1,8 @@
 // The real phone apps, built for this test alone (VF_BASE=http://127.0.0.1:8970), against a server and an account made up here:
 //   node e2e/phone.mjs config                      the app's settings with that server allowed
 //   node e2e/phone.mjs android <apk> <mp4>         on the emulator adb sees
-//   node e2e/phone.mjs iphone <app>                in an iPhone simulator
+//   node e2e/phone.mjs iphone <app> <mp4>          in an iPhone simulator
+//   node e2e/phone.mjs inject                      (iPhone) adds e2e/phone-page.js to the built page: nothing else reaches into it
 // GitHub runs it (.github/workflows/vault-files.yml: droid-works, iphone-works).
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
@@ -14,7 +15,13 @@ import assert from "node:assert/strict";
 const [what, app, film] = process.argv.slice(2), ID = "dev.marobotic.vaultfiles";
 if (what === "config") {
   const { csp } = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")).app.security;
-  console.log(JSON.stringify({ app: { security: { csp: csp.replace("connect-src ", "connect-src http://127.0.0.1:* ") } } }));
+  console.log(JSON.stringify({ build: { beforeBuildCommand: "node build.mjs && node e2e/phone.mjs inject" }, app: { security: { csp: csp.replace("connect-src ", "connect-src http://127.0.0.1:* ") } } }));
+  process.exit();
+}
+if (what === "inject") {
+  if (process.env.VF_BASE !== "http://127.0.0.1:8970") throw new Error("only for the phone test");
+  const main = new URL("../dist/main.js", import.meta.url);
+  writeFileSync(main, readFileSync(main, "utf8") + "\n" + readFileSync(new URL("./phone-page.js", import.meta.url), "utf8"));
   process.exit();
 }
 const { createFilesServer } = await import("../server/server.ts");
@@ -23,10 +30,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), step = (s) => conso
 async function until(why, f, secs = 60) { const t = Date.now(); for (let last; ; await sleep(400)) { try { if (await f()) return; } catch (e) { last = e; } if (Date.now() - t > secs * 1000) throw new Error(`waited ${secs} s: ${why}${last ? ` (${last.message})` : ""}`); } }
 mkdirSync("phone-shots", { recursive: true });
 
-// accounts, signing in, the film
+// accounts, signing in, the film, and what the page in the iPhone says
+let go = false; const reports = [];
 const side = createServer((q, r) => {
   const c = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
   if (q.method === "OPTIONS") { r.writeHead(204, c); return r.end(); }
+  if (q.url === "/go") { r.writeHead(200, c); return r.end(go ? "yes" : "no"); }
+  if (q.url === "/served") { r.writeHead(200, c); return r.end(String(served)); }
+  if (q.url === "/report") { let b = ""; q.on("data", (d) => (b += d)); return void q.on("end", () => { console.log("   page:", b); reports.push(JSON.parse(b)); r.writeHead(200, c); r.end(); }); }
   if (q.url === "/film.mp4") { r.writeHead(200, c); return r.end(readFileSync(film)); }
   r.writeHead(200, { ...c, "content-type": "application/json" });
   r.end(JSON.stringify(q.url.endsWith("/account") ? { account: { email: "made-up@x.dev" } } : { session: "made-up" }));
@@ -137,7 +148,16 @@ async function iphone() {
   down = true; files.closeAllConnections(); await sleep(4000); down = false;
   await until("iOS finishes without the app", async () => await done(a) && await done(b), 150); await came(a); await came(b); step("iOS uploaded both without the app, byte for byte");
   sim("launch", phone.udid, ID); await until("the app hears of it", () => [a, b].every((x) => existsSync(join(dir, `${x.id}.status`)) && !existsSync(x.up)), 40);
-  assert.deepEqual([a, b].map((x) => readFileSync(join(dir, `${x.id}.status`), "utf8")), ["200", "200"]); step("and the app hears of it when it opens"); console.log(readdirSync(dir).join(" "));
+  assert.deepEqual([a, b].map((x) => readFileSync(join(dir, `${x.id}.status`), "utf8")), ["200", "200"]); step("and the app hears of it when it opens");
+
+  // the app itself: phone-page.js signs in, adds a file, adds a film and plays it while it is only online
+  sim("terminate", phone.udid, ID); sim("uninstall", phone.udid, ID); sim("install", phone.udid, app); go = true; bySystem = byPage = 0; sim("launch", phone.udid, ID);
+  const heard = (k) => { const bad = reports.find((r) => r.error); if (bad) { sim("io", phone.udid, "screenshot", "phone-shots/iphone-failed.png"); throw Object.assign(new Error(bad.error), { stop: true }); } return reports.find((r) => k in r); };
+  const wait = async (k, secs) => { const t = Date.now(); while (!heard(k)) { if (Date.now() - t > secs * 1000) { sim("io", phone.udid, "screenshot", "phone-shots/iphone-failed.png"); throw new Error(`the page never said: ${k}`); } await sleep(400); } return heard(k); };
+  await wait("added", 90); await wait("uploaded", 90); assert.ok(bySystem > 0 && byPage === 0, `iOS uploads, not the page (${bySystem}, ${byPage})`); step("what is added in the app is handed to iOS and uploaded");
+  const p = await wait("plays", 150); sim("io", phone.udid, "screenshot", "phone-shots/iphone-film.png"); const size = readFileSync(film).length;
+  step(`a film plays after ${p.plays} s with ${(p.served / 1e6).toFixed(1)} of ${(size / 1e6).toFixed(1)} MB here`); assert.match(p.src, /^http:\/\/127\.0\.0\.1:\d+\//, "from pieces"); assert.ok(p.served < size * 0.8, "it didn't wait for the whole film");
+  await wait("moved", 60); step("and from where it is moved to");
 }
 let bad = 0;
 try { await (what === "android" ? android : iphone)(); console.log(`${what}: all good`); }
