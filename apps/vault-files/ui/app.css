@@ -143,7 +143,14 @@ input, textarea, .copyable { -webkit-user-select: text; user-select: text; }
 .pswp__content { pointer-events: none; } .pswp__content > * { pointer-events: auto; }
 .pswp__img { cursor: zoom-in; } .stage.near .pswp__img { cursor: grab; } .stage.near .pswp__img:active { cursor: grabbing; }
 .pswp__bg, .pswp__top-bar { display: none; }
-.stage > .side, .stage > .media-tools { z-index: 1; }
+.stage > .side, .stage > .media-tools, .stage > .wait { z-index: 2; }
+/* a swipe: what is open and the one beside it go together (--dx) */
+.page.media > .stage { touch-action: none; }
+.stage.moving > :is(.pswp, .player, .beside) { transform: translateX(var(--dx, 0)); }
+.stage.gliding > :is(.pswp, .player, .beside) { transition: transform .26s var(--ease); }
+.beside { position: absolute; top: 0; bottom: 0; left: 0; z-index: 1; display: grid; place-items: center; width: 100%; background: #000; color: var(--muted); pointer-events: none; }
+.beside img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.player > .beside { z-index: auto; }
 .player { position: absolute; inset: 0; display: grid; place-items: center; background: #000; }
 .player video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .player.music { align-content: center; background: none; }

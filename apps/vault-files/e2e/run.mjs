@@ -1,4 +1,4 @@
-// The whole app in real browsers against a local server with made-up accounts: node e2e/run.mjs [chromium|webkit] [picture folder] [more|explorer|moves]
+// The whole app in real browsers against a local server with made-up accounts: node e2e/run.mjs [chromium|webkit] [picture folder] [more|explorer|moves|swipes]
 // Four rounds, made to run side by side: the first; `more` (PDF, a file too big for memory, passkey, new PIN, recovery code);
 // `explorer` (folders, move, copy, paste, keys, dragging, editing text files as they are); `moves` (saved first, pause and resume).
 // Needs playwright-core (PW=<path to it>) and openssl; build the app first (node build.mjs).
@@ -168,6 +168,39 @@ async function second() {
   await lock(); await a.getByRole("button", { name: "Forgot PIN" }).click(); await signIn(a); await twoPins(a, "264915"); step("a forgotten PIN is replaced after signing in");
   assert.deepEqual(problems, []); console.log(`${kind}, second round: all good`);
 }
+/** Photos side by side: they go with the finger, and the next one is here before it is asked for. */
+async function swipes() {
+  const a = await device({ width: 390, height: 800 }, "S");
+  await signIn(a); await a.getByRole("button", { name: "I saved it" }).click(); await twoPins(a, "804215");
+  const unlock = async () => { await a.getByText("Forgot PIN").waitFor(); await pin(a, "804215"); await a.locator(".bar.main").waitFor(); };
+  await a.evaluate(() => localStorage.setItem("vf.set", JSON.stringify({ rate: 0, keep: false }))); await a.reload(); await unlock();   // only online once uploaded
+  const shots = await a.evaluate(async () => { const out = []; for (let n = 1; n <= 5; n++) { const c = document.createElement("canvas"), x = c.getContext("2d"); c.width = 1200; c.height = 1600; for (let i = 0; i < 400; i++) { x.fillStyle = `hsl(${n * 70 + (i % 9) * 3} 60% ${30 + (i % 7) * 5}%)`; x.fillRect((i % 20) * 60, Math.floor(i / 20) * 80, 60, 80); } x.fillStyle = "#fff"; x.font = "600px sans-serif"; x.fillText(String(n), 400, 1000); const b = await new Promise((r) => c.toBlob(r, "image/png")); out.push(await new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result.split(",")[1]); f.readAsDataURL(b); })); } return out; });
+  await put(a, "Files", shots.map((b, n) => { const p = join(tmp, `P${n + 1}.png`); writeFileSync(p, Buffer.from(b, "base64")); return p; }));
+  for (let n = 1; n <= 5; n++) await said(a, `P${n}.png`, /Online only/);
+  const title = (n) => a.locator(".page.media h1", { hasText: `P${n}.png` }).waitFor(), drawn = (n) => a.waitForFunction((n) => { const i = document.querySelector(".stage img.pswp__img"); return i?.alt === `P${n}.png` && i.naturalWidth === 1200 && !document.querySelector(".stage > .beside"); }, n);
+  // every frame, whether a picture is in the stage at all
+  await a.evaluate(() => { globalThis.empty = 0; globalThis.frames = 0; const look = () => { if (document.querySelector(".page.media") && globalThis.watch) { frames++; if (![...document.querySelectorAll(".stage :is(.beside img, img.pswp__img)")].some((i) => i.complete && i.naturalWidth)) empty++; } requestAnimationFrame(look); }; look(); });
+  const here = async (n) => { for (let t = 0; !/On this device/.test(await card(a, `P${n}.png`).locator("small").textContent()); t++) { assert.ok(t < 60, `P${n} is loaded ahead`); await a.waitForTimeout(100); } };
+  await enter(a, "P2.png"); await title(2); await drawn(2); await here(3); await here(1); await a.waitForTimeout(400);
+  assert.match(await card(a, "P4.png").locator("small").textContent(), /Online only/, "only the ones beside it"); step("the one after and the one before are loaded while a photo is open");
+  down = true; await a.evaluate(() => { globalThis.watch = true; });
+  if (kind === "chromium") {
+    const cdp = await a.context().newCDPSession(a), touch = (type, ...p) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: p.map(([x, y], id) => ({ x, y, id })) });
+    const drag = async (by, steps = 10) => { await touch("touchStart", [195, 400]); for (let n = 1; n <= steps; n++) { await touch("touchMove", [195 + (by * n) / steps, 400]); await a.waitForTimeout(16); } };
+    const left = (s) => a.evaluate((s) => Math.round(document.querySelector(s).getBoundingClientRect().left), s);
+    await drag(-60); await a.waitForTimeout(150); assert.ok(Math.abs(await left(".stage .pswp") + 52) <= 1, `it goes with the finger: ${await left(".stage .pswp")}`); await touch("touchEnd"); await a.waitForTimeout(400); assert.equal(await left(".stage .pswp"), 0); await title(2); assert.equal(await a.locator(".beside").count(), 0);
+    await drag(-170); await a.waitForTimeout(60); assert.ok(Math.abs(await left(".stage .beside") - (390 + 24 - 162)) <= 1, "the next one right behind it"); assert.equal(await a.evaluate(() => document.querySelector(".beside img").naturalWidth), 1200, "the whole picture, not the small one"); await shot(a, "40-swipe"); await touch("touchEnd");
+    const t = Date.now(); await title(3); await drawn(3); step(`a swipe: it goes with the finger and the next photo is there ${Date.now() - t} ms after letting go, with no line`);
+    await drag(60, 3); await touch("touchEnd"); await title(2); await drawn(2); step("a short quick one is enough, back too");
+    await drag(40, 4); await touch("touchMove", [235, 400]); await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 235, y: 400, id: 0 }, { x: 295, y: 400, id: 1 }] }); for (let n = 1; n <= 12; n++) { await touch("touchMove", [235 - n * 5, 400], [295 + n * 5, 400]); await a.waitForTimeout(16); } await touch("touchEnd"); await a.waitForTimeout(500);
+    await title(2); assert.ok(await a.evaluate(() => document.querySelector(".stage.near") && !document.querySelector(".beside") && !document.querySelector(".stage.moving")), "a second finger makes it a pinch"); await a.getByRole("button", { name: /%$/ }).click(); await a.waitForTimeout(400); step("a second finger makes it a pinch");
+  } else { await a.getByRole("button", { name: "Next" }).click(); await title(3); await drawn(3); await a.getByRole("button", { name: "Previous" }).click(); await title(2); await drawn(2); }
+  down = false; await a.getByRole("button", { name: "Previous" }).click(); await title(1); await drawn(1); assert.equal(await a.getByRole("button", { name: "Previous" }).count(), 0);
+  for (const n of [2, 3, 4]) { await a.getByRole("button", { name: "Next" }).click(); await title(n); }   // faster than they load
+  await drawn(4); await here(5); { const [f, e] = await a.evaluate(() => [frames, empty]); assert.ok(f > 30 && e === 0, `${e} of ${f} frames without a picture`); step(`${f} frames, none of them empty`); }
+  await a.evaluate(() => { globalThis.watch = false; }); await a.goBack(); await a.locator(".page.media").waitFor({ state: "detached" });
+  const before = served; await enter(a, "P3.png"); await drawn(3); await a.getByRole("button", { name: "Back", exact: true }).click(); await a.locator(".page.media").waitFor({ state: "detached" }); assert.equal(served, before, "nothing twice");
+}
 async function moves() {
   const a = await device({ width: 390, height: 800 }, "M"), w = (n, mb) => { const p = join(tmp, n); writeFileSync(p, randomBytes(mb * 1e6)); return p; };
   await signIn(a); await a.getByRole("button", { name: "I saved it" }).click(); await twoPins(a, "804215");
@@ -268,7 +301,7 @@ async function explorer() {
   assert.deepEqual(problems, []); console.log(`${kind}, explorer: all good`);
 }
 try {
-  if (round) { await ({ more: second, moves }[round] ?? explorer)(); throw null; }
+  if (round) { await ({ more: second, moves, swipes }[round] ?? explorer)(); throw null; }
   let a = await device({ width: 1200, height: 800 }, "A");
   await a.getByText("Sign in with your marobotic").waitFor(); await shot(a, "1-signin");
   await signIn(a);
@@ -319,10 +352,11 @@ try {
   const b = await device({ width: 390, height: 800 }, "B");
   await signIn(b); await samePin(b, "804215");
   await said(b, "Backup.bin", /Online only/); await card(b, "Beach.png").locator("img").waitFor(); await b.waitForTimeout(400); await shot(b, "6-phone");
-  await enter(b, "Beach.png"); await b.locator(".stage img").waitFor(); await b.waitForFunction(() => document.querySelector(".stage img").naturalWidth === 1280); await b.waitForTimeout(300); await shot(b, "7-phone-picture");
-  const at = () => b.evaluate(() => { const r = document.querySelector(".stage img").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }), fit = (await at()).w;
+  await enter(b, "Beach.png"); await b.locator(".stage img.pswp__img").waitFor(); await b.waitForFunction(() => document.querySelector(".stage img.pswp__img").naturalWidth === 1280); await b.waitForTimeout(300); await shot(b, "7-phone-picture");
+  const at = () => b.evaluate(() => { const r = document.querySelector(".stage img.pswp__img").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }), fit = (await at()).w;
   const sized = async (why, ok) => { for (let n = 0; n < 40; n++) { if (ok((await at()).w / fit)) return; await b.waitForTimeout(50); } assert.fail(`${why}: ${(await at()).w / fit}`); }, whole = async () => { await b.getByRole("button", { name: /%$/ }).click(); await sized("fits again", (z) => Math.abs(z - 1) < 0.01); await b.waitForTimeout(300); };
   const held = async (why, x, y, u, v) => { const r = await at(), dx = (x - r.x) / r.w - u, dy = (y - r.y) / r.h - v; assert.ok(Math.hypot(dx * r.w, dy * r.h) < 3, `${why}: ${Math.round(dx * r.w)}, ${Math.round(dy * r.h)} px off`); };
+  if (made.webm) { await b.waitForFunction(() => performance.getEntriesByType("resource").some((e) => /\/media\//.test(e.name))); step("the film beside an open photo begins to load"); }
   // the whole screen, and one tap for the controls
   const shown = async (yes) => { await b.waitForFunction((yes) => [".bar", ".media-tools"].every((s) => { const c = getComputedStyle(document.querySelector(`.page.media ${s}`)); return yes ? c.visibility === "visible" && c.opacity === "1" : c.visibility === "hidden" && c.opacity === "0"; }), yes); };
   const full = () => b.evaluate(() => { const r = document.querySelector(".stage").getBoundingClientRect(); return [r.x, r.y, r.width - innerWidth, r.height - innerHeight].map((n) => Math.round(n) + 0); });
@@ -355,7 +389,7 @@ try {
       const arrow = await b.locator(".stage .side").first().boundingBox(), ax = arrow.x + arrow.width / 2, ay = arrow.y + arrow.height / 2, in1 = ax > 195 ? -1 : 1;
       await touch("touchStart", [ax, ay]); await pinch("also from an arrow", [[ax, ay], [ax + in1 * 60, ay]], [[ax, ay], [ax + in1 * 120, ay]], 40); await touch("touchEnd", [ax, ay]); await touch("touchEnd"); await b.waitForTimeout(500); await whole();
       await touch("touchStart", [195, 600]); await move([[195, 600]], [[195 + in1 * 120, 600]], 5); await touch("touchEnd"); await b.locator(".stage .player").waitFor(); await b.waitForTimeout(300);
-      await b.locator(".stage .side").first().click(); await b.locator(".stage img").waitFor();
+      await b.locator(".stage .side").first().click(); await b.locator(".stage img.pswp__img").waitFor();
     }
     step("fingers zoom where they are and move the picture");
   }

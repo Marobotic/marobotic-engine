@@ -36,7 +36,8 @@ jobs:
           PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots explorer & two=$!
           PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots more; three=$?
           PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots moves; four=$?
-          wait $one; a=$?; wait $two; b=$?; exit $((a + b + three + four))
+          PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots swipes; five=$?
+          wait $one; a=$?; wait $two; b=$?; exit $((a + b + three + four + five))
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "shots-${{ matrix.browser }}", path: shots, retention-days: 7 }

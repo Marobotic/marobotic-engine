@@ -403,6 +403,10 @@ let clip: { ids: string[]; cut: boolean } | null = null;
 let dragged: string[] = [];                      // files of the vault, while they are being dragged
 const fromOutside = (e: DragEvent) => !dragged.length && !!e.dataTransfer?.types.includes("Files");
 const pics = new Map<string, string | null>();   // id -> the small picture's address
+const picOf = async (id: string) => {
+  if (!pics.has(id)) { const b = await eng.thumb(id).catch(() => null); if (!box || !b) return null; if (!pics.has(id)) pics.set(id, URL.createObjectURL(b)); }
+  return pics.get(id)!;
+};
 const fine = matchMedia("(any-pointer: fine)").matches;
 const itemOf = (id: string | undefined) => state?.items.find((i) => i.id === id);
 /** The folders from the top down to this one. */
@@ -585,10 +589,6 @@ function library() {
   }
 
   const seen = new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { seen.unobserve(e.target); void picture(e.target as HTMLElement); } }, { rootMargin: "400px" });
-  const picOf = async (id: string) => {
-    if (!pics.has(id)) { const b = await eng.thumb(id).catch(() => null); if (!box || !b) return null; if (!pics.has(id)) pics.set(id, URL.createObjectURL(b)); }
-    return pics.get(id)!;
-  };
   /** The picture of a file; of a folder, up to four from inside it. */
   async function picture(el: HTMLElement) {
     const ids = el.dataset.pics!, urls = (await Promise.all(ids.split(" ").filter(Boolean).map(picOf)));
@@ -769,6 +769,11 @@ function outside(i: Item) {
 }
 
 // ------------------------------------------------------------------ one file
+class Broken extends Error {}
+type Film = { url: string; token: string; v: HTMLVideoElement; close: () => void };
+/** A photo or a video got ready: `is` once the photo is whole and drawn, `film` with its beginning on the way (null: it can't be
+ *  played from pieces here). */
+type Near = { img?: Promise<HTMLImageElement>; is?: HTMLImageElement; film?: Promise<Film | null>; free: () => void };
 function viewer(id: string) {
   let cur = id, end: (() => void) | null = null, turn = 0;
   const more = ibtn("more", "More", (e) => itemMenu(e.currentTarget as HTMLElement, cur, () => setTimeout(() => { if (layers.at(-1)?.el === p.el) history.back(); }, 80)));
@@ -777,72 +782,179 @@ function viewer(id: string) {
   p.el.append(stage);
   // A photo or a video has the whole screen, with the controls over it: one tap hides them, the next shows them.
   const isBare = () => p.el.classList.contains("bare"), bare = (on: boolean) => { p.el.classList.toggle("bare", on); wholeScreen(p.el.classList.contains("media"), on); };
-  const row = () => shown().filter((i) => ["image", "video"].includes(kindOf(i)));
-  const step = (d: number) => { const r = row(), n = r.findIndex((i) => i.id === cur), to = n < 0 ? undefined : r[n + d]; if (to) void show(to.id); };
+  const beside = (d: number) => { const r = shown().filter((i) => ["image", "video"].includes(kindOf(i))), n = r.findIndex((i) => i.id === cur); return n < 0 ? undefined : r[n + d]; };
+
+  // ---- ready before they are asked for: once the open one is fully here, the one after it and then the one before
+  const near = new Map<string, Near>();
+  let way = 1;
+  async function pieces(id: string) {
+    let preview: Awaited<ReturnType<Engine["openMedia"]>> | undefined, source: Awaited<ReturnType<typeof connectMedia>> = null;
+    try { preview = await eng.openMedia(id); source = await connectMedia(preview); } catch (e) { console.warn("Vault-Files opens it whole:", e); }
+    const close = () => { source?.close(); if (preview) void eng.closeMedia(preview.token).catch(() => {}); };
+    if (source && preview) return { url: source.url, token: preview.token, close };
+    close(); return null;
+  }
+  function load(i: Item): Near {
+    const had = near.get(i.id); if (had) return had;
+    let gone = false, drop = () => {};
+    const n: Near = { free: () => { gone = true; drop(); drop = () => {}; } }, left = (close: () => void) => { if (gone || !box) { close(); throw new Error("stopped"); } drop = close; };
+    near.set(i.id, n);
+    if (kindOf(i) === "image") n.img = (async () => {
+      const url = URL.createObjectURL(await eng.view(i.id)), image = h("img", { alt: i.name, draggable: "false" });
+      left(() => { URL.revokeObjectURL(url); void eng.close(i.id); });
+      await new Promise<void>((ok, no) => { image.onload = () => ok(); image.onerror = () => no(new Broken()); image.src = url; });
+      await image.decode().catch(() => {});   // drawn now, not when it comes into view
+      return n.is = image;
+    })();
+    else n.film = (async () => {
+      const got = await pieces(i.id); if (!got) return null;
+      const v = h("video", { preload: "auto", playsinline: true, src: got.url });
+      left(() => { v.removeAttribute("src"); v.load(); got.close(); });
+      void picOf(i.id).then((u) => { if (u && !gone) v.poster = u; });
+      return { ...got, v };
+    })();
+    (n.img ?? n.film)!.catch(() => { n.free(); if (near.get(i.id) === n) near.delete(i.id); });
+    return n;
+  }
+  function trim(all = false) {
+    const keep = all ? [] : [cur, beside(1)?.id, beside(-1)?.id];
+    for (const [id, n] of near) if (!keep.includes(id)) { near.delete(id); n.free(); }
+  }
+  async function hot() {
+    const mine = turn;
+    for (const d of [way, -way]) {
+      const i = mine === turn && box ? beside(d) : undefined; if (!i) continue;
+      const n = load(i), film = await (n.img ?? n.film)!.catch(() => null);
+      // an iPhone fetches next to nothing of a film before it plays: its first pieces are opened here
+      if (isIos && film && "token" in film) for (let k = 0; k < 3 && k * 1048576 < i.size && mine === turn; k++) await eng.mediaChunk(film.token, k).catch(() => {});
+    }
+  }
+
+  // ---- a swipe: the picture goes with the finger and the next one comes in beside it. `cover`: that one, once it is in the
+  // middle, until what it stands for is drawn.
+  const GAP = 24;
+  let cover: HTMLElement | null = null, next: { d: number; i: Item; el: HTMLElement } | null = null, landing: (() => void) | null = null, photo: ReturnType<typeof zoomPhoto> | null = null;
+  const uncover = () => { cover?.remove(); cover = null; }, shift = (x: number) => { stage.classList.add("moving"); stage.style.setProperty("--dx", `${x}px`); };
+  const still = () => { stage.classList.remove("moving", "gliding"); stage.style.removeProperty("--dx"); next?.el.remove(); next = null; };
+  function bring(d: number) {
+    if (next?.d === d) return;
+    next?.el.remove(); next = null;
+    const i = beside(d); if (!i) return;
+    const el = h("div", { class: "beside", style: `left: calc(${d} * (100% + ${GAP}px))` }, icon(kindOf(i))), whole = near.get(i.id)?.is;
+    if (whole) el.replaceChildren(whole); else void picOf(i.id).then((u) => { if (u) el.replaceChildren(h("img", { src: u, alt: "" })); });
+    stage.append(el); next = { d, i, el };
+  }
+  function glide(to: number, then: () => void) {
+    const ms = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 260;
+    stage.classList.add("gliding"); shift(to);
+    const t = setTimeout(() => landing?.(), ms);
+    landing = () => { clearTimeout(t); landing = null; then(); };
+  }
+  const back = () => glide(0, still);
+  const over = () => {
+    const { d, i, el } = next!;
+    glide(-d * (stage.clientWidth + GAP), () => { next = null; still(); uncover(); cover = el; el.style.left = "0"; way = d; void show(i.id); });
+  };
+  const step = (d: number) => { landing?.(); bring(d); if (!next) return; void stage.offsetWidth; over(); };
+  let touch: { x: number; y: number; on: boolean; dx: number; was: [number, number][] } | null = null;
+  stage.addEventListener("touchstart", (e) => {
+    const t = e.touches[0]!;
+    if (e.touches.length > 1) { if (touch?.on) back(); touch = null; return; }
+    if (!p.el.classList.contains("media") || stage.classList.contains("near") || (e.target as Element).closest(".media-tools")) return;
+    landing?.(); touch = { x: t.clientX, y: t.clientY, on: false, dx: 0, was: [] };
+  }, { passive: true });
+  stage.addEventListener("touchmove", (e) => {
+    if (!touch || e.touches.length !== 1) return;
+    const t = e.touches[0]!, dx = t.clientX - touch.x, dy = t.clientY - touch.y;
+    if (!touch.on) {
+      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.abs(dx) <= Math.abs(dy)) { touch = null; return; }
+      touch.on = true; touch.x += Math.sign(dx) * 8;
+    }
+    touch.dx = t.clientX - touch.x; touch.was = [...touch.was.slice(-5), [e.timeStamp, t.clientX]];
+    bring(touch.dx < 0 ? 1 : -1); shift(next ? touch.dx : touch.dx / 3);   // at the end of the row it gives a little
+  }, { passive: true });
+  const lift = (e: TouchEvent) => {
+    const t = touch; touch = null;
+    if (!t?.on) return;
+    const from = t.was.find(([at]) => e.timeStamp - at < 100), last = t.was.at(-1)!, fast = from && last[0] > from[0] ? (last[1] - from[1]) / (last[0] - from[0]) : 0;
+    if (next && e.type === "touchend" && (Math.abs(t.dx) > stage.clientWidth / 4 ? fast * t.dx >= 0 || Math.abs(fast) < 0.3 : Math.abs(fast) > 0.4 && fast * t.dx > 0)) over(); else back();
+  };
+  stage.addEventListener("touchend", lift); stage.addEventListener("touchcancel", lift);
+  // A second finger makes it a pinch, from where the first has taken the picture. Before PhotoSwipe hears of it.
+  stage.addEventListener("pointerdown", (e) => { if (e.pointerType !== "touch" || !touch?.on || !photo) return; const { dx } = touch; touch = null; still(); photo.carry(dx); }, true);
+
   async function show(which: string, stream = true) {
     const mine = ++turn, i = itemOf(which);
-    end?.(); end = null; cur = which; stage.className = "stage";
+    end?.(); end = null; photo = null; cur = which; stage.className = "stage"; trim();
     if (!i) return history.back();
     p.head.textContent = i.name; edit.hidden = !isText(i) || !!i.up;
     const kind = kindOf(i), moving = kind === "video" || kind === "music";
     p.el.classList.toggle("media", kind === "image" || kind === "video"); bare(kind !== "music" && isBare());
-    const cant = () => { if (mine !== turn) return; bare(false); stage.replaceChildren(h("div", { class: "wait" }, icon(kind), "This device can't play or display this file.", btn("Try again", () => void show(which)), btn("Save outside the app", () => outside(i)))); };
+    const put = (...kids: HTMLElement[]) => stage.replaceChildren(...kids, ...(cover ? [cover] : []));
+    const say = (...kids: Kid[]) => { if (mine !== turn) return; bare(false); uncover(); put(h("div", { class: "wait" }, ...kids)); arrows(); };
+    const again = () => btn("Try again", () => void show(which)), cant = () => say(icon(kind), "This device can't play or display this file.", again(), btn("Save outside the app", () => outside(i)));
     const arrows = () => {
-      const r = row(), n = r.findIndex((x) => x.id === which);
-      if (n > 0) stage.append(ibtn("left", "Previous", () => step(-1), "side l"));
-      if (n >= 0 && n < r.length - 1) stage.append(ibtn("right", "Next", () => step(1), "side r"));
+      if (kind !== "image" && kind !== "video") return;
+      if (beside(-1)) stage.append(ibtn("left", "Previous", () => step(-1), "side l"));
+      if (beside(1)) stage.append(ibtn("right", "Next", () => step(1), "side r"));
     };
     if (moving && stream) {
-      stage.replaceChildren(h("div", { class: "wait", role: "status" }, "Opening…"));
+      put(h("div", { class: "wait", role: "status" }, "Opening…"));
       // Where it can't be played from pieces it is opened whole, unless this device doesn't know the format at all.
       const whole = () => { if (mine !== turn) return; if (document.createElement("video").canPlayType(i.type)) void show(which, false); else cant(); };
-      let preview: Awaited<ReturnType<Engine["openMedia"]>> | undefined, source: Awaited<ReturnType<typeof connectMedia>> = null;
-      try { preview = await eng.openMedia(which); source = await connectMedia(preview); } catch (e) { console.warn("Vault-Files opens it whole:", e); }
-      const close = () => { source?.close(); if (preview) void eng.closeMedia(preview.token).catch(() => {}); };
-      if (mine !== turn || !box) return close();
-      if (!source) { close(); return whole(); }
-      end = player(stage, i, source.url, close, whole, true, bare);
-      if (kind === "video") arrows();
+      if (kind === "music") {
+        const got = await pieces(which);
+        if (mine !== turn || !box) return got?.close();
+        if (got) end = player(stage, i, got.url, got.close, whole, true, bare); else whole();
+        return;
+      }
+      const n = load(i), film = await n.film!.catch(() => null);
+      if (mine !== turn || !box) return;
+      if (!film) return whole();
+      near.delete(which);   // the player's now
+      const { v } = film, on = cover, drawn = () => { if (cover === on) uncover(); };
+      end = player(stage, i, film.url, n.free, whole, true, bare, { v, cover, full: () => void hot() });
+      if (v.readyState >= 2) requestAnimationFrame(drawn); else { v.addEventListener("loadeddata", drawn, { once: true }); setTimeout(drawn, 400); }
+      arrows();
       return;
     }
-    const prog = h("div", { class: "m-prog" }, h("i")), say = h("span", {}, i.here ? "Opening…" : "Downloading…"), wait = h("div", { class: "wait", role: "status" }, say, prog);
-    stage.replaceChildren(); const later = setTimeout(() => { if (mine === turn) stage.append(wait); }, 150);
-    const tick = setInterval(() => { const n = itemOf(which); prog.hidden = n?.down === undefined; if (n?.down !== undefined) { prog.style.setProperty("--v", `${(n.down / n.size) * 100}%`); say.textContent = `Downloading, ${mb(n.down)} of ${mb(n.size)}`; } else say.textContent = "Opening…"; }, 200);
-    let b: Blob;
-    try { b = await eng.view(which); }
-    catch (e) { if (mine === turn && box) { bare(false); stage.replaceChildren(h("div", { class: "wait" }, (e as Error).message, btn("Try again", () => void show(which)))); } return; }
+    const prog = h("div", { class: "m-prog" }, h("i")), text = h("span", {}, i.here ? "Opening…" : "Downloading…"), wait = h("div", { class: "wait", role: "status" }, text, prog);
+    put(); const later = setTimeout(() => { if (mine === turn) stage.append(wait); }, 150);
+    const tick = setInterval(() => { const n = itemOf(which); prog.hidden = n?.down === undefined; if (n?.down !== undefined) { prog.style.setProperty("--v", `${(n.down / n.size) * 100}%`); text.textContent = `Downloading, ${mb(n.down)} of ${mb(n.size)}`; } else text.textContent = "Opening…"; }, 200);
+    let b: Blob | HTMLImageElement;
+    try { b = await (kind === "image" ? load(i).img! : eng.view(which)); }
+    catch (e) { if (mine === turn && box) { if (e instanceof Broken) cant(); else say((e as Error).message, again()); } return; }
     finally { clearInterval(tick); clearTimeout(later); }
-    if (mine !== turn || !box) return void eng.close(which);
-    const url = URL.createObjectURL(b);
-    const drop = () => { URL.revokeObjectURL(url); void eng.close(which); };
-    end = drop;
-    if (kind === "image") {
-      const image = h("img", { src: url, alt: i.name, draggable: "false", onerror: cant });
+    if (mine !== turn || !box) { if (b instanceof Blob) void eng.close(which); return; }
+    if (b instanceof HTMLImageElement) {
       const zin = ibtn("plus", "Zoom in", () => {}), zout = ibtn("minus", "Zoom out", () => {}), fit = btn("Fit", () => {}, "subtle compact");
       fit.title = "Fit to the screen";
-      stage.replaceChildren(h("div", { class: "media-tools", role: "group", "aria-label": "Photo zoom" }, zout, fit, zin));
-      const stop = zoomPhoto(stage, image, zin, zout, fit, () => bare(!isBare()));
-      end = () => { stop(); drop(); };
-    } else if (moving) { end = player(stage, i, url, drop, cant, false, bare); }
-    else if (kind === "notes") { const text = await b.text(); if (mine === turn) stage.replaceChildren(h("pre", { class: "copyable" }, text)); }
+      put(h("div", { class: "media-tools", role: "group", "aria-label": "Photo zoom" }, zout, fit, zin));
+      photo = zoomPhoto(stage, b, zin, zout, fit, () => bare(!isBare()), () => { if (mine === turn) { uncover(); void hot(); } });
+      end = photo.stop; arrows();
+      return;
+    }
+    const url = URL.createObjectURL(b), drop = () => { URL.revokeObjectURL(url); void eng.close(which); };
+    end = drop; uncover();
+    if (moving) { end = player(stage, i, url, drop, cant, false, bare, { full: () => void hot() }); if (kind === "video") arrows(); }
+    else if (kind === "notes") { const text = await b.text(); if (mine === turn) put(h("pre", { class: "copyable" }, text)); }
     else if (i.type === "application/pdf") {
-      const where = h("div", { class: "pdf" }); stage.replaceChildren(where);
+      const where = h("div", { class: "pdf" }); put(where);
       try { const stop = await (await import(new URL("pdf.js", location.href).href) as typeof import("./pdf.ts")).show(b, where); if (mine !== turn) stop(); else end = () => { stop(); drop(); }; } catch { cant(); }
     } else cant();
-    if ((kind === "image" || kind === "video") && mine === turn) arrows();
   }
   const keys = (e: KeyboardEvent) => { if (layers.at(-1)?.el !== p.el) return; if (e.key === "Tab") bare(false); if (stage.querySelector(".player")) return; if (e.key === "ArrowLeft") step(-1); if (e.key === "ArrowRight") step(1); };
-  let x0 = 0, y0 = 0;
-  stage.addEventListener("touchstart", (e) => { x0 = e.touches.length === 1 ? e.touches[0]!.clientX : NaN; y0 = e.touches[0]!.clientY; }, { passive: true });
-  stage.addEventListener("touchend", (e) => { const t = e.changedTouches[0]!, dx = t.clientX - x0; if (!stage.classList.contains("near") && Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(t.clientY - y0) && !(e.target as Element).closest(".pdf, pre, .media-tools")) step(dx > 0 ? -1 : 1); });
   addEventListener("keydown", keys);
-  p.open(() => { turn++; end?.(); removeEventListener("keydown", keys); wholeScreen(false, false); });
+  p.open(() => { turn++; landing = null; end?.(); trim(true); removeEventListener("keydown", keys); wholeScreen(false, false); });
   void show(id);
 }
 
-/** Plays a video or music, from the start as soon as three seconds of it are here. Arrow keys move through it. */
-function player(stage: HTMLElement, i: Item, url: string, close: () => void, cant: () => void, stream: boolean, bare: (on: boolean) => void) {
-  const music = kindOf(i) === "music", v = h(music ? "audio" : "video", { playsinline: true, preload: "auto", "aria-label": i.name });
+/** Plays a video or music, from the start as soon as three seconds of it are here. Arrow keys move through it. `got.v`: made
+ *  and loading already; `got.full`: told once, when all of it is here or the browser has as much as it wants. */
+function player(stage: HTMLElement, i: Item, url: string, close: () => void, cant: () => void, stream: boolean, bare: (on: boolean) => void, got: { v?: HTMLVideoElement; cover?: HTMLElement | null; full?: () => void } = {}) {
+  const music = kindOf(i) === "music", v = got.v ?? h(music ? "audio" : "video", { playsinline: true, preload: "auto" });
+  v.setAttribute("aria-label", i.name);
   const screen = stage.closest<HTMLElement>(".page")!, known = () => Number.isFinite(v.duration) && v.duration > 0;
   const skip = (secs: number) => { v.currentTime = Math.max(0, Math.min(known() ? v.duration : Infinity, v.currentTime + secs)); wake(); };
   const toggle = () => { first = false; if (v.paused) void v.play().catch(() => {}); else v.pause(); wake(); };
@@ -865,7 +977,7 @@ function player(stage: HTMLElement, i: Item, url: string, close: () => void, can
   const left = () => { if (!document.fullscreenElement) wide(false); };
   const message = h("div", { class: "wait", role: "status" }, "Buffering…");
   const bar = h("div", { class: "media-tools", role: "group", "aria-label": "Playback" }, seek, play, ten(-10), ten(10), time, h("span", { class: "push" }), speed, !isMobile && mute, !isMobile && loud, small, !music && full);
-  const box = h("div", { class: `player ${music ? "music" : ""}` }, music && icon("music"), v, message, bar);
+  const box = h("div", { class: `player ${music ? "music" : ""}` }, music && icon("music"), v, got.cover, message, bar);
   stage.replaceChildren(box);
 
   // The controls go while a video plays and nothing moves. A tap shows or hides them, two at the side skip, as on phones everywhere.
@@ -886,15 +998,16 @@ function player(stage: HTMLElement, i: Item, url: string, close: () => void, can
 
   const show = () => {
     const at = v.currentTime, ends = known() ? v.duration : 0;
-    let got = at;
-    for (let n = 0; n < v.buffered.length; n++) if (v.buffered.start(n) <= at + 0.1 && v.buffered.end(n) > got) got = v.buffered.end(n);
+    let to = at;
+    for (let n = 0; n < v.buffered.length; n++) if (v.buffered.start(n) <= at + 0.1 && v.buffered.end(n) > to) to = v.buffered.end(n);
     seek.disabled = !ends; seek.value = String(ends ? (at / ends) * 1000 : 0);
-    seek.style.setProperty("--v", `${ends ? (at / ends) * 100 : 0}%`); seek.style.setProperty("--b", `${ends ? (got / ends) * 100 : 0}%`);
+    seek.style.setProperty("--v", `${ends ? (at / ends) * 100 : 0}%`); seek.style.setProperty("--b", `${ends ? (to / ends) * 100 : 0}%`);
+    if (got.full && !first && ends && (to >= ends - 0.1 || to - at > 30 || (v.networkState === 1 && v.readyState === 4))) { got.full(); got.full = undefined; }
     const say = ends ? `${clock(at)} / ${clock(ends)}` : clock(at);
     if (time.textContent !== say) { time.textContent = say; seek.setAttribute("aria-valuetext", say); }
     // Three seconds are here, or all there is, or the browser says it has enough. An iPhone fetches nothing past the length
     // of it until it is told to play, and waits for enough by itself.
-    if (first && (isIos ? v.readyState >= 1 : v.readyState >= 3) && (isIos || !stream || got - at >= 3 || (ends && got >= ends - 0.1) || v.readyState === 4 || v.networkState === 1)) { first = false; void v.play().catch(() => {}); }
+    if (first && (isIos ? v.readyState >= 1 : v.readyState >= 3) && (isIos || !stream || to - at >= 3 || (ends && to >= ends - 0.1) || v.readyState === 4 || v.networkState === 1)) { first = false; void v.play().catch(() => {}); }
     message.hidden = !(first || (!v.paused && v.readyState < 3));
   };
   const state = () => { const p = v.paused ? "play" : "pause"; if (play.dataset.p !== p) { play.dataset.p = p; play.replaceChildren(icon(p)); play.title = p === "play" ? "Play" : "Pause"; play.setAttribute("aria-label", play.title); } loud.value = String(v.muted ? 0 : v.volume); loud.style.setProperty("--v", `${v.muted ? 0 : v.volume * 100}%`); mute.classList.toggle("off", v.muted); if (v.ended) wake(); else rest(); show(); };
@@ -911,7 +1024,8 @@ function player(stage: HTMLElement, i: Item, url: string, close: () => void, can
     e.preventDefault();
   };
   addEventListener("keydown", keys); document.addEventListener("fullscreenchange", left);
-  v.src = url; state();
+  if (!got.v) v.src = url; else if (v.error) setTimeout(() => v.dispatchEvent(new Event("error")));
+  state();
   function stop() {
     if (closed) return;
     closed = true; clearTimeout(idle); over.abort(); removeEventListener("keydown", keys); document.removeEventListener("fullscreenchange", left); wide(false);

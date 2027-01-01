@@ -159,6 +159,7 @@ const sim = (...a) => run("xcrun", "simctl", ...a), anIphone = () => Object.valu
 /** Fingers as iOS itself gives them to the app, through Appium: where they are must be where it zooms, and then one moves the picture. */
 async function photo() {
   const phone = Object.values(JSON.parse(sim("list", "devices", "available", "-j")).devices).flat().filter((d) => /^iPhone \d+( Pro)?$/.test(d.name)).at(-1);   // one with Face ID step(phone.name); sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("install", phone.udid, app); go = "photo";
+  await until("it is installed", () => { try { return sim("get_app_container", phone.udid, ID); } catch { sim("install", phone.udid, app); return false; } });   // right after a first start iOS can forget it
   // not fetch: that gives up after five minutes, and the first start can take longer
   const ask = (path, body) => new Promise((ok, no) => { const q = request(process.env.APPIUM + path, { method: "POST", headers: { "content-type": "application/json" } }, (r) => { let t = ""; r.on("data", (d) => (t += d)); r.on("end", () => { const v = JSON.parse(t).value; if (v?.error) no(new Error(v.message)); else ok(v); }); }); q.on("error", no); q.end(JSON.stringify(body)); });
   const { sessionId } = await ask("/session", { capabilities: { alwaysMatch: { platformName: "iOS", "appium:automationName": "XCUITest", "appium:udid": phone.udid, "appium:bundleId": ID, "appium:noReset": true, "appium:isHeadless": true, "appium:simulatorStartupTimeout": 400_000, "appium:wdaLaunchTimeout": 400_000, "appium:wdaConnectionTimeout": 400_000, "appium:newCommandTimeout": 300 } } });
@@ -195,6 +196,10 @@ async function photo() {
   // 4: two taps put it back; then a finger that comes down on the arrow
   await ask(`/session/${sessionId}/execute/sync`, { script: "mobile: doubleTap", args: [{ x: px(fit.x + fit.w / 2), y: px(fit.y + fit.h / 2) }] }); { const was = await rest(); check(Math.abs(was.w - fit.w) < 2, "two taps make it fit again"); const a = was.arrow, x = a.x + a.w / 2, y = a.y + a.h / 2, side = x > fit.x + fit.w / 2 ? -1 : 1;
     await fingers([x, y, 0, [150], [x, y, 700], [300]], [x + side * 70, y, 0, [150], [x + side * 175, y, 700], [300]]); held("one finger on the arrow", was, await rest(), [x + side * 35, y], [x + side * 87.5, y]); shot("photo-4-arrow"); }
+  // 5: back to the whole picture, a little swipe that returns, and one that goes on
+  await script("mobile: doubleTap", { x: px(fit.x + fit.w / 2), y: px(fit.y + fit.h / 2) }); await rest(); if ((await rest()).w > fit.w + 2) await script("mobile: doubleTap", { x: px(fit.x + fit.w / 2), y: px(fit.y + fit.h / 2) });
+  { const was = (await rest()).name; await fingers([200, 480, 0, [60], [240, 480, 300], [400]]); check((await rest()).name === was && Math.abs((await rest()).x - fit.x) < 2, "a little swipe comes back"); const to = was === "Grid.png" ? "Other.png" : "Grid.png";
+    for (const x of [300, 90]) if ((await rest()).name === was) await fingers([x, 480, 0, [60], [390 - x, 480, 250], [50]]); await sleep(900); check((await rest()).name === to && Math.abs((await rest()).x - fit.x) < 2, `a swipe goes to ${to}: ${where.name}, ${px(where.x)}`); shot("photo-5-swiped"); }
   assert.deepEqual(wrong, []);
 }
 
