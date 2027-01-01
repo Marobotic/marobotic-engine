@@ -42,7 +42,8 @@ const side = createServer((q, r) => {
   if (q.url === "/served") { r.writeHead(200, c); return r.end(String(served)); }
   if (q.url === "/report") { let b = ""; q.on("data", (d) => (b += d)); return void q.on("end", () => { console.log("   page:", b); reports.push(JSON.parse(b)); r.writeHead(200, c); r.end(); }); }
   if (q.url === "/where") { let b = ""; q.on("data", (d) => (b += d)); return void q.on("end", () => { where = JSON.parse(b); r.writeHead(200, c); r.end(); }); }
-  if (q.url === "/film.mp4") { r.writeHead(200, c); return r.end(readFileSync(film)); }
+  if (q.url === "/film.mp4") { if (!film) return;   // the round without one is over by now
+    r.writeHead(200, c); return r.end(readFileSync(film)); }
   r.writeHead(200, { ...c, "content-type": "application/json" });
   r.end(JSON.stringify(q.url.endsWith("/account") ? { account: { email: "made-up@x.dev" } } : { session: "made-up" }));
 }).listen(8971, "127.0.0.1");
@@ -84,7 +85,7 @@ async function android() {
     return d.result.result.value;
   }
   const click = (name) => until(`button ${name}`, () => js(`(() => { const b = [...document.querySelectorAll("button")].filter((b) => (b.getAttribute("aria-label") || b.textContent).trim() === ${JSON.stringify(name)} && !b.disabled).at(-1); b?.click(); return !!b; })()`));
-  const pin = async () => { for (const d of "804215") await js(`[...document.querySelectorAll(".pad button")].find((b) => b.textContent === "${d}").click()`); };
+  const pin = async () => { await until("the PIN pad", async () => { const s = await js(`document.querySelector(".pad") ? "" : document.body.innerText.slice(0, 200)`); if (s) throw new Error(s); return !(await js(`!document.querySelector(".pad")`)); }, 30); for (const d of "804215") await js(`[...document.querySelectorAll(".pad button")].find((b) => b.textContent === "${d}").click()`); };
   const card = (n) => js(`[...document.querySelectorAll(".file")].find((f) => f.querySelector("b").textContent === ${JSON.stringify(n)})?.querySelector("small").textContent ?? ""`);
   const add = (name, from) => js(`(async () => { const d = new DataTransfer(); d.items.add(new File([${from}], ${JSON.stringify(name)})); dispatchEvent(new DragEvent("drop", { dataTransfer: d, bubbles: true, cancelable: true })); })()`);
   const random = (mb) => `await (async () => { const b = new Uint8Array(${mb} * 1048576); for (let i = 0; i < b.length; i += 65536) crypto.getRandomValues(b.subarray(i, i + 65536)); return b; })()`;
