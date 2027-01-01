@@ -426,6 +426,18 @@ test("when Tuta can't be connected to, one call finds out and the rest fail at o
   await ask();
   await ask();
   assert.equal(tries, 4);                       // one tries again, for everybody
+  t.mock.timers.tick(20_000); await ask();
+  assert.equal(tries, 4);                       // the second wait is longer
+  t.mock.timers.tick(20_000); await ask();
+  assert.equal(tries, 5);
+  down("ETIMEDOUT"); tries = 0;
+  await Promise.all([ask(), ask(), ask()]);
+  assert.equal(tries, 3);
+  t.mock.timers.tick(20_000); await ask();
+  assert.equal(tries, 4);                       // three side by side are one failure: still the short wait
+  tries = 5;
+  for (let i = 0; i < 12; i++) { t.mock.timers.tick(10 * 60_000); await ask(); }
+  assert.equal(tries, 17);                      // and never over ten minutes
 });
 
 test("security-key-only accounts are refused with a clear reason", async () => {
