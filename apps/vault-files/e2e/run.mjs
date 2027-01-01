@@ -62,7 +62,8 @@ async function device(viewport, name) {
 function watch(page, name) {
   page.on("console", (m) => { if (m.text().startsWith("toast: ")) toasts.push(`${name} ${m.text()}`); });
   page.on("pageerror", (e) => problems.push(`${name}: ${e.message}`));
-  page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|ERR_|net::/.test(m.text())) problems.push(`${name}: ${m.text()}`); });
+  page.on("console", (m) => {   // Safari says "access control checks" of a request that a reload cut off; all of them are to the page's own address
+  if (m.type() === "error" && !/Failed to load resource|ERR_|net::|localhost:\d+\/api\/\S+ due to access control checks/.test(m.text())) problems.push(`${name}: ${m.text()}`); });
 }
 const shot = async (p, n) => { if (shots) await p.screenshot({ path: join(shots, `${n}.png`) }); };
 const pin = async (p, digits) => { for (const d of digits) await p.locator(".pad").getByText(d, { exact: true }).click(); };
