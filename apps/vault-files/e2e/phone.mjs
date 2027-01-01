@@ -57,7 +57,8 @@ async function android() {
       ws = new WebSocket(page.webSocketDebuggerUrl); await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
       return true;
     });
-    ws.onmessage = ({ data }) => { const d = JSON.parse(data); waits.get(d.id)?.(d); waits.delete(d.id); };
+    ws.onmessage = ({ data }) => { const d = JSON.parse(data); if (d.method === "Runtime.consoleAPICalled" || d.method === "Log.entryAdded") console.log("   page:", JSON.stringify(d.params.entry?.text ?? d.params.args.map((a) => a.value ?? a.description)).slice(0, 400)); waits.get(d.id)?.(d); waits.delete(d.id); };
+    for (const method of ["Runtime.enable", "Log.enable"]) ws.send(JSON.stringify({ id: ++call, method }));
     await until("the first screen", () => js(`!!document.querySelector(".gate, .bar.main")`));
   }
   async function js(expression) {
@@ -107,7 +108,17 @@ async function android() {
   served = 0; await js(`[...document.querySelectorAll(".file")].find((f) => f.querySelector("b").textContent === "Film.mp4").focus(), document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
   const size = readFileSync(film).length, t = Date.now(); await until("it plays", () => js(`document.querySelector(".player video")?.currentTime > 0.5`), 40); step(`a film plays after ${((Date.now() - t) / 1000).toFixed(1)} s with ${(served / 1e6).toFixed(1)} of ${(size / 1e6).toFixed(1)} MB here`); shot("2-film");
   await js(`(() => { const r = document.querySelector(".seek"); r.value = 800; r.dispatchEvent(new Event("input")); })()`); await until("it goes on from there", () => js(`document.querySelector(".player video").currentTime > 48.5`), 30); step("and from where it is moved to");
-  assert.match(await js(`document.querySelector(".player video").src`), /^http:\/\/127\.0\.0\.1:\d+\//);
+  const src = await js(`document.querySelector(".player video").src`);
+  if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(src)) {   // which step gave up
+    console.log("   WebView", sh("dumpsys webviewupdate | grep -m1 'Current WebView package'"));
+    console.log("   probe", await js(`(async () => { const out = [], t = __TAURI__, at = (n, p) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error("no answer")), 6000))]).then((v) => { out.push(n + ": " + JSON.stringify(v)); return v; }, (e) => { out.push(n + " FAILED: " + (e?.message ?? e)); });
+      let heard; const asked = new Promise((ok) => { heard = ok; });
+      await at("listen", t.event.listen("vf-media-piece", (e) => heard(e.payload)).then(() => "ok"));
+      const url = await at("open", t.core.invoke("media_open", { token: "a".repeat(32), size: 1000, mime: "video/mp4" }));
+      const v = document.createElement("video"); v.onerror = () => out.push("video error " + v.error.code + " " + v.error.message); addEventListener("securitypolicyviolation", (e) => out.push("csp " + e.effectiveDirective + " " + e.blockedURI)); v.src = url; v.load();
+      await at("asked for a piece", asked); await at("piece sent", t.core.invoke("media_piece", { text: "AAAA" }, { headers: { "x-vf-piece": "1" } }).then(() => "ok")); await new Promise((r) => setTimeout(r, 1500)); return out.join(" | "); })()`));
+  }
+  assert.match(src, /^http:\/\/127\.0\.0\.1:\d+\//); assert.ok(served < size * 0.8, "it didn't wait for the whole film");
   const crash = sh("logcat -d -b crash"); assert.ok(!crash.includes(ID), crash);
 }
 

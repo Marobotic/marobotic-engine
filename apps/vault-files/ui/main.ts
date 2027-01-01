@@ -701,7 +701,7 @@ function viewer(id: string) {
       // Where it can't be played from pieces it is opened whole, unless this device doesn't know the format at all.
       const whole = () => { if (mine !== turn) return; if (document.createElement("video").canPlayType(i.type)) void show(which, false); else cant(); };
       let preview: Awaited<ReturnType<Engine["openMedia"]>> | undefined, source: Awaited<ReturnType<typeof connectMedia>> = null;
-      try { preview = await eng.openMedia(which); source = await connectMedia(preview); } catch { /* whole, then */ }
+      try { preview = await eng.openMedia(which); source = await connectMedia(preview); } catch (e) { console.warn("Vault-Files opens it whole:", e); }
       const close = () => { source?.close(); if (preview) void eng.closeMedia(preview.token).catch(() => {}); };
       if (mine !== turn || !box) return close();
       if (!source) { close(); return whole(); }
@@ -801,7 +801,7 @@ function player(stage: HTMLElement, i: Item, url: string, close: () => void, can
   const state = () => { const p = v.paused ? "play" : "pause"; if (play.dataset.p !== p) { play.dataset.p = p; play.replaceChildren(icon(p)); play.title = p === "play" ? "Play" : "Pause"; play.setAttribute("aria-label", play.title); } loud.value = String(v.muted ? 0 : v.volume); loud.style.setProperty("--v", `${v.muted ? 0 : v.volume * 100}%`); mute.classList.toggle("off", v.muted); wake(); show(); };
   for (const n of ["play", "pause", "volumechange", "ended"]) v.addEventListener(n, state);
   for (const n of ["timeupdate", "progress", "canplay", "canplaythrough", "suspend", "waiting", "playing", "seeking", "seeked", "durationchange"]) v.addEventListener(n, show);
-  v.addEventListener("error", () => { if (!closed) { stop(); cant(); } });
+  v.addEventListener("error", () => { if (!closed) { console.warn("Vault-Files couldn't play it:", v.error?.code, v.error?.message); stop(); cant(); } });
   const keys = (e: KeyboardEvent) => {
     if (layers.at(-1)?.el !== screen || e.ctrlKey || e.metaKey || e.altKey) return;
     const at = e.target as Element, k = e.key.toLowerCase();
