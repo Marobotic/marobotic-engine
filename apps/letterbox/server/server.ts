@@ -130,32 +130,37 @@ export async function merged(accounts: string[], cursor: Cursor, limit: number, 
 }
 
 /** One category-filtered page over several mailboxes, newest first, advancing each raw cursor without skipping or duplicating mail.
- *  Each round waits for the slowest mailbox, so what the first leaves short is fetched in one go. */
+ *  Each round waits for the slowest mailbox, so what the first leaves short is fetched in one go.
+ *  `enough`: a shorter page will do once it has this many, all newer than anything not looked at yet. */
 export async function mergedFiltered(
   accounts: string[],
   cursor: Cursor,
   limit: number,
   keep: (m: Summary) => boolean,
   page: (account: string, start: number, batchSize: number) => Promise<Summary[]>,
-  opts: { batchSize?: number; maxScan?: number } = {},
+  opts: { batchSize?: number; maxScan?: number; enough?: number } = {},
 ) {
   const batchSize = opts.batchSize ?? 100;
   const maxScan = opts.maxScan ?? 300;
-  type ScanState = { start: number; scanned: number; eof: boolean; failed: boolean; matches: { m: Summary; rawPos: number }[] };
+  type ScanState = { start: number; scanned: number; oldest: number; eof: boolean; failed: boolean; matches: { m: Summary; rawPos: number }[] };
   const states = new Map<string, ScanState>();
   for (const a of accounts) {
-    if (cursor[a] !== -1) states.set(a, { start: cursor[a] ?? 1, scanned: 0, eof: false, failed: false, matches: [] });
+    if (cursor[a] !== -1) states.set(a, { start: cursor[a] ?? 1, scanned: 0, oldest: Infinity, eof: false, failed: false, matches: [] });
   }
   const errors: { account: string; error: string }[] = [];
 
+  let since = -Infinity;
   for (;;) {
-    let totalMatches = 0;
     const toPull: string[] = [];
     for (const [a, st] of states) {
-      totalMatches += st.matches.length;
       if (!st.eof && !st.failed && st.scanned < maxScan) toPull.push(a);
     }
-    if (totalMatches >= limit || !toPull.length) break;
+    if (!toPull.length) break;
+    // Past the point every mailbox has been looked at to, one may still have newer mail than another's found so far.
+    const seenTo = Math.max(...toPull.map((a) => states.get(a)!.oldest));
+    let sure = 0;
+    for (const st of states.values()) for (const x of st.matches) if (x.m.time >= seenTo) sure++;
+    if (sure >= Math.min(limit, opts.enough ?? limit)) { since = seenTo; break; }
     const got = await Promise.allSettled(toPull.map((a) => {
       const st = states.get(a)!;
       const want = Math.min(st.scanned ? 200 : batchSize, maxScan - st.scanned);
@@ -175,6 +180,7 @@ export async function mergedFiltered(
         if (keep(m)) st.matches.push({ m: { ...m, account: a }, rawPos: st.start + st.scanned + j });
       }
       st.scanned += raw.length;
+      for (const m of raw) st.oldest = Math.min(st.oldest, m.time);
       if (raw.length < want) st.eof = true;
     });
   }
@@ -182,7 +188,7 @@ export async function mergedFiltered(
   const pool: { m: Summary; rawPos: number }[] = [];
   for (const st of states.values()) pool.push(...st.matches);
   pool.sort((x, y) => y.m.time - x.m.time);
-  const chosen = pool.slice(0, limit);
+  const chosen = pool.filter((x) => x.m.time >= since).slice(0, limit);
   const chosenSet = new Set(chosen);
 
   const next: Cursor = { ...cursor };
@@ -907,8 +913,9 @@ export function createLetterboxServer(opts: {
             targets.map((a) => a.id), cursor, limit,
             (m) => classifyMail(m, cats) === category,
             (id, start, want) => folder === "all" ? recentMail.page(id, start, want, (s, n) => fetchPage(id, s, n)) : fetchPage(id, start, want),
-            // Most mail is Primary; the other tabs are sparse, so they look through the whole scan at once.
-            { batchSize: category === PRIMARY_TAB ? 100 : folder === "all" ? 300 : 200 },
+            // Most mail is Primary, and what opens first: it shows what the newest have, and the list asks for more.
+            // The other tabs are sparse, so they look through the whole scan at once.
+            category === PRIMARY_TAB ? { batchSize: 100, enough: 20 } : { batchSize: folder === "all" ? 300 : 200 },
           ));
         }
         return send(200, await merged(targets.map((a) => a.id), cursor, limit, (id, start) => fetchPage(id, start, limit)));

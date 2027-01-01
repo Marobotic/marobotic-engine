@@ -158,6 +158,24 @@ test("a sparse category tab takes two rounds, not five, and still scans 300 mail
   }
 });
 
+test("Primary shows a shorter first page without a second round, and pages stay in date order across mailboxes", async () => {
+  const mail = (id: string, time: number): Summary => ({ id, threadId: null, threadCount: 0, folderId: "10", from: "x", fromAddress: "x@y.z", to: "", subject: "", summary: "", time, unread: false, attachment: false, flagged: false });
+  // A is busy (every third mail counts), B small and old: B's old mail must not come before A's newer, unseen mail.
+  const data: Record<string, Summary[]> = { A: Array.from({ length: 250 }, (_, i) => mail(`a${i}`, 10_000 - i * 10)), B: Array.from({ length: 30 }, (_, i) => mail(`b${i}`, 9_995 - i * 300)) };
+  const keep = (m: Summary) => m.id.startsWith("b") || Number(m.id.slice(1)) % 3 === 0;
+  const want = [...data.A!, ...data.B!].filter(keep).sort((x, y) => y.time - x.time).map((m) => m.id);
+  const seen: string[] = [], rounds: number[] = [];
+  for (let cursor = {}, guard = 0; guard < 20; guard++) {
+    let calls = 0;
+    const p = await mergedFiltered(["A", "B"], cursor, 50, keep, async (a, start, n) => { if (a === "A") calls++; return data[a]!.slice(start - 1, start - 1 + n); }, { batchSize: 100, enough: 20 });
+    seen.push(...p.messages.map((m) => m.id)); rounds.push(calls);
+    if (!p.next) break;
+    cursor = JSON.parse(Buffer.from(p.next, "base64url").toString("utf8"));
+  }
+  assert.deepEqual(seen, want);
+  assert.equal(rounds[0], 1);
+});
+
 test("the tabs share one look through older mail; new mail, a change in Letterbox or an error drops it", async () => {
   let ids = Array.from({ length: 350 }, (_, i) => `m${i}`), asked: number[] = [], broken = 0;
   const fetch = async (start: number, n: number) => {
