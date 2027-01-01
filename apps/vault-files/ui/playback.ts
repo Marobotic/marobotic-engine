@@ -121,6 +121,8 @@ export function zoomPhoto(stage: HTMLElement, image: HTMLImageElement, zoomIn: H
       zoom(level() * 2 ** -by, { x: e.clientX - r.left, y: e.clientY - r.top }, false);
     });
     photo.on("zoomPanUpdate", tools);
+    // or iOS picks the picture up after a second of holding still, and it no longer follows the finger
+    photo.on("contentAppend", ({ content }) => { if (content.element) content.element.draggable = false; });
     photo.init(); photo.element?.setAttribute("role", "group");
     resize.observe(stage); stage.addEventListener("pointerdown", down); stage.addEventListener("pointercancel", cancel);
   };
