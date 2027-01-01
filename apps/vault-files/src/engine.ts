@@ -204,6 +204,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
         return;
       }
       job.native = true;
+      if (job.hold) await nativeUpload("hold", job.id, true);   // paused while it was being handed over
       await store.put("queue", job.id, job);
     } catch (e) {
       await nativeUpload("remove", job.id).catch(() => {});
