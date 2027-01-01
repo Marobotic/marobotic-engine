@@ -12,8 +12,11 @@ import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.io.OutputStream
 
@@ -31,11 +34,14 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge(dark, dark)
     super.onCreate(savedInstanceState)
     if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)   // the list of open apps shows no files
-    // Edge to edge, but the page stays clear of the status bar, the navigation bar and the keyboard.
+    // Edge to edge, but the page stays clear of the status bar, the navigation bar and the keyboard. Not under a photo or a
+    // video: that has the whole screen, and the page keeps its buttons clear of the bars itself (--top and the others).
     window.decorView.setBackgroundColor(Color.parseColor("#121212"))
     ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { v, insets ->
       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
-      v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+      if (wide) v.setPadding(0, 0, 0, 0) else v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+      edges = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+      tellEdges()
       WindowInsetsCompat.CONSUMED
     }
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -46,6 +52,24 @@ class MainActivity : TauriActivity() {
     })
   }
   private fun leave() { moveTaskToBack(true) }
+
+  private var wide = false
+  private var edges = Insets.NONE
+  private fun tellEdges() {
+    val px = resources.displayMetrics.density
+    val e = if (wide) edges else Insets.NONE
+    webView?.evaluateJavascript(listOf("top" to e.top, "right" to e.right, "bottom" to e.bottom, "left" to e.left)
+      .joinToString(";") { (side, n) -> "document.documentElement.style.setProperty('--$side','${n / px}px')" }, null)
+  }
+  /** The whole screen for a photo or a video (`on`), and nothing of Android's on it while the controls are hidden (`bare`). */
+  private fun screen(on: Boolean, bare: Boolean) {
+    val bars = WindowCompat.getInsetsController(window, window.decorView)
+    bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    if (on && bare) bars.hide(WindowInsetsCompat.Type.systemBars()) else bars.show(WindowInsetsCompat.Type.systemBars())
+    if (wide == on) return
+    wide = on
+    ViewCompat.requestApplyInsets(findViewById(android.R.id.content))
+  }
 
   override fun onWebViewCreate(webView: WebView) {
     this.webView = webView
@@ -69,6 +93,7 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface fun pinSet(verifier: String, share: String) = pin.set(verifier, share)
     @JavascriptInterface fun pinOpen(verifier: String): String = pin.open(verifier)
     @JavascriptInterface fun pinClear() = pin.clear()
+    @JavascriptInterface fun screen(on: Boolean, bare: Boolean) = runOnUiThread { this@MainActivity.screen(on, bare) }
 
     @JavascriptInterface fun bioState(): String = bio.state()
     @JavascriptInterface fun bioClear() = bio.clear()

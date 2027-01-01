@@ -8,10 +8,13 @@ import { ApiError, type Api } from "../src/api.ts";
 type Bridge = {
   pinSet(verifier: string, share: string): void; pinOpen(verifier: string): string; pinClear(): void;
   bioState(): string; bioSave(id: number, secret: string): void; bioOpen(id: number): void; bioClear(): void;
+  screen?(on: boolean, bare: boolean): void;
   saveBegin(name: string, type: string): string; saveChunk(b64: string): boolean; saveEnd(ok: boolean): void;
 };
 const droid = (globalThis as { VaultFilesAndroid?: Bridge }).VaultFilesAndroid;
-const invoke = (globalThis as { __TAURI__?: { core: { invoke<T>(cmd: string, args?: object): Promise<T> } } }).__TAURI__?.core.invoke;
+const tauri = (globalThis as { __TAURI__?: { core: { invoke<T>(cmd: string, args?: object): Promise<T> } } }).__TAURI__?.core;
+/** The iPhone's side says what went wrong as plain text; everybody here reads an Error's message. */
+const invoke = <T>(cmd: string, args?: object): Promise<T> => tauri!.invoke<T>(cmd, args).catch((e) => { throw e instanceof Error ? e : new Error(String(e)); });
 export const ios = inApp && isIos, android = inApp && isAndroid && !!droid;
 
 /** A wrong PIN (`left` tries), or `left` 0: the half is gone and only the password opens it now. */
@@ -25,12 +28,12 @@ const ask = (go: (id: number) => void) => new Promise<string>((ok, no) => { cons
 export const half = {
   async set(net: Api, device: string, verifier: string, share: string) {
     if (android) droid!.pinSet(verifier, share);
-    else if (ios) await invoke!("pin_set", { verifier, share });
+    else if (ios) await invoke("pin_set", { verifier, share });
     else await net.pinSet(device, verifier, share);
   },
   async open(net: Api, device: string, verifier: string): Promise<string> {
     if (android || ios) {
-      const r = JSON.parse(android ? droid!.pinOpen(verifier) : await invoke!<string>("pin_open", { verifier })) as { share?: string; left?: number };
+      const r = JSON.parse(android ? droid!.pinOpen(verifier) : await invoke<string>("pin_open", { verifier })) as { share?: string; left?: number };
       if (r.share) return r.share;
       throw new WrongPin(r.left ?? 0);
     }
@@ -43,7 +46,7 @@ export const half = {
   },
   async clear(net: Api, device: string) {
     if (android) droid!.pinClear();
-    else if (ios) await invoke!("pin_clear");
+    else if (ios) await invoke("pin_clear");
     else await net.pinClear(device);
   },
 };
@@ -89,12 +92,17 @@ export const bio = {
   name: isIos ? "Face ID" : "Fingerprint",
   available: () => ios || (android && droid!.bioState() !== "unavailable"),
   async save(_email: string, box: Uint8Array): Promise<string> {
-    if (android) await ask((id) => droid!.bioSave(id, toBase64(box))); else await invoke!("bio_save", { secret: toBase64(box) });
+    if (android) await ask((id) => droid!.bioSave(id, toBase64(box))); else await invoke("bio_save", { secret: toBase64(box) });
     return "native";
   },
-  async open(_saved: string): Promise<Uint8Array> { return fromBase64(android ? await ask((id) => droid!.bioOpen(id)) : await invoke!<string>("bio_open")); },
-  async clear() { if (android) droid!.bioClear(); else if (ios) await invoke!("bio_clear"); },
+  async open(_saved: string): Promise<Uint8Array> { return fromBase64(android ? await ask((id) => droid!.bioOpen(id)) : await invoke<string>("bio_open")); },
+  async clear() { if (android) droid!.bioClear(); else if (ios) await invoke("bio_clear"); },
 };
+
+/** A photo or a video has the whole screen (`on`); `bare`: its controls are hidden, so the phone's clock and buttons go too. */
+export function wholeScreen(on: boolean, bare: boolean) {
+  if (android) droid!.screen?.(on, bare); else if (ios) void invoke("bare", { on: on && bare }).catch(() => {});
+}
 
 /** A readable copy outside the app: Downloads, or the iPhone's share sheet. */
 export async function saveOutside(blob: Blob, name: string): Promise<string> {

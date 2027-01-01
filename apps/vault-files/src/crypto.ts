@@ -40,8 +40,9 @@ export const openThumb = (key: CryptoKey, id: string, data: BufferSource) => ope
 export const sealMeta = (box: Uint8Array, id: string, m: Meta) => seal(box, JSON.stringify(m), `vault-files:${id}`);
 export const openMeta = (box: Uint8Array, id: string, sealed: string) => JSON.parse(openText(box, sealed, `vault-files:${id}`)) as Meta;
 
-/** The account's file key as the server keeps it: sealed by the password, by the recovery code, and the code by the key. */
-export type KeyRecord = { v: 1; byPassword: string; byRecovery: string; recovery: string };
+/** The account's file key as the server keeps it: sealed by the password, by the recovery code, and the code by the key.
+ *  `pin`: the account's PIN, sealed by the file key like the code, so marobotic.dev can't read it. */
+export type KeyRecord = { v: 1; byPassword: string; byRecovery: string; recovery: string; pin?: string };
 export const wrapKeyOf = (email: string, password: string) => deriveKeys(email, password).wrapKey;
 export function newKeyRecord(wrapKey: Uint8Array) {
   const r = newRecoveryCode(), k = newVaultKey(wrapKey, r.key);
@@ -51,10 +52,13 @@ export const openByPassword = (r: KeyRecord, wrapKey: Uint8Array) => unwrapVault
 export const openByRecovery = (r: KeyRecord, code: string) => unwrapVaultKey(recoveryKeyFrom(code), r.byRecovery);
 export const rewrap = (r: KeyRecord, box: Uint8Array, wrapKey: Uint8Array): KeyRecord => ({ ...r, byPassword: seal(wrapKey, box, "vault-key") });
 export const recoveryOf = (r: KeyRecord, box: Uint8Array) => openText(box, r.recovery, "recovery");
+export const withPin = (r: KeyRecord, box: Uint8Array, pin: string): KeyRecord => ({ ...r, pin: seal(box, pin, "account-pin") });
+export const pinOf = (r: KeyRecord, box: Uint8Array) => (r.pin ? openText(box, r.pin, "account-pin") : null);
 
 // The PIN. Six digits are guessed in a second by whoever holds what they protect, so they are only half of the lock: the
 // other half (`share`) is kept where wrong tries are counted (the phone's Keystore or Keychain, marobotic.dev for a
-// browser) and is thrown away after ten.
+// browser) and is thrown away after ten. Each device has a lock of its own made this way; that they all take the same PIN is
+// KeyRecord's `pin`, which only an open device can read.
 export function pinParts(device: string, pin: string) {
   const k = deriveKeys(`vault-files-pin:${device}`, pin);   // Argon2id
   return { verifier: toBase64(k.authKey), half: k.wrapKey };

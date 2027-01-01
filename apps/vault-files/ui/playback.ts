@@ -76,10 +76,11 @@ export async function connectMedia(preview: Preview): Promise<{ url: string; clo
 
 /**
  * One picture in the stage, zoomed and moved by PhotoSwipe. Of its gallery nothing is used: the neighbours would have to be
- * downloaded and opened, and the stage also shows films. `image` only has to load: it gives the size.
+ * downloaded and opened, and the stage also shows films. `image` only has to load: it gives the size. `tap`: one tap, or one
+ * click, that turns out not to be the first of two.
  */
-export function zoomPhoto(stage: HTMLElement, image: HTMLImageElement, zoomIn: HTMLButtonElement, zoomOut: HTMLButtonElement, reset: HTMLButtonElement) {
-  let photo: PhotoSwipe | undefined, gone = false, click = { at: 0, x: 0, y: 0 };
+export function zoomPhoto(stage: HTMLElement, image: HTMLImageElement, zoomIn: HTMLButtonElement, zoomOut: HTMLButtonElement, reset: HTMLButtonElement, tap: () => void) {
+  let photo: PhotoSwipe | undefined, gone = false, one = 0, click = { at: 0, x: 0, y: 0 };
   const level = () => { const s = photo?.currSlide; return s ? s.currZoomLevel / s.zoomLevels.initial : 1; };
   const zoom = (to: number, at?: Point, ms: number | false = 250) => photo?.currSlide?.zoomTo(to * photo.currSlide.zoomLevels.initial, at, ms);
   const tools = () => {
@@ -104,11 +105,11 @@ export function zoomPhoto(stage: HTMLElement, image: HTMLImageElement, zoomIn: H
       appendToEl: stage, getViewportSizeFn: () => ({ x: stage.clientWidth, y: stage.clientHeight }),
       showHideAnimationType: "none", bgOpacity: 1, loop: false, allowPanToNext: false, pinchToClose: false, closeOnVerticalDrag: false,
       trapFocus: false, returnFocus: false, escKey: false, arrowKeys: false, arrowPrev: false, arrowNext: false, zoom: false, close: false, counter: false,
-      bgClickAction: false, tapAction: false, doubleTapAction: "zoom",
+      bgClickAction: tap, tapAction: tap, doubleTapAction: "zoom",
       imageClickAction: (at, e) => {   // the mouse: two clicks in the same place
         const twice = e.timeStamp - click.at < 350 && Math.hypot(at.x - click.x, at.y - click.y) < 30;
-        click = { at: twice ? 0 : e.timeStamp, ...at };
-        if (twice) photo?.currSlide?.toggleZoom(at);
+        click = { at: twice ? 0 : e.timeStamp, ...at }; clearTimeout(one);
+        if (twice) photo?.currSlide?.toggleZoom(at); else one = window.setTimeout(tap, 350);
       },
     });
     // small pictures fill the stage as well; 2.5 times by two taps, 8 at most
@@ -135,5 +136,5 @@ export function zoomPhoto(stage: HTMLElement, image: HTMLImageElement, zoomIn: H
   };
   image.addEventListener("load", start, { once: true });
   tools();
-  return () => { gone = true; resize.disconnect(); stage.removeEventListener("pointerdown", down); stage.removeEventListener("pointercancel", cancel); photo?.destroy(); };
+  return () => { gone = true; clearTimeout(one); resize.disconnect(); stage.removeEventListener("pointerdown", down); stage.removeEventListener("pointercancel", cancel); photo?.destroy(); };
 }

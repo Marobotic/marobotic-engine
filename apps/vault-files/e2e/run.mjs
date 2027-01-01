@@ -72,6 +72,8 @@ async function signIn(p) {
   await p.getByRole("button", { name: "Sign in", exact: true }).click();
 }
 const twoPins = async (p, d) => { await p.getByText("Choose a PIN").waitFor(); await pin(p, d); await p.getByText("Once more").waitFor(); await pin(p, d); await p.locator(".bar.main").waitFor(); };
+/** A new device: signed in with the password, it asks for the PIN the account has. */
+const samePin = async (p, d) => { await p.getByText("Your PIN", { exact: true }).waitFor(); await pin(p, d); await p.locator(".bar.main").waitFor(); };
 const put = async (p, menu, list) => { await p.getByRole("button", { name: "Add", exact: true }).click(); const [c] = await Promise.all([p.waitForEvent("filechooser"), p.getByRole("menuitem", { name: menu }).click()]); await c.setFiles(list); };
 const card = (p, n) => p.locator(".file", { hasText: n });
 /** A double click, or a tap on the phone. */
@@ -96,7 +98,7 @@ async function second() {
     await a.goBack(); await a.getByRole("button", { name: "Lock" }).click(); await a.getByRole("button", { name: "Open with your passkey" }).waitFor(); await shot(a, "13-passkey-lock"); await a.getByRole("button", { name: "Open with your passkey" }).click(); await a.locator(".bar.main").waitFor();
     await settings(); await a.getByRole("button", { name: "Sign out" }).click(); await a.locator(".m-modal").getByRole("button", { name: "Sign out" }).click();
     await a.getByRole("button", { name: "Sign in with a passkey" }).click(); await a.locator(".bar.main").waitFor();
-    await settings(); await a.getByRole("button", { name: "Set", exact: true }).click(); await twoPins(a, "804215");
+    await settings(); await a.getByRole("button", { name: "Set", exact: true }).click(); await samePin(a, "804215");
     step("a passkey signs in and opens, also with no PIN at all");
   }
   await a.evaluate(() => localStorage.setItem("vf.set", JSON.stringify({ rate: 0 }))); await a.reload(); await a.getByText("Forgot PIN").waitFor(); await pin(a, "804215"); await a.locator(".bar.main").waitFor();
@@ -152,8 +154,18 @@ async function second() {
   step("a new PIN replaces the old one");
   password = "another password"; const b = await device({ width: 390, height: 800 }, "D");
   await signIn(b); await b.getByLabel("Recovery code").fill("AAAA"); await b.getByRole("button", { name: "Open my files" }).click(); await b.getByText("doesn\x27t open these files").waitFor();
-  await b.getByLabel("Recovery code").fill(recovery); await b.getByRole("button", { name: "Open my files" }).click(); await twoPins(b, "739105"); await said(b, "Paper.pdf", /Online only/);
-  step("after a password reset the recovery code opens the files");
+  await b.getByLabel("Recovery code").fill(recovery); await b.getByRole("button", { name: "Open my files" }).click();
+  await b.getByText("Your PIN", { exact: true }).waitFor(); await shot(b, "24-your-pin"); await pin(b, "804215"); await b.getByText("Wrong PIN").waitFor(); await samePin(b, "517390"); await said(b, "Paper.pdf", /Online only/);
+  step("after a password reset the recovery code opens the files, and the PIN is the account's");
+  await b.getByRole("button", { name: "Settings" }).click(); await b.getByRole("button", { name: "Change" }).click(); await twoPins(b, "739105");
+  const lock = async () => { await a.getByRole("button", { name: "Lock" }).click(); await a.getByText("Forgot PIN").waitFor(); }, opens = async (d) => { await pin(a, d); await a.locator(".bar.main").waitFor(); };
+  await lock(); await pin(a, "739105"); await a.getByText("still has its old one").waitFor(); await shot(a, "25-old-pin"); await opens("517390"); await a.getByText("same PIN as your others").waitFor();
+  await lock(); await opens("739105"); await lock(); await pin(a, "517390"); await a.getByText("Wrong PIN", { exact: true }).waitFor(); await opens("739105"); step("a PIN changed on one device is the other's too, once it was open");
+  // as 0.4.1 left it: the account has no PIN, each device its own
+  const record = (drop) => a.evaluate(async (drop) => { const headers = { authorization: `Bearer ${JSON.parse(localStorage.getItem("vf.me")).session}`, "content-type": "application/json" }, r = await (await fetch("/api/key", { headers })).json(); if (drop) { delete r.key.pin; await fetch("/api/key", { method: "PUT", headers, body: JSON.stringify({ base: r.rev, key: r.key }) }); const me = JSON.parse(localStorage.getItem("vf.me")); delete me.same; localStorage.setItem("vf.me", JSON.stringify(me)); } return JSON.stringify(r.key); }, drop);
+  await record(true); await a.reload(); await a.getByText("Forgot PIN").waitFor(); await opens("739105"); for (let n = 0; !(await record()).includes('"pin"'); n++) { assert.ok(n < 50, "the account has it now"); await a.waitForTimeout(200); }
+  assert.ok(!(await record()).includes("739105")); await said(a, "Paper.pdf", /./); step("a PIN from before becomes the account's, sealed, and every file is still there");
+  await lock(); await a.getByRole("button", { name: "Forgot PIN" }).click(); await signIn(a); await twoPins(a, "264915"); step("a forgotten PIN is replaced after signing in");
   assert.deepEqual(problems, []); console.log(`${kind}, second round: all good`);
 }
 async function moves() {
@@ -305,12 +317,19 @@ try {
 
   // a second device
   const b = await device({ width: 390, height: 800 }, "B");
-  await signIn(b); await twoPins(b, "739105");
+  await signIn(b); await samePin(b, "804215");
   await said(b, "Backup.bin", /Online only/); await card(b, "Beach.png").locator("img").waitFor(); await b.waitForTimeout(400); await shot(b, "6-phone");
   await enter(b, "Beach.png"); await b.locator(".stage img").waitFor(); await b.waitForFunction(() => document.querySelector(".stage img").naturalWidth === 1280); await b.waitForTimeout(300); await shot(b, "7-phone-picture");
   const at = () => b.evaluate(() => { const r = document.querySelector(".stage img").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }), fit = (await at()).w;
   const sized = async (why, ok) => { for (let n = 0; n < 40; n++) { if (ok((await at()).w / fit)) return; await b.waitForTimeout(50); } assert.fail(`${why}: ${(await at()).w / fit}`); }, whole = async () => { await b.getByRole("button", { name: /%$/ }).click(); await sized("fits again", (z) => Math.abs(z - 1) < 0.01); await b.waitForTimeout(300); };
   const held = async (why, x, y, u, v) => { const r = await at(), dx = (x - r.x) / r.w - u, dy = (y - r.y) / r.h - v; assert.ok(Math.hypot(dx * r.w, dy * r.h) < 3, `${why}: ${Math.round(dx * r.w)}, ${Math.round(dy * r.h)} px off`); };
+  // the whole screen, and one tap for the controls
+  const shown = async (yes) => { await b.waitForFunction((yes) => [".bar", ".media-tools"].every((s) => { const c = getComputedStyle(document.querySelector(`.page.media ${s}`)); return yes ? c.visibility === "visible" && c.opacity === "1" : c.visibility === "hidden" && c.opacity === "0"; }), yes); };
+  const full = () => b.evaluate(() => { const r = document.querySelector(".stage").getBoundingClientRect(); return [r.x, r.y, r.width - innerWidth, r.height - innerHeight].map((n) => Math.round(n) + 0); });
+  assert.deepEqual(await full(), [0, 0, 0, 0]); { const r = await at(); assert.ok(Math.abs(r.w - 390) < 1 && Math.abs(r.y + r.h / 2 - 400) < 1, "as wide as the screen, in its middle"); }
+  await shown(true); await b.touchscreen.tap(195, 400); await shown(false); await shot(b, "7b-only-the-picture"); await b.touchscreen.tap(195, 120); await shown(true);
+  { const was = (await at()).w; await b.touchscreen.tap(195, 400); await b.touchscreen.tap(195, 400); await sized("two taps zoom", (z) => Math.abs(z - 2.5) < 0.01); await b.waitForTimeout(500); await shown(true); await whole(); assert.ok(Math.abs((await at()).w - was) < 1); }
+  step("a photo has the whole screen, one tap hides the controls and the next shows them");
   await b.getByRole("button", { name: "Zoom in" }).click(); await sized("the button zooms", (z) => Math.abs(z - 1.5) < 0.01); await whole();
   { const r = await at(), x = r.x + 60, y = r.y + r.h / 2; await b.mouse.dblclick(x, y); await sized("two clicks zoom", (z) => Math.abs(z - 2.5) < 0.01); await shot(b, "22-zoomed"); await b.waitForTimeout(400); await b.mouse.dblclick(x, y); await sized("and back", (z) => Math.abs(z - 1) < 0.01); }
   { const r = await at(), x = r.x + 290, y = r.y + 200; await b.mouse.move(x, y); for (let n = 0; n < 6; n++) await b.mouse.wheel(0, -120); await sized("the wheel zooms", (z) => z > 2.5); const w = await at(); assert.ok(Math.abs((x - w.x) / w.w - 290 / r.w) * w.w < 3, "around the mouse"); await whole(); }
@@ -341,7 +360,9 @@ try {
     step("fingers zoom where they are and move the picture");
   }
   await b.goBack(); await said(b, "Beach.png", /On this device/);
-  if (made.webm) { await enter(b, "Waves.webm"); await b.waitForFunction(() => document.querySelector(".stage video")?.currentTime > 0.2); await shot(b, "23-video"); await b.goBack(); await b.locator(".player").waitFor({ state: "detached" }); await said(b, "Waves.webm", /Online only/); }
+  if (made.webm) { await enter(b, "Waves.webm"); await b.waitForFunction(() => document.querySelector(".stage video")?.currentTime > 0.2); assert.deepEqual(await full(), [0, 0, 0, 0]); await shot(b, "23-video");
+    await b.evaluate(() => { const v = document.querySelector(".stage video"); v.loop = true; v.pause(); }); await b.touchscreen.tap(195, 300); await shown(false); await shot(b, "23b-only-the-video"); await b.touchscreen.tap(195, 300); await shown(true); await b.evaluate(() => document.querySelector(".stage video").play()); await shown(false); step("and a video, where they also go by themselves");
+    await b.goBack(); await b.locator(".player").waitFor({ state: "detached" }); await said(b, "Waves.webm", /Online only/); }
   await enter(b, "Shopping.txt"); await b.getByText("Milk").waitFor(); await b.goBack();
   await card(b, "Backup.bin").getByLabel("More").click(); await shot(b, "8-phone-menu"); await b.getByRole("menuitem", { name: "Save outside" }).click();
   const [dl] = await Promise.all([b.waitForEvent("download"), b.getByRole("button", { name: "Save", exact: true }).click()]);
@@ -379,7 +400,7 @@ try {
   await a.getByText("Sign in with your marobotic").waitFor();
   await signIn(a); await twoPins(a, "804215"); await said(a, "Long.bin", /On this device/);
   step("wrong PINs, ten of them, back in with the password");
-  assert.deepEqual(problems, []);
+  assert.deepEqual(problems, []); assert.deepEqual(toasts.filter((t) => /toast: $/.test(t)), [], "no empty message");
   console.log(`${kind}: all good`);
 } catch (e) { if (e) { code = 1; console.error(e, problems, toasts.slice(-8)); for (const c of open) for (const p of c.pages()) await p.screenshot({ path: join(shots ?? tmp, `failed-${c.pages().indexOf(p)}-${Date.now()}.png`) }).catch(() => {}); } }
 await Promise.all(open.map((c) => c.close())); site.close(); files.close(); accounts.close();

@@ -9,10 +9,13 @@ body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none
 input, textarea, .copyable { -webkit-user-select: text; user-select: text; }
 :focus-visible { outline: 2px solid var(--accentText); outline-offset: 2px; }
 .m-field:focus-visible { outline: none; }
+/* what the phone itself keeps of the edges; Android's app says it while a photo has the whole screen (MainActivity.kt) */
+:root { --top: env(safe-area-inset-top, 0px); --right: env(safe-area-inset-right, 0px); --bottom: env(safe-area-inset-bottom, 0px); --left: env(safe-area-inset-left, 0px); }
 #app { height: 100%; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 /* over everything while the app is in the background, so its preview shows nothing */
 #cover { position: fixed; inset: 0; z-index: 200; background: var(--bg); }
 .page { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.page.over { position: fixed; inset: 0; z-index: 30; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); background: var(--bg); }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding-bottom: env(safe-area-inset-bottom); scrollbar-width: thin; scrollbar-color: var(--surface4) transparent; }
 
 /* signing in, the PIN, the recovery code */
@@ -121,7 +124,13 @@ input, textarea, .copyable { -webkit-user-select: text; user-select: text; }
 .drop { position: fixed; inset: 0; z-index: 40; border: 2px dashed var(--accentText); pointer-events: none; }
 .drop b { position: absolute; left: 50%; top: 12px; padding: 12px 20px; border: 1px solid var(--accentText); background: var(--surface3); font: 700 16px/20px var(--ui); transform: translateX(-50%); }
 
-/* one file, the whole page */
+/* one file, the whole page; a photo or a video the whole screen, its controls over it and clear of the clock */
+.page.media { padding: 0; }
+.page.media > .stage { position: absolute; inset: 0; background: #000; }
+.page.media > .bar { position: relative; z-index: 2; height: calc(64px + var(--top)); padding: var(--top) calc(16px + var(--right)) 0 calc(16px + var(--left)); border: 0; background: color-mix(in srgb, var(--surface) 88%, transparent); }
+.page.media :is(.bar, .side, .media-tools) { transition: opacity .25s var(--ease), visibility .25s; }
+.page.media.bare :is(.bar, .side, .media-tools) { opacity: 0; visibility: hidden; }
+.page.media.bare:has(.player) { cursor: none; }
 .stage { position: relative; display: grid; place-items: center; flex: 1; min-height: 0; overflow: hidden; background: var(--page); }
 /* the photo: what PhotoSwipe's own sheet says about moving and zooming, inside the stage */
 .pswp { position: absolute; inset: 0; z-index: 0; overflow: hidden; outline: 0; contain: layout style size; }
@@ -145,25 +154,22 @@ input, textarea, .copyable { -webkit-user-select: text; user-select: text; }
 .media-tools .m-btn { padding: 0 10px; gap: 4px; }
 .media-tools .push { flex: 1; }
 .media-tools .time { padding: 0 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.stage > .media-tools { position: absolute; bottom: calc(12px + env(safe-area-inset-bottom)); }
+.stage > .media-tools { position: absolute; bottom: calc(12px + var(--bottom)); }
 .stage > .media-tools .m-btn { min-width: 64px; }
-.player > .media-tools { position: absolute; inset: auto 0 0; flex-wrap: wrap; padding: 4px 12px calc(6px + env(safe-area-inset-bottom)); transition: opacity .2s; }
-.player.idle { cursor: none; }
-.player.idle > .media-tools, .stage:has(.player.idle) > .side { opacity: 0; pointer-events: none; }
+.player > .media-tools { position: absolute; inset: auto 0 0; flex-wrap: wrap; padding: 4px calc(12px + var(--right)) calc(6px + var(--bottom)) calc(12px + var(--left)); }
 .m-ibtn.off { opacity: .45; }
 .m-range { -webkit-appearance: none; appearance: none; height: 24px; margin: 0; border-radius: 0; background: linear-gradient(90deg, var(--accentText) var(--v, 0%), color-mix(in srgb, var(--fg) 45%, transparent) var(--v, 0%) var(--b, 0%), color-mix(in srgb, var(--fg) 20%, transparent) max(var(--v, 0%), var(--b, 0%))) center / 100% 4px no-repeat; cursor: pointer; }
 .m-range::-webkit-slider-thumb { -webkit-appearance: none; width: 6px; height: 18px; border: 0; border-radius: 0; background: var(--fg); }
 .m-range::-moz-range-thumb { width: 6px; height: 18px; border: 0; border-radius: 0; background: var(--fg); }
 .m-range:disabled { opacity: .5; cursor: default; }
 .seek { flex: 1 0 100%; } .loud { width: 88px; }
-.page.wide > .bar { display: none; }
 .stage .pdf { position: absolute; inset: 0; overflow: auto; padding: 16px 0; }
 .stage .pdf canvas { display: block; width: min(900px, 100%); height: auto; margin: 0 auto 12px; background: #fff; }
 .stage pre { position: absolute; inset: 0; margin: 0; padding: 24px max(16px, calc((100% - 760px) / 2)) 48px; overflow: auto; font: 400 16px/26px var(--ui); white-space: pre-wrap; overflow-wrap: anywhere; }
 .stage .wait { display: grid; justify-items: center; gap: 12px; width: min(280px, 80%); color: var(--muted); text-align: center; }
 .stage .wait .m-prog { width: 100%; }
 .stage .side { position: absolute; top: 50%; width: 44px; height: 64px; margin-top: -32px; background: rgb(0 0 0 / .45); color: #fff; }
-.stage .side.l { left: 0; } .stage .side.r { right: 0; }
+.stage .side.l { left: var(--left); } .stage .side.r { right: var(--right); }
 .write { display: flex; flex-direction: column; flex: 1; min-height: 0; width: min(792px, 100%); margin: 0 auto; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); gap: 12px; }
 .write .m-field { height: 44px; font-size: 16px; }
 .write textarea { flex: 1; min-height: 0; padding: 12px; border: 1px solid var(--border2); outline: none; background: var(--bg); color: var(--fg); font: 400 16px/26px var(--ui); resize: none; }

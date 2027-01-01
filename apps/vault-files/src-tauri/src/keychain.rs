@@ -1,5 +1,5 @@
-// The iPhone's Keychain: items that stay on this device. `face`: reading one brings up Face ID (or the iPhone's passcode
-// when Face ID fails). Adapted from apps/vault/src-tauri/src/quick_unlock.rs.
+// The iPhone's Keychain: items that stay on this device. `face`: only Face ID (or the iPhone's passcode, when Face ID
+// fails) opens it, and `open_face` (screen.m) asks for that.
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::data::CFData;
@@ -11,14 +11,12 @@ use core_foundation_sys::string::CFStringRef;
 use security_framework_sys::access_control::{kSecAccessControlUserPresence, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, SecAccessControlCreateWithFlags};
 use security_framework_sys::item::{kSecAttrAccessControl, kSecAttrAccount, kSecAttrService, kSecClass, kSecClassGenericPassword, kSecReturnData, kSecValueData};
 use security_framework_sys::keychain_item::{SecItemAdd, SecItemCopyMatching, SecItemDelete};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
 #[link(name = "Security", kind = "framework")]
 extern "C" {
-    // The line under the app's name on the Face ID / passcode sheet.
-    static kSecUseOperationPrompt: CFStringRef;
     static kSecAttrAccessible: CFStringRef;
 }
-const USER_CANCELED: OSStatus = -128;
 const ITEM_NOT_FOUND: OSStatus = -25300;
 
 fn key(k: CFStringRef) -> CFString {
@@ -59,20 +57,38 @@ pub fn save(service: &str, secret: &[u8], face: bool) -> Result<(), String> {
     }
 }
 
-/// Errors: "cancelled", "gone" (nothing saved any more), or a message to show.
-pub fn open(service: &str, prompt: Option<&str>) -> Result<Vec<u8>, String> {
+pub fn open(service: &str) -> Result<Vec<u8>, String> {
     let mut query = item(service);
     unsafe {
         query.push((key(kSecReturnData), CFBoolean::true_value().as_CFType()));
-        if let Some(p) = prompt {
-            query.push((key(kSecUseOperationPrompt), CFString::new(p).as_CFType()));
-        }
     }
     let mut out: CFTypeRef = std::ptr::null();
     match unsafe { SecItemCopyMatching(CFDictionary::from_CFType_pairs(&query).as_concrete_TypeRef(), &mut out) } {
         0 if !out.is_null() => Ok(unsafe { CFData::wrap_under_create_rule(out as CFDataRef) }.bytes().to_vec()),
-        USER_CANCELED => Err("cancelled".into()),
         ITEM_NOT_FOUND => Err("gone".into()),
-        s => Err(format!("Face ID didn't open it (error {s}).")),
+        s => Err(format!("The Keychain didn't open it (error {s}).")),
+    }
+}
+
+/// Errors: "cancelled", "gone" (nothing saved any more), or a message to show. Waits for the person: not on the main thread.
+pub fn open_face(service: &str, prompt: &str) -> Result<String, String> {
+    extern "C" {
+        fn vf_face_open(service: *const c_char, prompt: *const c_char, what: *mut c_int, code: *mut c_int) -> *mut c_char;
+        fn free(p: *mut c_void);
+    }
+    let (service, prompt) = (CString::new(service).unwrap(), CString::new(prompt).unwrap());
+    let (mut what, mut code) = (3, 0);
+    unsafe {
+        let p = vf_face_open(service.as_ptr(), prompt.as_ptr(), &mut what, &mut code);
+        if p.is_null() {
+            return Err(match what {
+                1 => "cancelled".into(),
+                2 => "gone".into(),
+                _ => format!("Face ID didn't open it (error {code})."),
+            });
+        }
+        let text = CStr::from_ptr(p).to_string_lossy().into_owned();
+        free(p.cast());
+        Ok(text)
     }
 }

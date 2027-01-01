@@ -5,10 +5,10 @@ import { icon } from "../../../packages/ui/marochy2/icons.js";
 import * as account from "../../vault/ui/account.ts";
 import * as captcha from "../../vault/ui/captcha.ts";
 import { inApp, isIos, isMobile, isWeb } from "../../vault/ui/platform.ts";
-import { api, Offline } from "../src/api.ts";
-import { newKeyRecord, newShare, openBox, openByPassword, openByRecovery, recoveryOf, rewrap, sealBox, type KeyRecord } from "../src/crypto.ts";
+import { api, ApiError, Offline } from "../src/api.ts";
+import { newKeyRecord, newShare, openBox, openByPassword, openByRecovery, pinOf, recoveryOf, rewrap, sealBox, withPin, type KeyRecord } from "../src/crypto.ts";
 import { DEFAULTS, type Engine, type Item, type Settings, type State } from "../src/engine.ts";
-import { bio, half, ios, passkey, saveOutside, WrongPin } from "./native.ts";
+import { android, bio, half, ios, passkey, saveOutside, wholeScreen, WrongPin } from "./native.ts";
 import { look } from "./thumb.ts";
 import { connectMedia, registerService, scheduleBackground, zoomPhoto } from "./playback.ts";
 import { nativeUploads, upload, type NativeUpload } from "./native-upload.ts";
@@ -40,12 +40,12 @@ const lasts = (s: number) => (s < 60 ? "under a minute" : s < 3600 ? `${Math.rou
 const clock = (s: number) => { const t = Math.round(s), m = Math.floor(t / 60); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}` : `${m}:${String(t % 60).padStart(2, "0")}`; };
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
-function toast(text: string, kind = "error") {
-  const t = h("div", { class: `m-toast ${kind}` }, text);
+function toast(text: string, kind = "error", ms = kind === "error" ? 6000 : 3000) {
+  const t = h("div", { class: `m-toast ${kind}` }, text || "Something went wrong.");
   $toasts.append(t);
-  setTimeout(() => { t.classList.add("leaving"); setTimeout(() => t.remove(), 250); }, kind === "error" ? 6000 : 3000);
+  setTimeout(() => { t.classList.add("leaving"); setTimeout(() => t.remove(), 250); }, ms);
 }
-const failed = (e: unknown) => { const m = (e as Error)?.message ?? String(e); if (m !== "stopped" && m !== "cancelled" && m !== "locked") toast(m); };
+const failed = (e: unknown) => { const m = (e as Error)?.message || String(e); if (m !== "stopped" && m !== "cancelled" && m !== "locked") toast(m); };
 
 // What is on top of the files. The phone's Back, the browser's and Escape all close the top one.
 type Layer = { el: HTMLElement; end?: () => void; under?: boolean; folder?: string };   // under: a folder, a step back with nothing on top
@@ -99,14 +99,15 @@ function dialog(title: string, body: Kid[], yes: string, go: () => void | Promis
 }
 /** A whole page over the files, with its way back. */
 function page(title: string, ...right: Kid[]) {
-  const head = h("h1", {}, title), el = h("div", { class: "page m-enter", style: "position:fixed;inset:0;z-index:30;background:var(--bg);padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)" });
+  const head = h("h1", {}, title), el = h("div", { class: "page over m-enter" });
   el.append(h("div", { class: "bar" }, ibtn("back", "Back", () => history.back()), head, h("span", { class: "push" }), ...right));
   return { el, head, open: (end?: () => void) => { document.body.append(el); $app.inert = true; return push(el, end); } };
 }
 
 // ------------------------------------------------------------------ this device
-/** `pin`: none when this browser opens only with a passkey. `key`: a passkey has opened it here before. */
-type Me = { email: string; session: string; device: string; pin?: string; bio?: string; key?: boolean };
+/** `pin`: none when this browser opens only with a passkey. `same`: the account's PIN (as the key record has it) that this
+ *  device's lock was made with. `key`: a passkey has opened it here before. */
+type Me = { email: string; session: string; device: string; pin?: string; same?: string; bio?: string; key?: boolean };
 const ME = "vf.me", SET = "vf.set";
 type Sets = Settings & { lock: number; sort: "name" | "added" | "size" | "type"; desc: boolean; rows: boolean; covers: boolean };
 const load = <T>(k: string): T | null => { try { return JSON.parse(localStorage.getItem(k) ?? "null"); } catch { return null; } };
@@ -217,7 +218,7 @@ async function keyStep(email: string, password: string, s: string) {
   }
   let b: Uint8Array;
   try { b = openByPassword(kept.key, wrap); } catch { return recoverScreen(email, wrap, kept); }
-  choosePin(email, b);
+  pinStep(email, b, kept.key);
 }
 function recoveryScreen(code: string, next: () => void) {
   gate(mark(), h("h1", {}, "Keep this code"), h("p", {}, "If you ever reset your password, only this code opens your files again. Nobody else has it, marobotic.dev included."),
@@ -230,13 +231,13 @@ function recoverScreen(email: string, wrap: Uint8Array, kept: { rev: number; key
       let b: Uint8Array;
       try { b = openByRecovery(kept.key, c.i.value); } catch { throw new Error("That code doesn't open these files."); }
       await net.putKey(kept.rev, rewrap(kept.key, b, wrap));
-      choosePin(email, b);
+      pinStep(email, b, kept.key);
     }, btn("Back", () => signInScreen(), "subtle")));
 }
 
 // ------------------------------------------------------------------ the PIN
 /** Six digits, on the pad or a keyboard. `go` says what was wrong, or nothing when it was right. */
-function pinPad(title: string, text: string, go: (pin: string) => Promise<string | void>, below: Kid[] = [], corner?: Kid) {
+function pinPad(title: string, text: string, go: (pin: string) => Promise<string | void>, below: Kid[] = []) {
   let pin = "", busy = false;
   const dots = h("div", { class: "dots" }, ...Array.from({ length: PIN }, () => h("i"))), wrong = h("p", { class: "wrong", role: "alert" });
   const show = () => [...dots.children].forEach((d, i) => d.classList.toggle("on", i < pin.length));
@@ -254,20 +255,59 @@ function pinPad(title: string, text: string, go: (pin: string) => Promise<string
     show(); wrong.textContent = bad; dots.classList.remove("no"); void dots.offsetWidth; dots.classList.add("no");
   }
   const pad = h("div", { class: "pad" }, ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => h("button", { type: "button", onclick: () => key(String(n)) }, String(n))),
-    corner || h("span"), h("button", { type: "button", onclick: () => key("0") }, "0"), h("button", { type: "button", class: "bare", "aria-label": "Delete", onclick: () => key("del") }, icon("back")));
+    h("span"), h("button", { type: "button", onclick: () => key("0") }, "0"), h("button", { type: "button", class: "bare", "aria-label": "Delete", onclick: () => key("del") }, icon("back")));
   gate(mark(), h("h1", {}, title), h("p", {}, text), dots, wrong, pad, ...below);
   onkeydown = (e) => { if (!pad.isConnected || covered()) return; if (/^\d$/.test(e.key)) void key(e.key); else if (e.key === "Backspace") void key("del"); };
 }
+/** This device's own lock, made with the account's PIN (`same`: as the key record has it). */
+async function lockWith(email: string, b: Uint8Array, pin: string, same: string) {
+  const mine = me?.email === email ? me : null, device = mine?.device ?? newDevice(), parts = await eng.pinParts(device, pin), share = newShare(), sealed = await sealBox(parts.half, share, b);
+  if ((me?.email === email ? me : null) !== mine) throw new Error("stopped");   // signed out meanwhile
+  await half.set(net, device, parts.verifier, share);
+  me = Object.assign(mine ?? ({} as Me), { email, session, device, pin: sealed, same });
+  saveMe();
+}
+/** The account's PIN from now on, on every device. Needs marobotic.dev. */
+async function keepPin(b: Uint8Array, pin: string): Promise<string> {
+  for (let i = 0; ; i++) {
+    const kept = await net.key();
+    if (!kept) throw new Error("Sign in again.");
+    const key = withPin(kept.key, b, pin);
+    try { await net.putKey(kept.rev, key); return key.pin!; }
+    catch (e) { if (i > 2 || !(e instanceof ApiError && e.status === 409)) throw e; }   // another device was quicker: once more on what it left
+  }
+}
+/** Opened here: the account's PIN is this device's as well. One set before PINs belonged to the account becomes the account's,
+ *  if it has none (`typed`); otherwise the account's takes its place, as it does after a change on another device. */
+async function samePin(b: Uint8Array, typed?: string) {
+  const mine = me, key = b.slice();
+  try {
+    if (!mine?.pin) return;
+    const kept = await net.key(), pin = kept && pinOf(kept.key, key);
+    if (me !== mine || !kept || (pin && kept.key.pin === mine.same)) return;
+    if (!pin) { if (typed) { mine.same = await keepPin(key, typed); saveMe(); } return; }
+    if (typed !== pin) { await lockWith(mine.email, key, pin, kept.key.pin!); toast("This device now opens with the same PIN as your others.", "ok", 8000); }
+    else { mine.same = kept.key.pin!; saveMe(); }
+  } catch (e) { console.warn("Vault-Files: the PIN is looked at again next time:", e); }   // no line: the one here still opens it
+  finally { key.fill(0); }
+}
+/** Signed in with the password: the PIN the account has already, or a first one. `forgot`: on the way to a new one. */
+let forgot = false;
+function pinStep(email: string, b: Uint8Array, key: KeyRecord) {
+  const pin = pinOf(key, b);
+  if (!pin || forgot) return choosePin(email, b);
+  pinPad("Your PIN", "The one that opens Vault-Files on your other devices.", async (typed) => {
+    if (typed !== pin) return "Wrong PIN";
+    await lockWith(email, b, pin, key.pin!);
+    await opened(b); void offerBio();
+  }, [btn("Forgot PIN", () => choosePin(email, b), "subtle")]);
+}
 function choosePin(email: string, b: Uint8Array, done?: () => void) {
-  const first = () => pinPad("Choose a PIN", "Six digits. It opens Vault-Files on this device.", async (one) => {
+  const first = () => pinPad("Choose a PIN", "Six digits. It opens Vault-Files on all your devices.", async (one) => {
     if (/^(\d)\1+$/.test(one) || "0123456789876543210".includes(one)) return "Choose one that's harder to guess.";
     pinPad("Once more", "Type the same PIN again.", async (two) => {
       if (two !== one) { first(); toast("The two PINs were different."); return; }
-      const device = me?.email === email ? me.device : newDevice();
-      const parts = await eng.pinParts(device, one), share = newShare();
-      await half.set(net, device, parts.verifier, share);
-      me = { ...(me?.email === email ? me : {}), email, session, device, pin: await sealBox(parts.half, share, b) };
-      saveMe();
+      await lockWith(email, b, one, await keepPin(b, one)); forgot = false;
       await opened(b);
       if (done) done(); else void offerBio();
     });
@@ -284,15 +324,16 @@ async function setBio(on: boolean) {
   saveMe();
 }
 
-let failedOnce = false;
+let failedOnce = false, askBio = false;
 function lockScreen() {
   if (!me!.pin) return gate(mark(), h("h1", {}, "Vault-Files"), h("p", {}, me!.email), h("div", { class: "stack" }, keyBtn("Open with your passkey", "primary big"), btn("Sign in another way", () => signInScreen(), "subtle")));
   const useBio = async () => {
+    if (quiet) return;
     quiet = true;
-    try { await opened(await bio.open(me!.bio!)); }
+    try { const b = await bio.open(me!.bio!); await opened(b); void samePin(b); }
     catch (e) {
       const m = (e as Error).message;
-      if (m === "gone" || m === "changed" || m === "none") { delete me!.bio; saveMe(); lockScreen(); toast(`${bio.name} was changed on this device. Use your PIN, then turn it on again in Settings.`); }
+      if (m === "gone" || m === "changed" || m === "none") { delete me!.bio; saveMe(); askBio = true; lockScreen(); toast(`${bio.name} was changed on this device. Use your PIN, then turn it on again.`); }
       else if (m !== "cancelled" && (e as Error).name !== "NotAllowedError") toast(m);
     } finally { quiet = false; }
   };
@@ -302,11 +343,19 @@ function lockScreen() {
     try { share = await half.open(net, me!.device, parts.verifier); }
     catch (e) {
       if (!(e instanceof WrongPin)) return e instanceof Offline ? "Can't reach marobotic.dev to check the PIN." : (e as Error).message;
-      if (e.left) return e.left > 5 ? "Wrong PIN" : `Wrong PIN. ${e.left} ${e.left === 1 ? "try" : "tries"} left.`;
-      signInScreen(); toast("Sign in with your password to choose a new PIN. Your files are safe."); return;
+      if (e.left) {
+        // changed on another device, and this one hasn't been opened since
+        const kept = await Promise.race([net.key().catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 3000))]);
+        const old = kept?.key.pin && kept.key.pin !== me!.same ? " This device still has its old one: type that once, or use Forgot PIN." : "";
+        return `Wrong PIN${old || e.left <= 5 ? "." : ""}${old}${e.left > 5 ? "" : ` ${e.left} ${e.left === 1 ? "try" : "tries"} left.`}`;
+      }
+      forgot = true; signInScreen(); toast("Sign in with your password to choose a new PIN. Your files are safe."); return;
     }
-    await opened(await openBox(parts.half, share, me!.pin!));
-  }, [h("div", { class: "stack" }, me!.key && passkey.supported && keyBtn("Use a passkey", ""), btn("Forgot PIN", () => signInScreen(), "subtle"))], me!.bio ? h("button", { type: "button", class: "bare", title: bio.name, "aria-label": bio.name, onclick: useBio }, icon("usercheck")) : undefined);
+    const b = await openBox(parts.half, share, me!.pin!);
+    await opened(b); void samePin(b, pin);
+    if (askBio) { askBio = false; void offerBio(); }
+  }, [h("div", { class: "stack" }, me!.bio && h("button", { type: "button", class: "m-btn", onclick: useBio }, icon("usercheck"), `Use ${bio.name}`), me!.key && passkey.supported && keyBtn("Use a passkey", ""), btn("Forgot PIN", () => { forgot = true; signInScreen(); }, "subtle"))]);
+  $app.firstElementChild!.classList.add("lock");
   // By itself once, as phones do; a browser wants a click first.
   if (me!.bio && inApp && !failedOnce && document.visibilityState === "visible") { failedOnce = true; setTimeout(() => { if (!box) void useBio(); }, 350); }
 }
@@ -324,14 +373,14 @@ function lock() {
 }
 // Out of sight for as long as Settings says, or left alone that long: locked. Not while the phone's own picker or the
 // fingerprint sheet is what covers it, nor while a video plays.
-let away = 0, touched = Date.now(), quiet = false;
+let away = 0, touched = Date.now(), quiet = false, sheet = false;
 const playing = () => [...document.querySelectorAll("video, audio")].some((v) => !(v as HTMLMediaElement).paused);
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") { away = Date.now(); if (inApp && box && !quiet) $cover.hidden = false; if (!sets.lock && !quiet) lock(); return; }
+  if (document.visibilityState === "hidden") { away = Date.now(); sheet = quiet; if (inApp && box && !quiet) $cover.hidden = false; if (!sets.lock && !quiet) lock(); return; }
   if (away && !quiet && Date.now() - away >= sets.lock * 60_000) lock();
   away = 0; $cover.hidden = true;
   if (session && started) void eng.refresh();
-  if (!box && me && inApp) lockScreen();
+  if (!box && me && inApp && !quiet && document.querySelector(".lock")) { if (!sheet) failedOnce = false; lockScreen(); }
 });
 for (const n of ["pointerdown", "keydown", "wheel"]) addEventListener(n, () => { touched = Date.now(); }, { passive: true, capture: true });
 setInterval(() => {
@@ -726,6 +775,8 @@ function viewer(id: string) {
   const edit = btn("Edit", () => { const i = itemOf(cur); if (i) { history.back(); setTimeout(() => void writer(i), 80); } }, "compact");
   const p = page("", edit, more), stage = h("div", { class: "stage" });
   p.el.append(stage);
+  // A photo or a video has the whole screen, with the controls over it: one tap hides them, the next shows them.
+  const isBare = () => p.el.classList.contains("bare"), bare = (on: boolean) => { p.el.classList.toggle("bare", on); wholeScreen(p.el.classList.contains("media"), on); };
   const row = () => shown().filter((i) => ["image", "video"].includes(kindOf(i)));
   const step = (d: number) => { const r = row(), n = r.findIndex((i) => i.id === cur), to = n < 0 ? undefined : r[n + d]; if (to) void show(to.id); };
   async function show(which: string, stream = true) {
@@ -734,7 +785,8 @@ function viewer(id: string) {
     if (!i) return history.back();
     p.head.textContent = i.name; edit.hidden = !isText(i) || !!i.up;
     const kind = kindOf(i), moving = kind === "video" || kind === "music";
-    const cant = () => { if (mine === turn) stage.replaceChildren(h("div", { class: "wait" }, icon(kind), "This device can't play or display this file.", btn("Try again", () => void show(which)), btn("Save outside the app", () => outside(i)))); };
+    p.el.classList.toggle("media", kind === "image" || kind === "video"); bare(kind !== "music" && isBare());
+    const cant = () => { if (mine !== turn) return; bare(false); stage.replaceChildren(h("div", { class: "wait" }, icon(kind), "This device can't play or display this file.", btn("Try again", () => void show(which)), btn("Save outside the app", () => outside(i)))); };
     const arrows = () => {
       const r = row(), n = r.findIndex((x) => x.id === which);
       if (n > 0) stage.append(ibtn("left", "Previous", () => step(-1), "side l"));
@@ -749,7 +801,7 @@ function viewer(id: string) {
       const close = () => { source?.close(); if (preview) void eng.closeMedia(preview.token).catch(() => {}); };
       if (mine !== turn || !box) return close();
       if (!source) { close(); return whole(); }
-      end = player(stage, i, source.url, close, whole, true);
+      end = player(stage, i, source.url, close, whole, true, bare);
       if (kind === "video") arrows();
       return;
     }
@@ -758,7 +810,7 @@ function viewer(id: string) {
     const tick = setInterval(() => { const n = itemOf(which); prog.hidden = n?.down === undefined; if (n?.down !== undefined) { prog.style.setProperty("--v", `${(n.down / n.size) * 100}%`); say.textContent = `Downloading, ${mb(n.down)} of ${mb(n.size)}`; } else say.textContent = "Opening…"; }, 200);
     let b: Blob;
     try { b = await eng.view(which); }
-    catch (e) { if (mine === turn && box) { stage.replaceChildren(h("div", { class: "wait" }, (e as Error).message, btn("Try again", () => void show(which)))); } return; }
+    catch (e) { if (mine === turn && box) { bare(false); stage.replaceChildren(h("div", { class: "wait" }, (e as Error).message, btn("Try again", () => void show(which)))); } return; }
     finally { clearInterval(tick); clearTimeout(later); }
     if (mine !== turn || !box) return void eng.close(which);
     const url = URL.createObjectURL(b);
@@ -769,9 +821,9 @@ function viewer(id: string) {
       const zin = ibtn("plus", "Zoom in", () => {}), zout = ibtn("minus", "Zoom out", () => {}), fit = btn("Fit", () => {}, "subtle compact");
       fit.title = "Fit to the screen";
       stage.replaceChildren(h("div", { class: "media-tools", role: "group", "aria-label": "Photo zoom" }, zout, fit, zin));
-      const stop = zoomPhoto(stage, image, zin, zout, fit);
+      const stop = zoomPhoto(stage, image, zin, zout, fit, () => bare(!isBare()));
       end = () => { stop(); drop(); };
-    } else if (moving) { end = player(stage, i, url, drop, cant, false); }
+    } else if (moving) { end = player(stage, i, url, drop, cant, false, bare); }
     else if (kind === "notes") { const text = await b.text(); if (mine === turn) stage.replaceChildren(h("pre", { class: "copyable" }, text)); }
     else if (i.type === "application/pdf") {
       const where = h("div", { class: "pdf" }); stage.replaceChildren(where);
@@ -779,17 +831,17 @@ function viewer(id: string) {
     } else cant();
     if ((kind === "image" || kind === "video") && mine === turn) arrows();
   }
-  const keys = (e: KeyboardEvent) => { if (layers.at(-1)?.el !== p.el || stage.querySelector(".player")) return; if (e.key === "ArrowLeft") step(-1); if (e.key === "ArrowRight") step(1); };
+  const keys = (e: KeyboardEvent) => { if (layers.at(-1)?.el !== p.el) return; if (e.key === "Tab") bare(false); if (stage.querySelector(".player")) return; if (e.key === "ArrowLeft") step(-1); if (e.key === "ArrowRight") step(1); };
   let x0 = 0, y0 = 0;
   stage.addEventListener("touchstart", (e) => { x0 = e.touches.length === 1 ? e.touches[0]!.clientX : NaN; y0 = e.touches[0]!.clientY; }, { passive: true });
   stage.addEventListener("touchend", (e) => { const t = e.changedTouches[0]!, dx = t.clientX - x0; if (!stage.classList.contains("near") && Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(t.clientY - y0) && !(e.target as Element).closest(".pdf, pre, .media-tools")) step(dx > 0 ? -1 : 1); });
   addEventListener("keydown", keys);
-  p.open(() => { turn++; end?.(); removeEventListener("keydown", keys); });
+  p.open(() => { turn++; end?.(); removeEventListener("keydown", keys); wholeScreen(false, false); });
   void show(id);
 }
 
 /** Plays a video or music, from the start as soon as three seconds of it are here. Arrow keys move through it. */
-function player(stage: HTMLElement, i: Item, url: string, close: () => void, cant: () => void, stream: boolean) {
+function player(stage: HTMLElement, i: Item, url: string, close: () => void, cant: () => void, stream: boolean, bare: (on: boolean) => void) {
   const music = kindOf(i) === "music", v = h(music ? "audio" : "video", { playsinline: true, preload: "auto", "aria-label": i.name });
   const screen = stage.closest<HTMLElement>(".page")!, known = () => Number.isFinite(v.duration) && v.duration > 0;
   const skip = (secs: number) => { v.currentTime = Math.max(0, Math.min(known() ? v.duration : Infinity, v.currentTime + secs)); wake(); };
@@ -803,12 +855,12 @@ function player(stage: HTMLElement, i: Item, url: string, close: () => void, can
   const speed = btn("1×", () => menu(speed, [0.5, 0.75, 1, 1.25, 1.5, 2].map((n) => ({ label: `${n}×`, on: v.playbackRate === n, go: () => { v.playbackRate = n; speed.textContent = `${n}×`; } })), "Speed"), "subtle compact");
   speed.setAttribute("aria-label", "Speed");
   const small = !music && document.pictureInPictureEnabled && ibtn("external", "Small window", () => void (document.pictureInPictureElement ? document.exitPictureInPicture() : (v as HTMLVideoElement).requestPictureInPicture()).catch(failed));
-  const wide = (on: boolean) => { screen.classList.toggle("wide", on); full.classList.toggle("on", on); };
-  const full = ibtn("expand", "Full screen", () => {
+  const wide = (on: boolean) => { screen.classList.toggle("wide", on); if (full) full.classList.toggle("on", on); };
+  const full = !android && ibtn("expand", "Full screen", () => {
     const iphone = (v as { webkitEnterFullscreen?: () => void }).webkitEnterFullscreen, on = !screen.classList.contains("wide");
     if (!document.fullscreenEnabled && iphone) return iphone.call(v);
-    wide(on);   // the Android app has no full screen of the browser's; there the page alone gives the video its room
-    if (document.fullscreenEnabled && !inApp) void (on ? document.documentElement.requestFullscreen() : document.exitFullscreen()).catch(() => {});
+    wide(on);
+    if (document.fullscreenEnabled) void (on ? document.documentElement.requestFullscreen() : document.exitFullscreen()).catch(() => {});
   });
   const left = () => { if (!document.fullscreenElement) wide(false); };
   const message = h("div", { class: "wait", role: "status" }, "Buffering…");
@@ -816,19 +868,21 @@ function player(stage: HTMLElement, i: Item, url: string, close: () => void, can
   const box = h("div", { class: `player ${music ? "music" : ""}` }, music && icon("music"), v, message, bar);
   stage.replaceChildren(box);
 
-  // The bar goes while a video plays and nothing moves. A tap shows it, two at the side skip, as on phones everywhere.
+  // The controls go while a video plays and nothing moves. A tap shows or hides them, two at the side skip, as on phones everywhere.
+  const over = new AbortController();
   let first = true, closed = false, idle = 0, tapped = 0, tapAt = 0;
-  const wake = () => { box.classList.remove("idle"); clearTimeout(idle); if (!music) idle = setTimeout(() => { if (!v.paused && !bar.matches(":focus-within:has(:focus-visible)")) box.classList.add("idle"); }, 2800) as unknown as number; };
+  const rest = () => { clearTimeout(idle); if (!music) idle = setTimeout(() => { if (!v.paused && layers.at(-1)?.el === screen && !screen.matches(":has(:focus-visible)")) bare(true); }, 2800) as unknown as number; };
+  const wake = () => { if (!music) bare(false); rest(); };
   v.addEventListener("click", (e) => {
     const m = e as PointerEvent;
     if (m.pointerType === "mouse") return toggle();
     const r = v.getBoundingClientRect(), side = (m.clientX - r.left) / r.width, now = Date.now(), twice = now - tapped < 320 && Math.abs(m.clientX - tapAt) < 60;
     tapped = now; tapAt = m.clientX;
     if (twice && (side < 0.35 || side > 0.65)) return skip(side < 0.5 ? -10 : 10);
-    if (box.classList.contains("idle")) wake(); else if (!v.paused) box.classList.add("idle");
+    if (screen.classList.contains("bare")) wake(); else bare(true);
   });
-  v.addEventListener("dblclick", () => { if (!isMobile && !music) full.click(); });
-  box.addEventListener("pointermove", wake);
+  v.addEventListener("dblclick", () => { if (!isMobile && !music && full) full.click(); });
+  screen.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") wake(); else rest(); }, { signal: over.signal });
 
   const show = () => {
     const at = v.currentTime, ends = known() ? v.duration : 0;
@@ -843,7 +897,7 @@ function player(stage: HTMLElement, i: Item, url: string, close: () => void, can
     if (first && (isIos ? v.readyState >= 1 : v.readyState >= 3) && (isIos || !stream || got - at >= 3 || (ends && got >= ends - 0.1) || v.readyState === 4 || v.networkState === 1)) { first = false; void v.play().catch(() => {}); }
     message.hidden = !(first || (!v.paused && v.readyState < 3));
   };
-  const state = () => { const p = v.paused ? "play" : "pause"; if (play.dataset.p !== p) { play.dataset.p = p; play.replaceChildren(icon(p)); play.title = p === "play" ? "Play" : "Pause"; play.setAttribute("aria-label", play.title); } loud.value = String(v.muted ? 0 : v.volume); loud.style.setProperty("--v", `${v.muted ? 0 : v.volume * 100}%`); mute.classList.toggle("off", v.muted); wake(); show(); };
+  const state = () => { const p = v.paused ? "play" : "pause"; if (play.dataset.p !== p) { play.dataset.p = p; play.replaceChildren(icon(p)); play.title = p === "play" ? "Play" : "Pause"; play.setAttribute("aria-label", play.title); } loud.value = String(v.muted ? 0 : v.volume); loud.style.setProperty("--v", `${v.muted ? 0 : v.volume * 100}%`); mute.classList.toggle("off", v.muted); if (v.ended) wake(); else rest(); show(); };
   for (const n of ["play", "pause", "volumechange", "ended"]) v.addEventListener(n, state);
   for (const n of ["timeupdate", "progress", "loadedmetadata", "canplay", "canplaythrough", "suspend", "waiting", "playing", "seeking", "seeked", "durationchange"]) v.addEventListener(n, show);
   v.addEventListener("error", () => { if (!closed) { console.warn("Vault-Files couldn't play it:", v.error?.code, v.error?.message); stop(); cant(); } });
@@ -853,14 +907,14 @@ function player(stage: HTMLElement, i: Item, url: string, close: () => void, can
     if (k === " " && at.closest?.("button") || k.startsWith("arrow") && at.closest?.(".loud")) return;
     if (k === " " || k === "k") toggle(); else if (k === "arrowleft" || k === "j") skip(-10); else if (k === "arrowright" || k === "l") skip(10);
     else if (k === "arrowup" || k === "arrowdown") { v.volume = Math.max(0, Math.min(1, v.volume + (k === "arrowup" ? 0.1 : -0.1))); v.muted = false; }
-    else if (k === "m") v.muted = !v.muted; else if (k === "f" && !music) full.click(); else return;
+    else if (k === "m") v.muted = !v.muted; else if (k === "f" && !music && full) full.click(); else return;
     e.preventDefault();
   };
   addEventListener("keydown", keys); document.addEventListener("fullscreenchange", left);
   v.src = url; state();
   function stop() {
     if (closed) return;
-    closed = true; clearTimeout(idle); removeEventListener("keydown", keys); document.removeEventListener("fullscreenchange", left); wide(false);
+    closed = true; clearTimeout(idle); over.abort(); removeEventListener("keydown", keys); document.removeEventListener("fullscreenchange", left); wide(false);
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     v.pause(); v.removeAttribute("src"); v.load(); close();
   }
@@ -927,7 +981,7 @@ async function settingsPage() {
     try { if ((await passkey.use(net)).email !== me!.email) throw new Error("That passkey is for another account."); }
     catch (e) { throw (e as Error).name === "NotAllowedError" ? new Error("The passkey didn't work, so the PIN stays.") : e; }
     finally { quiet = false; }
-    await half.clear(net, me!.device); delete me!.pin; me!.key = true; saveMe(); render();
+    await half.clear(net, me!.device); delete me!.pin; delete me!.same; me!.key = true; saveMe(); render();
   });
   p.el.append(h("div", { class: "scroll" }, body));
   const row = (title: string, sub: string, ...end: Kid[]) => h("div", { class: "set" }, h("div", {}, h("b", {}, title), sub && h("small", {}, sub)), ...end);
@@ -947,7 +1001,9 @@ async function settingsPage() {
       h("section", {}, h("div", { class: "m-section" }, "Lock"),
         row("Lock when you leave", "", pickBtn(LOCKS.find(([n]) => n === sets.lock)?.[1] ?? "", (at) => menu(at, LOCKS.map(([n, label]) => ({ label, on: n === sets.lock, go: () => { set({ lock: n }); render(); } }))))),
         hasBio && row(bio.name, "", sw(bio.name, !!me.bio, setBio)),
-        row("PIN", me.pin ? "" : "Off: this browser opens only with a passkey.", !!me.pin && !!keys?.length && btn("Remove", dropPin), btn(me.pin ? "Change" : "Set", () => { const b = box!.slice(); popAll(); choosePin(me!.email, b, () => toast("PIN saved", "ok")); })),
+        row("PIN", me.pin ? "The same on all your devices." : "Off: this browser opens only with a passkey.", !!me.pin && !!keys?.length && btn("Remove", dropPin), btn(me.pin ? "Change" : "Set", async () => {
+          const b = box!.slice(), kept = me!.pin ? null : await net.key().catch(() => null); if (!me || !box) return;
+          popAll(); if (kept) pinStep(me.email, b, kept.key); else choosePin(me.email, b, () => toast("PIN changed on all your devices", "ok")); })),
         ...(passkey.supported ? [row("Passkeys", "Sign in and open Vault-Files without the password or PIN.", h("button", { type: "button", class: "m-btn", "aria-label": "Add a passkey", onclick: addKey }, "Add")), ...(keys ?? []).map((k) => row(k.name, `Added ${day(k.made)}`, btn("Remove", () => dialog("Remove this passkey?", [h("p", { style: "margin:0;color:var(--soft)" }, "It no longer opens Vault-Files anywhere. Browsers that opened with it have to sign in again.")], "Remove", async () => { if (!me!.pin && keys!.length === 1) throw new Error("Set a PIN first: this is the only passkey."); await net.passkeyRemove(k.id); await reload(); }, true), "subtle")))] : []),
         row("Recovery code", "Opens your files after a password reset.", btn("Show", async () => {
           try { const k = await net.key(); if (k && box) { const code = recoveryOf(k.key, box); popAll(); recoveryScreen(code, library); } } catch (e) { failed(e); } }))),
@@ -960,7 +1016,9 @@ async function settingsPage() {
   render(); p.open(); void reload();
 }
 async function signOut() {
-  await half.clear(net, me!.device).catch(() => {});
+  const { device } = me!;
+  me = null;   // nothing that is still under way writes it down again
+  await half.clear(net, device).catch(() => {});
   await bio.clear().catch(() => {});
   await eng.forgetAll();
   localStorage.removeItem(ME); location.replace(location.pathname);

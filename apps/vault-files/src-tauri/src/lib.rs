@@ -25,7 +25,7 @@ mod commands {
     /// { share } | { left }. The try is written down before the answer is given.
     #[tauri::command]
     pub fn pin_open(verifier: String) -> Result<String, String> {
-        let Ok(kept) = keychain::open(PIN, None) else { return Ok(r#"{"left":0}"#.into()) };
+        let Ok(kept) = keychain::open(PIN) else { return Ok(r#"{"left":0}"#.into()) };
         let (keep, answer) = pin::open(&kept, &verifier);
         match keep {
             Some(k) => keychain::save(PIN, k.as_bytes(), false)?,
@@ -44,12 +44,19 @@ mod commands {
     /// Waits for Face ID, so never on the main thread.
     #[tauri::command]
     pub async fn bio_open() -> Result<String, String> {
-        let b = tauri::async_runtime::spawn_blocking(|| keychain::open(BIO, Some("Open Vault-Files"))).await.map_err(|e| e.to_string())??;
-        String::from_utf8(b).map_err(|e| e.to_string())
+        tauri::async_runtime::spawn_blocking(|| keychain::open_face(BIO, "Open Vault-Files")).await.map_err(|e| e.to_string())?
     }
     #[tauri::command]
     pub fn bio_clear() {
         keychain::clear(BIO);
+    }
+    /// A photo or a video has the whole screen: the clock goes too.
+    #[tauri::command]
+    pub fn bare(on: bool) {
+        extern "C" {
+            fn vf_bare(on: bool);
+        }
+        unsafe { vf_bare(on) };
     }
 }
 
@@ -66,7 +73,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![commands::pin_set, commands::pin_open, commands::pin_clear, commands::bio_save, commands::bio_open, commands::bio_clear,
+        .invoke_handler(tauri::generate_handler![commands::pin_set, commands::pin_open, commands::pin_clear, commands::bio_save, commands::bio_open, commands::bio_clear, commands::bare,
             media::media_open, media::media_close, media::media_piece,
             upload::upload_write, upload::upload_finish, upload::upload_config, upload::upload_remove, upload::upload_hold, upload::upload_mobile, upload::upload_results]);
     #[cfg(not(target_os = "ios"))]

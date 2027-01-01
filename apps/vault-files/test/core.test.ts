@@ -37,6 +37,15 @@ test("the PIN alone, or the other half alone, opens nothing", async () => {
   await assert.rejects(c.openBox(c.pinParts("other", "123456").half, share, sealed));
 });
 
+test("the account's PIN is in the key record for an open device only", () => {
+  const w = c.wrapKeyOf("a@b.c", "one"), { box, record } = c.newKeyRecord(w);
+  assert.equal(c.pinOf(record, box), null);
+  const r = c.withPin(record, box, "804215");
+  assert.equal(c.pinOf(r, box), "804215"); assert.ok(!JSON.stringify(r).includes("804215"));
+  assert.throws(() => c.pinOf(r, crypto.getRandomValues(new Uint8Array(32)))); assert.throws(() => c.pinOf(r, w));
+  assert.equal(c.pinOf(c.rewrap(r, box, c.wrapKeyOf("a@b.c", "two")), box), "804215");   // a new password leaves it
+});
+
 test("no second ever carries more than the limit and one piece, also after a pause", async () => {
   let t = 0; const rate = 125_000, sent: [number, number][] = [];
   const pace = new Pace(() => rate, () => t, async (ms) => { t += ms; });
