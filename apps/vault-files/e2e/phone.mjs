@@ -66,12 +66,18 @@ async function android() {
   const shot = (n) => writeFileSync(`phone-shots/${n}.png`, execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1e8 }));
   let ws, call = 0; const waits = new Map();
   async function open() {
-    sh(`am start -n ${ID}/.MainActivity`);
+    sh(`am start -n ${ID}/.MainActivity`); let ws2;
     await until("the app's page", async () => {
       adb("forward", "tcp:9333", `localabstract:webview_devtools_remote_${pid()}`);
-      const page = (await (await fetch("http://127.0.0.1:9333/json")).json()).find((p) => p.type === "page");
-      ws = new WebSocket(page.webSocketDebuggerUrl); await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
-      return true;
+      // the one on the screen: after a swipe and a new start the web view from before can still be on the list
+      const pages = (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((p) => p.type === "page"), seen = [];
+      for (const page of pages) {
+        const s = new WebSocket(page.webSocketDebuggerUrl); await new Promise((ok, no) => { s.onopen = ok; s.onerror = no; });
+        const said = await Promise.race([new Promise((ok) => { s.onmessage = ({ data }) => { const d = JSON.parse(data); if (d.id === 1) ok(d.result?.result?.value); }; s.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { returnByValue: true, expression: `({ url: location.href, on: document.visibilityState, age: Math.round(performance.now()), me: (() => { try { return !!localStorage.getItem("vf.me"); } catch (e) { return String(e); } })(), text: document.body.innerText.slice(0, 40), frame: [innerWidth, innerHeight] })` } })); }), sleep(3000)]);
+        seen.push(said); if (said?.on === "visible" && said.frame[0] && !ws2) ws2 = s; else s.close();
+      }
+      console.log("   pages:", JSON.stringify(seen)); if (!ws2) return false;
+      ws = ws2; return true;
     });
     ws.onmessage = ({ data }) => { const d = JSON.parse(data); if (d.method === "Runtime.consoleAPICalled" || d.method === "Log.entryAdded") console.log("   page:", JSON.stringify(d.params.entry?.text ?? d.params.args.map((a) => a.value ?? a.description)).slice(0, 400)); waits.get(d.id)?.(d); waits.delete(d.id); };
     for (const method of ["Runtime.enable", "Log.enable"]) ws.send(JSON.stringify({ id: ++call, method }));
