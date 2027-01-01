@@ -4,7 +4,7 @@ import { appShell } from "../../../packages/ui/app-shell.ts";
 import { icon } from "../../../packages/ui/marochy2/icons.js";
 import * as account from "../../vault/ui/account.ts";
 import * as captcha from "../../vault/ui/captcha.ts";
-import { inApp, isMobile, isWeb } from "../../vault/ui/platform.ts";
+import { inApp, isIos, isMobile, isWeb } from "../../vault/ui/platform.ts";
 import { api, Offline } from "../src/api.ts";
 import { newKeyRecord, newShare, openBox, openByPassword, openByRecovery, recoveryOf, rewrap, sealBox, type KeyRecord } from "../src/crypto.ts";
 import { DEFAULTS, type Engine, type Item, type Settings, type State } from "../src/engine.ts";
@@ -794,13 +794,14 @@ function player(stage: HTMLElement, i: Item, url: string, close: () => void, can
     seek.style.setProperty("--v", `${ends ? (at / ends) * 100 : 0}%`); seek.style.setProperty("--b", `${ends ? (got / ends) * 100 : 0}%`);
     const say = ends ? `${clock(at)} / ${clock(ends)}` : clock(at);
     if (time.textContent !== say) { time.textContent = say; seek.setAttribute("aria-valuetext", say); }
-    // three seconds are here, or all there is, or the browser says it has enough
-    if (first && v.readyState >= 3 && (!stream || got - at >= 3 || (ends && got >= ends - 0.1) || v.readyState === 4 || v.networkState === 1)) { first = false; void v.play().catch(() => {}); }
+    // Three seconds are here, or all there is, or the browser says it has enough. An iPhone fetches nothing past the length
+    // of it until it is told to play, and waits for enough by itself.
+    if (first && (isIos ? v.readyState >= 1 : v.readyState >= 3) && (isIos || !stream || got - at >= 3 || (ends && got >= ends - 0.1) || v.readyState === 4 || v.networkState === 1)) { first = false; void v.play().catch(() => {}); }
     message.hidden = !(first || (!v.paused && v.readyState < 3));
   };
   const state = () => { const p = v.paused ? "play" : "pause"; if (play.dataset.p !== p) { play.dataset.p = p; play.replaceChildren(icon(p)); play.title = p === "play" ? "Play" : "Pause"; play.setAttribute("aria-label", play.title); } loud.value = String(v.muted ? 0 : v.volume); loud.style.setProperty("--v", `${v.muted ? 0 : v.volume * 100}%`); mute.classList.toggle("off", v.muted); wake(); show(); };
   for (const n of ["play", "pause", "volumechange", "ended"]) v.addEventListener(n, state);
-  for (const n of ["timeupdate", "progress", "canplay", "canplaythrough", "suspend", "waiting", "playing", "seeking", "seeked", "durationchange"]) v.addEventListener(n, show);
+  for (const n of ["timeupdate", "progress", "loadedmetadata", "canplay", "canplaythrough", "suspend", "waiting", "playing", "seeking", "seeked", "durationchange"]) v.addEventListener(n, show);
   v.addEventListener("error", () => { if (!closed) { console.warn("Vault-Files couldn't play it:", v.error?.code, v.error?.message); stop(); cant(); } });
   const keys = (e: KeyboardEvent) => {
     if (layers.at(-1)?.el !== screen || e.ctrlKey || e.metaKey || e.altKey) return;

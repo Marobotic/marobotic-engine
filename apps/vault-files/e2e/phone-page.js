@@ -23,7 +23,7 @@
     file("Film.mp4").querySelector("[aria-label=More]").click(); await sleep(500); [...document.querySelectorAll("[role=menuitem]")].find((x) => x.textContent === "Remove from this device").click(); await until("only online", () => /Online only/.test(card("Film.mp4")));
     const had = Number(await (await fetch(T + "/served")).text()), t = Date.now();
     file("Film.mp4").focus(); file("Film.mp4").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    let asked = false; await until("the film", () => { const v = $(".player video"); if (v && v.readyState >= 3 && v.paused && Date.now() - t > 12000 && !asked) { asked = true; button("Play")?.click(); logs.push("needed a tap"); } return v?.currentTime > 0.5; }, 50);
+    let asked = false; await until("the film", () => { const v = $(".player video"); if (v && v.paused && Date.now() - t > 8000 && !asked) { asked = true; button("Play")?.click(); logs.push("needed a tap"); } return v?.currentTime > 0.5; }, 50);
     const v = $(".player video"); await say({ plays: (Date.now() - t) / 1000, src: v.src, served: Number(await (await fetch(T + "/served")).text()) - had, logs });
     const r = $(".seek"); r.value = 800; r.dispatchEvent(new Event("input")); await until("the later place", () => $(".player video").currentTime > 48.5, 30); await say({ moved: true });
   } catch (e) { await say({ error: e.message, logs, video: $(".player video")?.src }); }
