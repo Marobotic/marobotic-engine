@@ -324,7 +324,10 @@ try {
     for (const by of [-120, 150, -60]) { const was = (await at()).x; await touch("touchStart", [200, 500]); await move([[200, 500]], [[200 + by, 500]]); await touch("touchEnd"); await b.waitForTimeout(600); const went = (await at()).x - was; assert.ok(Math.abs(went - by) < 25, `one finger moves it: ${went} for ${by}`); }
     assert.ok(await b.getByText("Beach.png").first().isVisible(), "no other file while it is zoomed"); await whole();
     {   // the first finger slides a little before the second is down, as hands do
-      const r = await at(), y = r.y + r.h / 2; await touch("touchStart", [180, y]); await move([[180, y]], [[150, y]], 6); await pinch("a finger that slid first", [[150, y], [210, y]], [[100, y], [260, y]], 30); await touch("touchEnd", [100, y]); await touch("touchEnd"); await b.waitForTimeout(500); await sized("it still zooms", (z) => Math.abs(z - 2.67) < 0.2); await whole();
+      const r = await at(), y = r.y + r.h / 2; await touch("touchStart", [180, y]); await move([[180, y]], [[150, y]], 6); await pinch("a finger that slid first", [[150, y], [210, y]], [[100, y], [260, y]], 30); await b.evaluate(() => { globalThis.seen = []; for (const n of ["pointerdown", "pointerup", "pointercancel"]) addEventListener(n, (e) => seen.push(`${n.slice(7)} ${Math.round(e.clientX)}`), true); });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [{ x: 260, y, id: 1 }] }); await b.waitForTimeout(400);
+      const was = await at(); await move([[100, y]], [[170, y]]); await touch("touchEnd"); await b.waitForTimeout(600); const went = (await at()).x - was.x; assert.deepEqual(await b.evaluate(() => seen), ["up 260", "up 170"]); assert.ok(Math.abs(went - 70) < 15 && Math.abs((await at()).w - was.w) < 2, `the finger that stays moves it: ${went} for 70`);
+      await sized("it still zooms", (z) => Math.abs(z - 2.67) < 0.2); await whole();
     }
     if (made.webm) {   // one finger comes down on the arrow; then a swipe
       const arrow = await b.locator(".stage .side").first().boundingBox(), ax = arrow.x + arrow.width / 2, ay = arrow.y + arrow.height / 2, in1 = ax > 195 ? -1 : 1;

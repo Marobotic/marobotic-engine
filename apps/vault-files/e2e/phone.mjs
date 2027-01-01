@@ -122,6 +122,9 @@ async function android() {
   await until("the second one is done", async () => /On this device/.test(await card("Killed.bin")), 30);
   await again({ rate: 0, paused: true }); await add("Held.bin", random(9)); await until("it waits", async () => /Waiting/.test(await card("Held.bin"))); await click("Transfers"); await click("Pause Held.bin"); await click("Resume all"); await sleep(6000);
   assert.ok(!(await ofSize(9 * 1048576))?.done, "paused by hand, it stays here"); shot("4-transfers"); await click("Resume Held.bin"); await until("resumed, it goes up", async () => (await ofSize(9 * 1048576))?.done, 60); await until("the page says so", () => js(`document.body.textContent.includes("Everything is uploaded")`), 30); await js("history.back()"); await sleep(600); step("one upload pauses and resumes in Android's own uploader");
+  await again({ rate: 2000 }); await add("Middle.bin", random(8)); await until("it is going out", async () => { const f = await ofSize(8 * 1048576); return f && gotOf(f.id) > 3e5; }); await add("Next.bin", random(3)); await until("the next one waits", async () => /./.test(await card("Next.bin"))); await sleep(1500);
+  await click("Transfers"); await click("Pause Middle.bin"); const m = Date.now(); await until("the next one begins", async () => { const f = await ofSize(3 * 1048576); return f && (f.done || gotOf(f.id) > 1e5); }, 20); step(`paused in the middle, the next one goes on after ${((Date.now() - m) / 1000).toFixed(1)} s`);
+  await click("Resume Middle.bin"); await until("and both end", async () => (await ofSize(8 * 1048576))?.done && (await ofSize(3 * 1048576))?.done, 90); await js("history.back()"); await sleep(600); await again({ rate: 0 });
   await add("Film.mp4", `await (await fetch("http://127.0.0.1:8971/film.mp4")).arrayBuffer()`); await until("the film is uploaded", async () => /On this device/.test(await card("Film.mp4")), 90);
   const more = (n, go) => js(`[...document.querySelectorAll(".file")].find((f) => f.querySelector("b").textContent === "${n}").querySelector("[aria-label=More]").click()`).then(() => sleep(400)).then(() => js(`[...document.querySelectorAll("[role=menuitem]")].find((b) => b.textContent === "${go}").click()`));
   await more("Film.mp4", "Remove from this device"); await until("only online", async () => /Online only/.test(await card("Film.mp4")));
@@ -161,15 +164,17 @@ async function photo() {
   // a place in the picture that was between the fingers at the start: how far from between them it is at the end
   const held = (what, was, now, from, to) => { const x = now.x + ((from[0] - was.x) / was.w) * now.w - to[0], y = now.y + ((from[1] - was.y) / was.h) * now.h - to[1]; check(Math.hypot(x, y) < 20, `${what}: ${(now.w / was.w).toFixed(2)} times as big, the place under the fingers is ${px(x)}, ${px(y)} px off`); console.log("   asked:", from.map(px), to.map(px)); seen(); };
 
-  // 1: high up and right of the middle; the second finger comes later, both drift down, one leaves first
-  { const x = fit.x + fit.w * 0.68, y = fit.y + fit.h * 0.3; await fingers([x - 25, y, 0, [150], [x - 80, y + 20, 700], [300]], [x + 25, y, 150, [x + 80, y + 20, 700], [500]]); held("pinch", fit, await rest(), [x, y], [x, y + 20]); shot("photo-2-pinch"); }
+  // Both fingers of a pair come down and leave together here: with anything else the tool sends one of them to the corner of the
+  // screen. One after the other, one sliding first, one staying: e2e/run.mjs, in Chrome.
+  // 1: high up and right of the middle, both drift down
+  { const x = fit.x + fit.w * 0.68, y = fit.y + fit.h * 0.3; await fingers([x - 25, y, 0, [150], [x - 80, y + 20, 700], [300]], [x + 25, y, 0, [150], [x + 80, y + 20, 700], [300]]); held("pinch", fit, await rest(), [x, y], [x, y + 20]); shot("photo-2-pinch"); }
   // 2: one finger moves it, at once and after holding still
   for (const [by, hold] of [[140, 50], [-140, 50], [-90, 900], [80, 900]]) { const was = await rest(), x = by > 0 ? 110 : 270; await fingers([x, 480, 0, [hold], [x + by, 480, 500], [300]]); const now = await rest(); check(Math.abs(now.x - was.x - by) < 30 && Math.abs(now.w - was.w) < 2, `one finger ${by} after ${hold} ms: the picture went ${px(now.x - was.x)}, size ${px(now.w - was.w)}`); }
-  // 3: two fingers, one leaves, the other goes on sideways
-  { const was = await rest(); await fingers([160, 300, 0, [140, 300, 400], [300]], [220, 300, 0, [240, 300, 400], [700], [170, 300, 500], [300]]); const now = await rest(), at = now.x + ((190 - was.x) / was.w) * now.w; check(now.w > was.w * 1.3 && Math.abs(at - 120) < 35, `a pinch, then the finger that stays moves it 70 to the left: ${(now.w / was.w).toFixed(2)} times as big, ${px(at - 190)}`); shot("photo-3-moved"); }
+  // 3: closer together again, half as big, low on the left
+  { const was = await rest(); await fingers([60, 420, 0, [150], [90, 420, 600], [300]], [180, 420, 0, [150], [150, 420, 600], [300]]); held("closing two fingers", was, await rest(), [120, 420], [120, 420]); shot("photo-3-closer"); }
   // 4: two taps put it back; then a finger that comes down on the arrow
   await ask(`/session/${sessionId}/execute/sync`, { script: "mobile: doubleTap", args: [{ x: px(fit.x + fit.w / 2), y: px(fit.y + fit.h / 2) }] }); { const was = await rest(); check(Math.abs(was.w - fit.w) < 2, "two taps make it fit again"); const a = was.arrow, x = a.x + a.w / 2, y = a.y + a.h / 2, side = x > fit.x + fit.w / 2 ? -1 : 1;
-    await fingers([x, y, 0, [1100]], [x + side * 70, y, 50, [x + side * 175, y, 700], [300]]); held("one finger on the arrow", was, await rest(), [x + side * 35, y], [x + side * 87, y]); shot("photo-4-arrow"); }
+    await fingers([x, y, 0, [150], [x, y, 700], [300]], [x + side * 70, y, 0, [150], [x + side * 175, y, 700], [300]]); held("one finger on the arrow", was, await rest(), [x + side * 35, y], [x + side * 87.5, y]); shot("photo-4-arrow"); }
   assert.deepEqual(wrong, []);
 }
 
@@ -182,7 +187,7 @@ async function iphone() {
   const queue = (size) => { const id = randomBytes(16).toString("hex"), data = randomBytes(size), up = join(dir, `${id}.up`); mkdirSync(up); for (let at = 0; at < size; at += 4194304) writeFileSync(join(up, String(at)), data.subarray(at, at + 4194304)); writeFileSync(join(up, "head.json"), JSON.stringify({ size: String(size), meta: "m" })); return { id, data, up }; };
   const a = queue(20_000_003), b = queue(3_000_000); writeFileSync(join(dir, "config.json"), JSON.stringify({ session: "made-up", paused: false, rate: 4000, rev: 1 }));
   const done = async (x) => (await listed()).find((f) => f.id === x.id)?.done, came = async (x) => assert.ok(Buffer.from(await (await fetch(`http://127.0.0.1:8970/api/files/${x.id}/data`, { headers: me })).arrayBuffer()).equals(x.data), "byte for byte");
-  sim("launch", phone.udid, ID); await until("parts arrive", async () => bySystem > 0 && (await listed()).length > 0, 40); await sleep(2000);
+  sim("launch", phone.udid, ID); await until("parts arrive", () => bySystem > 0, 40); await sleep(3000);   // on the list only once a whole part is there, and they may all come side by side
   assert.ok(!(await done(a)), "not done before it is closed"); sim("terminate", phone.udid, ID); step("closed in the middle");
   down = true; files.closeAllConnections(); await sleep(4000); down = false;
   await until("iOS finishes without the app", async () => await done(a) && await done(b), 150); await came(a); await came(b); step("iOS uploaded both without the app, byte for byte");

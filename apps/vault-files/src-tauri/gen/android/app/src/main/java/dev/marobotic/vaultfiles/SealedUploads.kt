@@ -116,7 +116,11 @@ class SealedUploadWorker(context: Context, params: WorkerParameters) : Worker(co
             while (true) {
                 val file = next() ?: break
                 if (isStopped || !enabled(session, rate)) break
-                val code = send(file, session, rate)
+                val code = try { send(file, session, rate) } catch (e: Exception) {
+                    // paused by hand or deleted while it was going out: on with the next, not a dropped line to wait for
+                    if (!isStopped && enabled(session, rate) && (!file.exists() || queue.held(file))) continue
+                    throw e
+                }
                 if (!file.exists() || queue.held(file) || !enabled(session, rate)) continue
                 if (code == 408 || code == 409 || code == 429 || (code >= 500 && code != 507)) return Result.retry()
                 val status = File(queue.folder, "${file.nameWithoutExtension}.status")
