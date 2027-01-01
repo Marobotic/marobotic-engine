@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
@@ -61,8 +63,22 @@ internal class SealedUploads(private val context: Context) {
 
     fun remove(id: String) {
         require(valid.matches(id))
-        for (ext in listOf("part", "upload", "status")) File(folder, "$id.$ext").delete()
+        for (ext in listOf("part", "upload", "status", "hold")) File(folder, "$id.$ext").delete()
     }
+
+    /** Paused by hand: the file stays, the uploader passes it by. */
+    fun hold(id: String, on: Boolean) {
+        require(valid.matches(id))
+        val mark = File(folder, "$id.hold")
+        if (on) mark.createNewFile() else { mark.delete(); wake() }
+    }
+    fun held(file: File) = File(folder, "${file.nameWithoutExtension}.hold").exists()
+
+    /** On mobile data, where there is no upload limit. Not sure: no. */
+    fun onMobile(): Boolean = runCatching {
+        val net = context.getSystemService(ConnectivityManager::class.java)
+        net.getNetworkCapabilities(net.activeNetwork)!!.let { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && !it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }
+    }.getOrDefault(false)
 
     fun results(): String {
         val out = JSONObject()
@@ -76,7 +92,7 @@ internal class SealedUploads(private val context: Context) {
     }
 
     private fun wake(policy: ExistingWorkPolicy = ExistingWorkPolicy.APPEND_OR_REPLACE) {
-        if (prefs.getBoolean("paused", true) || folder.listFiles()?.none { it.extension == "upload" } != false) return
+        if (prefs.getBoolean("paused", true) || folder.listFiles()?.none { it.extension == "upload" && !held(it) } != false) return
         val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         work.enqueueUniqueWork(NAME, policy, OneTimeWorkRequestBuilder<SealedUploadWorker>().setConstraints(constraints)
             .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS).build())
@@ -101,7 +117,7 @@ class SealedUploadWorker(context: Context, params: WorkerParameters) : Worker(co
                 val file = next() ?: break
                 if (isStopped || !enabled(session, rate)) break
                 val code = send(file, session, rate)
-                if (!file.exists() || !enabled(session, rate)) continue
+                if (!file.exists() || queue.held(file) || !enabled(session, rate)) continue
                 if (code == 408 || code == 409 || code == 429 || (code >= 500 && code != 507)) return Result.retry()
                 val status = File(queue.folder, "${file.nameWithoutExtension}.status")
                 val tmp = File(queue.folder, "${file.nameWithoutExtension}.result")
@@ -119,7 +135,7 @@ class SealedUploadWorker(context: Context, params: WorkerParameters) : Worker(co
         }
     }
 
-    private fun next() = queue.folder.listFiles().orEmpty().filter { it.extension == "upload" }.minByOrNull { it.lastModified() }
+    private fun next() = queue.folder.listFiles().orEmpty().filter { it.extension == "upload" && !queue.held(it) }.minByOrNull { it.lastModified() }
     private fun onScreen() = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }.importance <=
         ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
 
@@ -135,7 +151,7 @@ class SealedUploadWorker(context: Context, params: WorkerParameters) : Worker(co
         val info = JSONObject(String(head))
         val path = "/api/files/${info.getString("id")}"
         val size = info.getLong("size")
-        val open = { !isStopped && file.exists() && enabled(session, rate) }
+        val open = { !isStopped && file.exists() && !queue.held(file) && enabled(session, rate) }
         fun begin(): Pair<Int, JSONObject> = ask("POST", "/api/files", session, "application/json",
             JSONObject().put("id", info.getString("id")).put("size", size).put("meta", info.getString("meta")).toString().toByteArray())
         var (code, said) = begin()
@@ -146,7 +162,7 @@ class SealedUploadWorker(context: Context, params: WorkerParameters) : Worker(co
             input.seek(start + at)
             input.readFully(piece)
             // A dropped line costs this piece, not the file: wait a little, ask where the server is, go on from there.
-            val (c, s) = try { ask("PUT", "$path/data", session, "application/octet-stream", piece, at, rate, open) }
+            val (c, s) = try { ask("PUT", "$path/data", session, "application/octet-stream", piece, at, if (queue.onMobile()) 0 else rate, open) }
                 catch (e: java.io.IOException) { if (!open() || ++misses > 8) throw e; Thread.sleep(3000L * misses); begin() }
             if (c == 409) { val (c2, s2) = begin(); code = c2; said = s2; if (++misses > 8) return 409 }
             else { code = c; said = s; if (s.optLong("got") > at) misses = 0 }

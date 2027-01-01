@@ -120,7 +120,7 @@ let box: Uint8Array | null = null, state: State | null = null;
 const worker = new Worker("worker.js"), waiting = new Map<number, [(v: any) => void, (e: Error) => void]>();
 let calls = 0;
 worker.onmessage = ({ data }) => {
-  if (data.state) { state = data.state; draw?.(); return; }
+  if (data.state) { state = data.state; draw?.(); moves?.(); return; }
   if (data.background) { scheduleBackground(); return; }
   if (data.native) {
     const { call, op, args } = data.native;
@@ -138,7 +138,7 @@ const eng = new Proxy({} as { [K in keyof Engine]: (...a: Parameters<Engine[K]>)
     worker.postMessage({ id, name, args }, args.filter((a): a is MessagePort => a instanceof MessagePort));
   }),
 });
-let draw: (() => void) | null = null, started = false;
+let draw: (() => void) | null = null, moves: (() => void) | null = null, started = false;   // moves: the Transfers page, while it is open
 registerService((token, index) => eng.mediaChunk(token, index));
 async function start() {
   if (started) return eng.session(session);
@@ -379,7 +379,7 @@ function goTo(folder: string | undefined) {
 type Incoming = { file: File; path: string[] };
 const ADDING = "vf.adding";   // how many are still being copied in, for the next start to say so; only the number, names are private
 let importing = 0, lost = 0;
-function adding(n: number) { importing += n; if (importing) localStorage.setItem(ADDING, String(importing)); else localStorage.removeItem(ADDING); draw?.(); }
+function adding(n: number) { importing += n; if (importing) localStorage.setItem(ADDING, String(importing)); else localStorage.removeItem(ADDING); draw?.(); moves?.(); }
 addEventListener("beforeunload", (e) => { if (importing) e.preventDefault(); });
 /** Adds files, making the folders they came in. */
 async function addFiles(list: Incoming[], into = cwd) {
@@ -442,7 +442,9 @@ const status = (i: Item, inside: Map<string | undefined, number>) => {
   if (i.up?.state === "failed") return i.up.error ?? "Not uploaded";
   if (i.dir) return i.up && i.up.state !== "sending" ? "Waiting to upload" : inside.get(i.id) ? plural(inside.get(i.id)!, "item") : "Empty";
   if (i.up?.state === "waiting") return "Waiting to upload";
+  if (i.up?.state === "paused") return `Upload paused at ${Math.floor((i.up.got / i.up.size) * 100)}%`;
   if (i.up) return `Uploading ${Math.floor((i.up.got / i.up.size) * 100)}%`;
+  if (i.part !== undefined) return `Download paused at ${Math.floor((i.part / i.size) * 100)}%`;
   if (i.down !== undefined) return `Downloading ${Math.floor((i.down / i.size) * 100)}%`;
   return `${mb(i.size)} · ${i.here ? "On this device" : "Online only"}${find && i.in ? ` · ${itemOf(i.in)?.name ?? ""}` : ""}`;
 };
@@ -478,6 +480,8 @@ function itemMenu(at: HTMLElement | { x: number; y: number }, id: string, leave?
   if (!i) return;
   const done = i.up === undefined, many = ids.length > 1;
   const rows: Row[] = many ? [] : i.dir ? [{ icon: "folder", label: "Open", go: () => goTo(id) }] : [
+    i.up && i.up.state !== "failed" ? (i.up.state === "paused" ? { icon: "play", label: "Resume upload", go: () => void eng.pause(id, false) } : { icon: "pause", label: "Pause upload", go: () => void eng.pause(id, true) }) : null,
+    i.part !== undefined ? { icon: "play", label: "Resume download", go: () => void eng.pause(id, false) } : i.down !== undefined ? { icon: "pause", label: "Pause download", go: () => void eng.pause(id, true) } : null,
     i.up?.state === "failed" ? { icon: "refresh", label: "Try again", go: () => void eng.retry(id) } : null,
     isText(i) && done ? { icon: "edit", label: "Edit", go: () => void writer(i) } : null,
     i.down !== undefined ? { icon: "x", label: "Stop download", go: () => void eng.drop(id) }
@@ -502,15 +506,15 @@ function library() {
   const view = ibtn(sets.rows ? "grid" : "list", sets.rows ? "Show as tiles" : "Show as a list", () => { set({ rows: !sets.rows }); library(); });
   const tools = h("div", { class: "tools" }, crumbs, h("span", { class: "push" }), sorter, view, add), count = h("b"), picked = h("div", { class: "tools picked", hidden: true }, ibtn("x", "Select nothing", () => { sel.clear(); update(); }), count, h("span", { class: "push" }),
     ...([["move", "Cut", () => hold([...sel], true)], ["copy", "Copy", () => hold([...sel], false)], ["trash", "Delete", () => erase([...sel])]] as const).map(([i, label, go]) => h("button", { type: "button", class: "m-btn subtle", "aria-label": label, onclick: go }, icon(i), h("span", {}, label))));
-  const pause = ibtn("pause", "Pause uploads", () => set({ paused: !sets.paused }));
+  const pause = ibtn("pause", "Pause uploads", () => { set({ paused: !sets.paused }); update(); });
   const saving = h("div", { class: "note", role: "status", hidden: true });
   const rate = h("button", { type: "button", class: "m-btn compact ghost", onclick: () => rateMenu(rate) });
-  const line = h("div", {}, h("b"), h("small"));
+  const line = h("button", { type: "button", class: "line", title: "Transfers", onclick: transfersPage }, h("b"), h("small"));
   moving.append(line, rate, pause);
   const scroll = h("div", { class: "scroll", onclick: (e: Event) => { if ((e.target === scroll || e.target === grid) && sel.size) { sel.clear(); update(); } } }, grid, empty);
   grid.classList.toggle("rows", sets.rows);
   $app.replaceChildren(h("div", { class: "page" },
-    h("div", { class: "bar main" }, h("h1", {}, "Vault-Files"), h("div", { class: "m-search" }, icon("search"), search), ibtn("lock", "Lock", lock), ibtn("gear", "Settings", settingsPage)),
+    h("div", { class: "bar main" }, h("h1", {}, "Vault-Files"), h("div", { class: "m-search" }, icon("search"), search), ibtn("upload", "Transfers", transfersPage), ibtn("lock", "Lock", lock), ibtn("gear", "Settings", settingsPage)),
     tools, picked, saving, note, held, scroll, moving));
 
   // dragging onto a folder, or onto one in the path
@@ -624,19 +628,19 @@ function library() {
     }
     tools.hidden = sel.size > 0; picked.hidden = !sel.size; count.textContent = `${sel.size} selected`;
     saving.hidden = !importing && !lost;
-    const label = importing ? `Encrypting ${plural(importing, "file")}. Keep the originals until ${importing === 1 ? "it shows" : "they show"} here.`
+    const label = importing ? `Encrypting ${plural(importing, "file")} on this device. Uploading begins after that. Keep the originals until ${importing === 1 ? "it shows" : "they show"} here.`
       : `${plural(lost, "file")} ${lost === 1 ? "wasn't" : "weren't"} finished being added when Vault-Files closed. Add ${lost === 1 ? "it" : "them"} again.`;
     if (!saving.hidden && saving.dataset.say !== label) { saving.dataset.say = label; saving.replaceChildren(h("span", {}, label), ...(importing ? [] : [ibtn("x", "Close", () => { lost = 0; update(); }, "compact")])); }
     held.hidden = !clip;
     if (clip) held.replaceChildren(h("span", {}, `${plural(clip.ids.length, "item")} to ${clip.cut ? "move" : "copy"}. Open the folder ${clip.ids.length === 1 ? "it goes" : "they go"} in.`), btn(clip.cut ? "Move here" : "Copy here", () => void paste(), "compact primary"), ibtn("x", "Cancel", () => { clip = null; update(); }, "compact"));
 
-    const up = state.items.filter((i) => i.up && i.up.state !== "failed" && !i.dir), now = up.find((i) => i.up!.state === "sending");
+    const up = state.items.filter((i) => i.up && i.up.state !== "failed" && i.up.state !== "paused" && !i.dir), now = up.find((i) => i.up!.state === "sending");
     moving.hidden = !up.length;
     if (up.length) {
-      const pace = state.speed || sets.rate * 125;   // what the limit allows, until the real speed is known
+      const pace = state.speed || (state.mobile ? 0 : sets.rate * 125);   // what the limit allows, until the real speed is known
       line.firstElementChild!.textContent = sets.paused ? "Uploads paused" : now ? `Uploading ${now.name}` : "Waiting to upload";
       line.lastElementChild!.textContent = [up.length > 1 && `${up.length} files`, `${mb(state.left)} left`, !sets.paused && now && state.speed > 0 && `${Math.round((state.speed * 8) / 1000)} kbps`, !sets.paused && pace > 0 && lasts(state.left / pace)].filter(Boolean).join(" · ");
-      rate.textContent = rateName(sets.rate);
+      rate.textContent = state.mobile ? "Mobile data, no limit" : rateName(sets.rate);
       const p = sets.paused ? "play" : "pause";
       if (pause.dataset.p !== p) { pause.dataset.p = p; pause.replaceChildren(icon(p)); pause.title = p === "play" ? "Carry on" : "Pause uploads"; pause.setAttribute("aria-label", pause.title); }
     }
@@ -645,6 +649,46 @@ function library() {
     if (!note.hidden && note.dataset.why !== why) { note.dataset.why = why; note.replaceChildren(h("span", {}, why), ...(state.signedOut ? [btn("Sign in", () => { lock(); signInScreen(); }, "compact")] : [])); }
   }
   draw = update; update();
+}
+/** What is going up and down, each with its own pause. Rows stay the same elements, so a button can be pressed while the numbers run. */
+function transfersPage() {
+  const all = btn("Pause all", () => { set({ paused: !sets.paused }); render(); }, "compact"), p = page("Transfers", all), rows = new Map<string, HTMLElement>();
+  const note = h("div", { class: "note", role: "status", hidden: true }), ups = h("section", {}), downs = h("section", {}), none = h("div", { class: "empty" }), body = h("div", { class: "sets" }, ups, downs, none);
+  p.el.append(note, h("div", { class: "scroll" }, body));
+  const row = (i: Item) => {
+    const u = i.up, held = u?.state === "paused" || i.part !== undefined, bad = u?.state === "failed", got = u ? u.got : i.down ?? i.part ?? 0, size = u ? u.size : i.size;
+    let el = rows.get(i.id);
+    if (!el) {
+      const go = ibtn("pause", "Pause", () => { const n = itemOf(i.id); if (n?.up?.state === "failed") void eng.retry(i.id); else if (n) void eng.pause(i.id, !(n.up?.state === "paused" || n.part !== undefined)).catch(failed); });
+      el = h("div", { class: "set move" }, icon(kindOf(i)), h("div", {}, h("b"), h("small"), h("div", { class: "m-prog" }, h("i"))), go); rows.set(i.id, el);
+    }
+    const how = bad ? u!.error ?? "Not uploaded" : held ? "Paused" : u && sets.paused ? "Uploads are paused" : u?.state === "waiting" ? "Waiting" : u && state!.speed > 0 ? `${Math.round((state!.speed * 8) / 1000)} kbps` : "";
+    el.querySelector("b")!.textContent = i.name; el.querySelector("small")!.textContent = [`${mb(got)} of ${mb(size)}`, how].filter(Boolean).join(" · ");
+    el.querySelector<HTMLElement>(".m-prog")!.style.setProperty("--v", `${size ? (got / size) * 100 : 0}%`);
+    const b = el.querySelector("button")!, [ic, label] = bad ? ["refresh", "Try again"] : held ? ["play", "Resume"] : ["pause", "Pause"];
+    if (b.dataset.p !== ic) { b.dataset.p = ic; b.replaceChildren(icon(ic!)); b.title = label!; }
+    b.setAttribute("aria-label", `${label} ${i.name}`);
+    return el;
+  };
+  const SHOWN = 100;
+  const fill = (at: HTMLElement, title: string, list: Item[]) => {
+    at.hidden = !list.length;
+    const want = [h("div", { class: "m-section" }, `${title}, ${plural(list.length, "file")}`), ...list.slice(0, SHOWN).map(row), ...(list.length > SHOWN ? [h("small", {}, `And ${list.length - SHOWN} more`)] : [])];
+    // only what changed place: a row put back where it was would lose the press on its button
+    if (at.children.length === want.length && want.slice(1).every((x, n) => at.children[n + 1] === x || !x.matches(".move"))) at.firstElementChild!.replaceWith(want[0]!); else at.replaceChildren(...want);
+  };
+  function render() {
+    if (!state) return;
+    const rank = { sending: 0, waiting: 1, paused: 2, failed: 3 }, up = state.items.filter((i) => i.up && !i.dir).sort((a, b) => rank[a.up!.state] - rank[b.up!.state] || a.added - b.added), down = state.items.filter((i) => i.down !== undefined || i.part !== undefined);
+    fill(ups, "Uploading", up); fill(downs, "Downloading", down);
+    for (const id of rows.keys()) if (!up.some((i) => i.id === id) && !down.some((i) => i.id === id)) rows.delete(id);
+    all.textContent = sets.paused ? "Resume all" : "Pause all"; all.hidden = !up.length && !sets.paused;
+    note.hidden = !importing && !state.halves;
+    note.textContent = importing ? `Saving ${plural(importing, "file")} on this device first. Uploading begins after that.` : `${plural(state.halves, "file")} ${state.halves === 1 ? "was" : "were"} only half saved when Vault-Files closed. What there is of ${state.halves === 1 ? "it" : "them"} is kept on this device.`;
+    none.hidden = up.length + down.length > 0 || importing > 0;
+    if (!none.hidden && !none.firstChild) none.append(h("h2", {}, "Everything is uploaded"), h("span", {}, "Uploads and downloads show here while they run."));
+  }
+  moves = render; render(); p.open(() => { moves = null; });
 }
 // the keys a file explorer has
 addEventListener("keydown", (e) => {
@@ -896,7 +940,7 @@ async function settingsPage() {
     const waits = state.items.filter((i) => i.up).length + state.halves;
     body.replaceChildren(
       h("section", {}, h("div", { class: "m-section" }, "Uploads"),
-        row("Upload limit", "Your other traffic keeps the rest of the line.", pickBtn(rateName(sets.rate), (at) => rateMenu(at, render))),
+        row("Upload limit on Wi-Fi", "Your other traffic keeps the rest of the line. Mobile data has no limit.", pickBtn(rateName(sets.rate), (at) => rateMenu(at, render))),
         row("Keep a copy after uploading", "Off: files you add here are only online once uploaded.", sw("Keep a copy after uploading", sets.keep, (keep) => set({ keep })))),
       h("section", {}, h("div", { class: "m-section" }, "Folders"),
         row("Thumbnails on folders", "Pictures from inside a folder, on the folder.", sw("Thumbnails on folders", sets.covers, (covers) => { set({ covers }); draw?.(); }))),

@@ -80,6 +80,8 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface fun uploadConfig(session: String, paused: Boolean, rate: Int) = uploads.config(session, paused, rate)
     @JavascriptInterface fun uploadRemove(id: String) = uploads.remove(id)
     @JavascriptInterface fun uploadResults(): String = uploads.results()
+    @JavascriptInterface fun uploadHold(id: String, on: Boolean) = uploads.hold(id, on)
+    @JavascriptInterface fun onMobile(): Boolean = uploads.onMobile()
 
     // ---- a readable copy in Downloads, piece by piece
     @JavascriptInterface fun saveBegin(name: String, type: String): String {

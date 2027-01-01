@@ -68,7 +68,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![commands::pin_set, commands::pin_open, commands::pin_clear, commands::bio_save, commands::bio_open, commands::bio_clear,
             media::media_open, media::media_close, media::media_piece,
-            upload::upload_write, upload::upload_finish, upload::upload_config, upload::upload_remove, upload::upload_results]);
+            upload::upload_write, upload::upload_finish, upload::upload_config, upload::upload_remove, upload::upload_hold, upload::upload_mobile, upload::upload_results]);
     #[cfg(not(target_os = "ios"))]
     let builder = builder.invoke_handler(tauri::generate_handler![media::media_open, media::media_close, media::media_piece]);
     let app = builder.build(tauri::generate_context!()).expect("error while starting Vault-Files");

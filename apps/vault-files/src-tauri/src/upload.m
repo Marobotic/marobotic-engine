@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <ifaddrs.h>
+#import <net/if.h>
 
 static NSString *const Identifier = @"dev.marobotic.vaultfiles.sealed-uploads";
 static void (^BackgroundCompletion)(void);
@@ -24,6 +26,7 @@ static void handleEvents(id self, SEL cmd, UIApplication *app, NSString *identif
     return data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : @{};
 }
 
+- (BOOL)held:(NSString *)id { return [NSFileManager.defaultManager fileExistsAtPath:[self.folder URLByAppendingPathComponent:[id stringByAppendingPathExtension:@"hold"]].path]; }
 - (NSURL *)upFor:(NSString *)id { return [self.folder URLByAppendingPathComponent:[id stringByAppendingPathExtension:@"up"] isDirectory:YES]; }
 
 /// The parts of a file that the server doesn't have yet, first one first.
@@ -67,13 +70,14 @@ static void handleEvents(id self, SEL cmd, UIApplication *app, NSString *identif
                 NSArray<NSString *> *at = [task.taskDescription componentsSeparatedByString:@":"];
                 if (at.count != 3) { [task cancel]; continue; }
                 NSURL *body = [[self upFor:at[0]] URLByAppendingPathComponent:at[1]];
-                if (paused || ![at[2] isEqualToString:rev] || ![fm fileExistsAtPath:body.path]) [task cancel];
+                if (paused || [self held:at[0]] || ![at[2] isEqualToString:rev] || ![fm fileExistsAtPath:body.path]) [task cancel];
                 else [active addObject:[NSString stringWithFormat:@"%@:%@", at[0], at[1]]];
             }
             NSArray<NSURL *> *ups = paused ? @[] : [fm contentsOfDirectoryAtURL:self.folder includingPropertiesForKeys:nil options:0 error:NULL];
             for (NSURL *up in ups) {
                 if (![up.pathExtension isEqualToString:@"up"]) continue;
                 NSString *id = up.URLByDeletingPathExtension.lastPathComponent;
+                if ([self held:id]) continue;
                 NSData *data = [NSData dataWithContentsOfURL:[up URLByAppendingPathComponent:@"head.json"]];
                 NSDictionary *head = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
                 NSArray<NSString *> *parts = [self partsIn:up];
@@ -114,7 +118,7 @@ static void handleEvents(id self, SEL cmd, UIApplication *app, NSString *identif
         if ([NSFileManager.defaultManager fileExistsAtPath:up.path] && ![self partsIn:up].count) [self end:at[0] status:200];
         return;
     }
-    if (![at[2] isEqualToString:[[self config][@"rev"] stringValue]] || ![NSFileManager.defaultManager fileExistsAtPath:body.path]) { [self wake]; return; }
+    if (![at[2] isEqualToString:[[self config][@"rev"] stringValue]] || [self held:at[0]] || ![NSFileManager.defaultManager fileExistsAtPath:body.path]) { [self wake]; return; }
     if (error || status < 200 || status == 408 || status == 409 || status == 429 || (status >= 500 && status != 507)) {
         self.retry[[NSString stringWithFormat:@"%@:%@", at[0], at[1]]] = [NSDate dateWithTimeIntervalSinceNow:29];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self wake]; });
@@ -127,6 +131,20 @@ static void handleEvents(id self, SEL cmd, UIApplication *app, NSString *identif
     if (BackgroundCompletion) { void (^done)(void) = BackgroundCompletion; BackgroundCompletion = nil; done(); }
 }
 @end
+
+/// Mobile data has an address and Wi-Fi (en0) has none. While Wi-Fi is there the iPhone uses it, and mobile data keeps its address.
+bool vf_on_mobile(void) {
+    struct ifaddrs *all; bool wifi = false, mobile = false;
+    if (getifaddrs(&all)) return false;
+    for (struct ifaddrs *a = all; a; a = a->ifa_next) {
+        if (!a->ifa_addr || (a->ifa_addr->sa_family != AF_INET && a->ifa_addr->sa_family != AF_INET6)) continue;
+        if (!(a->ifa_flags & IFF_UP) || !(a->ifa_flags & IFF_RUNNING)) continue;
+        if (!strcmp(a->ifa_name, "en0")) wifi = wifi || a->ifa_addr->sa_family == AF_INET || ((uint8_t *)a->ifa_addr)[8] != 0xfe;   // fe80: only among neighbours
+        else if (!strncmp(a->ifa_name, "pdp_ip", 6)) mobile = mobile || a->ifa_addr->sa_family == AF_INET || ((uint8_t *)a->ifa_addr)[8] != 0xfe;
+    }
+    freeifaddrs(all);
+    return mobile && !wifi;
+}
 
 void vf_upload_wake(const char *path) {
     NSString *directory = [NSString stringWithUTF8String:path];

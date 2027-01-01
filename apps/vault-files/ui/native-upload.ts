@@ -8,6 +8,8 @@ type DroidUpload = {
   uploadConfig(session: string, paused: boolean, rate: number): void;
   uploadRemove(id: string): void;
   uploadResults(): string;
+  uploadHold(id: string, on: boolean): void;
+  onMobile(): boolean;
 };
 const droid = (globalThis as { VaultFilesAndroid?: DroidUpload }).VaultFilesAndroid;
 const invoke = (globalThis as { __TAURI__?: { core: {
@@ -20,9 +22,11 @@ export type UploadCalls = {
   config: [Background];
   results: [];
   remove: [string];
+  hold: [string, boolean];
+  mobile: [];
   clear: [];
 };
-export type UploadResults = { stage: void; config: void; results: Record<string, number>; remove: void; clear: void };
+export type UploadResults = { stage: void; config: void; results: Record<string, number>; remove: void; hold: void; mobile: boolean; clear: void };
 export type NativeUpload = <K extends keyof UploadCalls>(op: K, ...args: UploadCalls[K]) => Promise<UploadResults[K]>;
 export const upload: { [K in keyof UploadCalls]: (...args: UploadCalls[K]) => Promise<UploadResults[K]> } = {
   async stage(job, file) {
@@ -51,5 +55,7 @@ export const upload: { [K in keyof UploadCalls]: (...args: UploadCalls[K]) => Pr
   },
   async results() { return android ? JSON.parse(droid!.uploadResults()) : invoke!("upload_results"); },
   async remove(id) { if (android) droid!.uploadRemove(id); else await invoke!("upload_remove", { id }); },
+  async hold(id, on) { if (android) droid!.uploadHold(id, on); else await invoke!("upload_hold", { id, on }); },
+  async mobile() { return android ? droid!.onMobile() : invoke!<boolean>("upload_mobile"); },
   async clear() { if (android) droid!.uploadConfig("", true, 0); else await invoke!("upload_config", { session: "", paused: true, rate: 0 }); },
 };

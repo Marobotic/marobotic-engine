@@ -11,15 +11,15 @@ import { Stopped, transfer, UPLOAD_LOCK } from "./upload.ts";
 import type { NativeUpload } from "../ui/native-upload.ts";
 
 /** A file as the screen shows it. `here`: a copy is on this device. */
-export type Item = c.Meta & { id: string; blob: string; here: boolean; thumb: boolean; up?: Up; down?: number };
+export type Item = c.Meta & { id: string; blob: string; here: boolean; thumb: boolean; up?: Up; down?: number; part?: number };   // part: a download that was paused, how far it is
 /** Its upload, while it isn't on marobotic.dev yet. */
-export type Up = { state: "waiting" | "sending" | "failed"; got: number; size: number; error?: string };
+export type Up = { state: "waiting" | "sending" | "paused" | "failed"; got: number; size: number; error?: string };
 export type State = {
-  halves: number; items: Item[]; paused: boolean; offline: boolean; signedOut: boolean; speed: number; left: number;
+  halves: number; items: Item[]; paused: boolean; offline: boolean; signedOut: boolean; mobile: boolean; speed: number; left: number;
   used: number; limit: number | null; onDevice: number;
 };
-export type Settings = { rate: number; keep: boolean; paused: boolean };   // rate: kilobits a second, 0 = no limit
-export type Job = { id: string; size: number; meta: string; thumb: Uint8Array | null; state: "sealing" | "cut" | "waiting" | "small" | "failed"; got: number; added: number; error?: string; replaces?: string; native?: boolean; moved?: boolean };
+export type Settings = { rate: number; keep: boolean; paused: boolean };   // rate: kilobits a second, 0 = no limit; on mobile data there is none
+export type Job = { id: string; size: number; meta: string; thumb: Uint8Array | null; state: "sealing" | "cut" | "waiting" | "small" | "failed"; got: number; added: number; error?: string; replaces?: string; native?: boolean; moved?: boolean; hold?: boolean };   // hold: paused by hand
 export type Background = { base: string; session: string; settings: Settings };
 type Known = Exclude<Remote, { deleted: true }>;
 
@@ -34,9 +34,9 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
   const here = new Map<string, number>(), downs = new Map<string, { got: number; stop: AbortController; done: Promise<void> }>();
   const halves = new Set<string>();   // cut off while they were being added; kept, not on the list
   const gone = new Set<string>();     // deleted here, the server doesn't know yet
-  let rev = 0, used = 0, limit: number | null = null, offline = false, signedOut = false, sending = "", speed = 0;
+  let rev = 0, used = 0, limit: number | null = null, offline = false, signedOut = false, mobile = false, sending = "", speed = 0;
   const tab = c.newId();
-  const pace = new Pace(() => (settings.rate * 1000) / 8);
+  const pace = new Pace(() => (mobile ? 0 : settings.rate * 125));
 
   // ------------------------------------------------------------------ the list
   /** The file whose sealed bytes these are: a copy shares them with what it was copied from. */
@@ -54,12 +54,12 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
       for (const j of jobs.values()) {
         const m = metaOf(j.id, j.meta);
         if (m && j.state !== "sealing" && j.state !== "cut") items.push({ ...m, id: j.id, blob: j.id, here: here.get(j.id) === c.sealedSize(m.size), thumb: !!j.thumb,
-          up: { state: sending === j.id || j.state === "small" || (j.native && j.got > 0 && !settings.paused) ? "sending" : j.state, got: j.got, size: j.size, error: j.error } });
+          up: { state: j.hold ? "paused" : sending === j.id || j.state === "small" || (j.native && j.got > 0 && !settings.paused) ? "sending" : j.state, got: j.got, size: j.size, error: j.error } });
       }
       for (const f of files.values()) {
         if (jobs.has(f.id) || !f.done || gone.has(f.id) || replaced.has(f.id)) continue;
         const m = metaOf(f.id, f.meta);
-        if (m) items.push({ ...m, id: f.id, blob: f.blob ?? f.id, here: here.get(f.blob ?? f.id) === f.size, thumb: f.thumb, down: downs.get(f.blob ?? f.id)?.got });
+        if (m) items.push({ ...m, id: f.id, blob: f.blob ?? f.id, here: here.get(f.blob ?? f.id) === f.size, thumb: f.thumb, down: downs.get(f.blob ?? f.id)?.got, part: partOf(f.blob ?? f.id, f.size) });
       }
       // A folder that is gone, or that two devices moved into each other, must not take its files out of sight: they show at the top.
       const dirs = new Map(items.filter((i) => i.dir).map((i) => [i.id, i.in]));
@@ -70,9 +70,10 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
       items.sort((a, b) => b.added - a.added || (a.id < b.id ? -1 : 1));
     }
     let left = 0;
-    for (const j of jobs.values()) if (j.state !== "failed") left += j.size - j.got;
-    return { items, halves: halves.size, paused: settings.paused, offline, signedOut, speed, left, used, limit, onDevice: [...here.values()].reduce((a, n) => a + n, 0) };
+    for (const j of jobs.values()) if (j.state !== "failed" && !j.hold) left += j.size - j.got;
+    return { items, halves: halves.size, paused: settings.paused, offline, signedOut, mobile, speed, left, used, limit, onDevice: [...here.values()].reduce((a, n) => a + n, 0) };
   }
+  const partOf = (blob: string, size: number) => { const n = here.get(blob) ?? 0; return n > 0 && n < size && !downs.has(blob) && !jobs.has(blob) ? n : undefined; };
   let telling = 0;
   /** At most ten times a second, however busy the queue is. */
   const say = () => { telling ||= setTimeout(() => { telling = 0; tell(state()); }, 100) as unknown as number; };
@@ -91,6 +92,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
   let listing: Promise<void> | null = null, looking: ReturnType<typeof setTimeout> | undefined;
   const withPhone = () => [...jobs.values()].filter((j) => j.native);   // the phone's system is uploading these
   const refresh = () => (listing ??= (async () => {
+    await connection();
     if (!session || signedOut) return;
     if (useNative && withPhone().length) {
       const results = await nativeUpload("results").catch(() => null);
@@ -121,6 +123,11 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
     listing = null; clearTimeout(looking);
     if (!settings.paused && !signedOut && withPhone().length) looking = setTimeout(() => void refresh(), 4000);
   }));
+  /** On mobile data there is no upload limit. The server hears of it too: it is the one that slows an iPhone's own uploads down. */
+  async function connection() {
+    const now = useNative ? await nativeUpload("mobile").catch(() => false) : (navigator as { connection?: { type?: string } }).connection?.type === "cellular";
+    if (now !== mobile) { mobile = now; say(); }
+  }
   /** Takes the sealed copy off this device, unless another file here is made of the same bytes. */
   async function unused(blob: string) {
     if (jobs.has(blob) || [...files.values()].some((f) => !gone.has(f.id) && (f.blob ?? f.id) === blob)) return;
@@ -130,7 +137,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
   async function settledDelete(id: string) { files.delete(id); gone.delete(id); await store.del("files", id); await store.del("thumbs", id); await store.put("kv", "gone", [...gone]); }
 
   // ------------------------------------------------------------------ adding: sealed on this device first
-  let sealing: Promise<unknown> = Promise.resolve();
+  let sealing: Promise<unknown> = Promise.resolve(), adding = 0;   // adding: asked for and not saved here yet; nothing is uploaded meanwhile
   function add(file: Blob, info: { name: string; type: string; in?: string; dir?: boolean; w?: number; h?: number; secs?: number }, thumb: Uint8Array | null, replaces?: string, preview?: MessagePort): Promise<string> {
     const own = box, account = generation;   // the key as it is now: what was asked for before the lock is still added after it
     const look = () => preview && new Promise<{ thumb: Uint8Array | null; w?: number; h?: number; secs?: number }>((resolve) => {
@@ -139,6 +146,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
       preview.onmessage = ({ data }) => end(data);
       preview.onmessageerror = () => end({ thumb: null });
     });
+    adding++;
     const p = sealing.catch(() => {}).then(async () => {
       if (!own || account !== generation) throw new Error("Unlock Vault-Files first.");
       const id = c.newId(), meta: c.Meta = { ...info, size: file.size, added: Date.now(), key: c.newFileKey() };
@@ -169,22 +177,26 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
       }
       if (account !== generation) return id;
       job.state = "waiting"; await store.put("queue", id, job);
-      here.set(id, size); jobs.set(id, job); say(); schedule();   // on the list only now: its own copy is whole
-      if (size <= SMALL && !settings.paused && !signedOut) {
-        job.state = "small"; say();
-        try { await upload(job); return id; }
-        catch (e) { noted(e); job.state = "waiting"; }   // the queue takes it from here
-      }
-      await stage(job);
-      say(); void send();
+      here.set(id, size); jobs.set(id, job); say();   // on the list only now: its own copy is whole
       return id;
-    });
+    }).finally(() => { if (!--adding) void begin(); });
     sealing = p;
     return p;
   }
+  /** All that was added is safe here: now it is uploaded, the small ones at once. */
+  async function begin() {
+    if (!jobs.size) return;
+    schedule();
+    for (const job of [...jobs.values()]) {
+      if (job.size > SMALL || job.state !== "waiting" || job.native || job.hold || adding || settings.paused || signedOut || !session) continue;
+      job.state = "small"; say();
+      try { await upload(job); } catch (e) { noted(e); if (jobs.get(job.id) === job) job.state = "waiting"; }   // the queue takes it from here
+    }
+    await stageAll(); void send();
+  }
   /** Hands a sealed file to the phone's own uploader, which goes on without the app. */
   async function stage(job: Job) {
-    if (!useNative || job.native || jobs.get(job.id) !== job) return;
+    if (!useNative || job.native || job.hold || jobs.get(job.id) !== job) return;
     try {
       await nativeUpload("stage", job, await store.read("sealed", job.id));
       if (jobs.get(job.id) !== job) {   // deleted meanwhile
@@ -199,7 +211,8 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
     }
   }
   /** What isn't with the phone yet: added when that failed, before this version, or while signed out. */
-  const stageAll = () => { if (useNative) sealing = sealing.catch(() => {}).then(async () => { for (const j of [...jobs.values()]) if (j.state === "waiting" && !files.get(j.id)?.done) await stage(j); }); };
+  let staging: Promise<void> = Promise.resolve();
+  const stageAll = () => (staging = staging.then(async () => { if (useNative) for (const j of [...jobs.values()]) { if (adding) break; if (j.state === "waiting" && !files.get(j.id)?.done) await stage(j); } }).catch(console.warn));
   async function forget(id: string) { jobs.delete(id); here.delete(id); await store.del("queue", id); await store.wipe("sealed", id); say(); }
 
   // ------------------------------------------------------------------ sending: one file at a time, one tab at a time
@@ -227,11 +240,11 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
       }
     }) as Promise<unknown> as Promise<void>).finally(() => { running = null; sending = ""; speed = 0; say(); if (again && nextJob()) void send(); }));
   }
-  const nextJob = () => (settings.paused || signedOut || !session ? undefined : [...jobs.values()].filter((j) => j.state === "waiting" && !j.native).sort((a, b) => a.added - b.added)[0]);
+  const nextJob = () => (settings.paused || signedOut || !session || adding ? undefined : [...jobs.values()].filter((j) => j.state === "waiting" && !j.native && !j.hold).sort((a, b) => a.added - b.added)[0]);
   async function upload(j: Job) {
     if (j.state !== "small") sending = j.id;
     const own = session, log: [number, number][] = [];
-    await transfer(net, j, pace, () => session === own && !settings.paused && jobs.get(j.id) === j && !j.native, (got, n) => {
+    await transfer(net, j, pace, () => session === own && !settings.paused && jobs.get(j.id) === j && !j.native && !j.hold, (got, n) => {
       fine(); j.got = n ? Math.max(j.got, got) : got;
       const now = performance.now();
       log.push([now, n]); while (log.length > 2 && log[0]![0] < now - 5000) log.shift();
@@ -293,6 +306,15 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
       .finally(async () => { downs.delete(id); await unused(id); say(); });
     downs.set(id, d); say();
     return d.done;
+  }
+  /** One upload or download, paused or going on. A paused download keeps what it has. */
+  async function pause(id: string, hold: boolean) {
+    const j = jobs.get(id);
+    if (!j) { if (hold) downs.get(blobOf(id))?.stop.abort(); else void download(id).catch(() => {}); return; }
+    if (hold) j.hold = true; else delete j.hold;
+    await store.put("queue", id, j); say();
+    if (j.native) await nativeUpload("hold", id, hold);
+    else if (!hold) { await stage(j); void send(); }
   }
   async function drop(file: string) {
     const id = blobOf(file);
@@ -444,7 +466,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
     async start(o: { base: string; session: string; settings: Settings; native?: boolean }) {
       await init();
       session = o.session; settings = o.settings; signedOut = false;
-      base = o.base; net = api(base, () => session); useNative = !!o.native;
+      base = o.base; net = api(base, () => session, () => mobile); useNative = !!o.native;
       // Files left open by a tab that is gone (each tab holds a lock for as long as it lives).
       await new Promise<void>((held) => { void navigator.locks.request(`vault-files-tab-${tab}`, () => { held(); return new Promise<never>(() => {}); }); });
       const alive = new Set(((await navigator.locks.query()).held ?? []).map((l) => l.name));
@@ -475,7 +497,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
         else if (!sealingElsewhere && !halves.has(n)) await store.wipe("sealed", n);
       }
       void navigator.storage.persist?.().catch(() => {});
-      await background(); say(); void refresh().then(stageAll); void send();
+      await connection(); await background(); say(); void refresh().then(stageAll); void send();
       return { cut: cut.length, alone: !sealingElsewhere };
     },
     async unlock(key: Uint8Array) { box = key; say(); void refresh(); },
@@ -487,7 +509,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
     folder: (name: string, inside?: string) => add(new Blob([]), { name: freeName(name, inside, true, namesIn(inside)), type: "", dir: true, in: inside }, null),
     async remove(ids: string[]) { for (const i of withInside(ids)) await remove(i.id); void refresh(); },
     download: (id: string) => download(id),
-    drop,
+    drop, pause,
     async dropAll() { for (const id of [...here.keys()]) if (!jobs.has(id)) { downs.get(id)?.stop.abort(); await downs.get(id)?.done.catch(() => {}); here.delete(id); await store.wipe("sealed", id); } say(); },
     async retry(id: string) { const j = jobs.get(id); if (j?.state === "failed") { j.state = "waiting"; delete j.error; await store.put("queue", id, j); say(); schedule(); await stage(j); void send(); } },
     // sign-in and PIN work is slow on purpose (Argon2): done here, the screen doesn't stop
@@ -496,7 +518,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
     async forgetAll() {
       generation++;
       session = ""; box = null; jobs.clear(); files.clear(); metas.clear(); here.clear(); halves.clear(); gone.clear(); rev = 0;
-      await sealing.catch(() => {});
+      await sealing.catch(() => {}); await staging;
       if (useNative) await nativeUpload("clear");
       for (const d of downs.values()) d.stop.abort();
       for (const s of ["files", "queue", "thumbs", "kv"] as const) await store.clear(s);

@@ -117,6 +117,7 @@ input, textarea, .copyable { -webkit-user-select: text; user-select: text; }
 .moving div { flex: 1; min-width: 0; }
 .moving b, .moving small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .moving small { color: var(--muted); }
+.moving .line { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .drop { position: fixed; inset: 0; z-index: 40; border: 2px dashed var(--accentText); pointer-events: none; }
 .drop b { position: absolute; left: 50%; top: 12px; padding: 12px 20px; border: 1px solid var(--accentText); background: var(--surface3); font: 700 16px/20px var(--ui); transform: translateX(-50%); }
 
@@ -177,6 +178,9 @@ input, textarea, .copyable { -webkit-user-select: text; user-select: text; }
 .set b { font: 600 15px/20px var(--ui); overflow-wrap: anywhere; }
 .set small { color: var(--muted); font: 400 13px/18px var(--ui); }
 .set > .m-btn + .m-btn { margin-left: -8px; }
+.move > .m-icon { --s: 24px; flex: none; color: var(--muted); }
+.move b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.move .m-prog { height: 4px; margin-top: 6px; flex: none; }
 .m-menu { position: fixed; z-index: 60; max-height: calc(100% - 24px); overflow-y: auto; }
 .m-menu .r { height: 36px; }
 .m-menu .r.danger { color: var(--orange); }

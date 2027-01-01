@@ -35,7 +35,8 @@ jobs:
           PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots & one=$!
           PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots explorer & two=$!
           PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots more; three=$?
-          wait $one; a=$?; wait $two; b=$?; exit $((a + b + three))
+          PW="$RUNNER_TEMP/pw/node_modules/playwright-core" node apps/vault-files/e2e/run.mjs ${{ matrix.browser }} shots moves; four=$?
+          wait $one; a=$?; wait $two; b=$?; exit $((a + b + three + four))
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "shots-${{ matrix.browser }}", path: shots, retention-days: 7 }
@@ -156,9 +157,9 @@ jobs:
           for i in $(seq 90); do curl -fs http://127.0.0.1:4723/status >/dev/null && break; sleep 2; done
           APPIUM=http://127.0.0.1:4723 node apps/vault-files/e2e/phone.mjs photo Test.app || { tail -60 appium.log; exit 1; }
           xcrun simctl shutdown all
-      - if: ${{ !contains(inputs.only, 'iphone-photo') }}
+      - if: ${{ !cancelled() && !contains(inputs.only, 'iphone-photo') }}
         run: brew install -q ffmpeg >/dev/null 2>&1; ffmpeg -loglevel error -f lavfi -i "testsrc2=s=1280x720:r=30,noise=alls=40:allf=t" -f lavfi -i "sine=f=440" -t 60 -c:v libx264 -preset veryfast -b:v 4M -pix_fmt yuv420p -c:a aac film.mp4; ls -l film.mp4
-      - if: ${{ !contains(inputs.only, 'iphone-photo') }}
+      - if: ${{ !cancelled() && !contains(inputs.only, 'iphone-photo') }}
         run: node apps/vault-files/e2e/phone.mjs iphone Test.app film.mp4
       - uses: actions/upload-artifact@v4
         if: always()

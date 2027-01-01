@@ -158,6 +158,11 @@ test("a phone's parts land whole in any order, twice, and on top of what the app
   const g = id(), slow = (at: number) => call("maro", "PUT", `/api/files/${g}/data`, data.subarray(at, at + 25_000), head(at, "400")), t = Date.now();
   await Promise.all([slow(25_000), slow(0)]);   // 50 KB at 400 kbps: a second, both together
   assert.ok(Date.now() - t > 900, "the limit holds across parts");
+  // on mobile data there is none, from there only, and not once the same place is Wi-Fi
+  const took = async (ip: string) => { const k = id(), t = Date.now(); await Promise.all([0, 25_000].map((at) => call("maro", "PUT", `/api/files/${k}/data`, data.subarray(at, at + 25_000), { ...head(at, "400"), "x-real-ip": ip }))); return Date.now() - t; };
+  await call("maro", "GET", "/api/files", undefined, { "x-real-ip": "10.1.1.1", "x-vf-net": "mobile" });
+  assert.ok(await took("10.1.1.1") < 500, "mobile data"); assert.ok(await took("10.9.9.9") > 900, "home");
+  await call("maro", "GET", "/api/files", undefined, { "x-real-ip": "10.1.1.1" }); assert.ok(await took("10.1.1.1") > 900, "the same place, now Wi-Fi");
   const h = id();
   assert.equal((await call("maro", "PUT", `/api/files/${h}/data`, data.subarray(0, 10), { ...head(49_995), "x-vf-size": "50000" })).status, 400);
   await call("maro", "PUT", `/api/files/${h}/data`, data.subarray(0, 10), head(20_000));

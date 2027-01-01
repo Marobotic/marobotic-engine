@@ -34,16 +34,17 @@ function send() {
     }
     const first = await readSettings();
     if (!first?.session || first.settings.paused || first.base !== location.origin) return;
-    const net = api(first.base, () => first.session), pace = new Pace(() => first.settings.rate * 125);
+    const net = api(first.base, () => first.session), pace = new Pace(() => ((navigator as { connection?: { type?: string } }).connection?.type === "cellular" ? 0 : first.settings.rate * 125));
     const jobs = await store.all<Job>("queue");
     for (const job of jobs.sort((a, b) => a.added - b.added)) {
-      if (job.state !== "waiting" && job.state !== "small") continue;
+      if (job.hold || (job.state !== "waiting" && job.state !== "small")) continue;
       const active = async () => {
         const now = await readSettings();
         if (await pageOpen()) throw new Error("the page is open");
         if (!now || now.session !== first.session || now.settings.paused) return false;
         first.settings = now.settings;
-        return (await store.get<Job>("queue", job.id))?.meta === job.meta;
+        const kept = await store.get<Job>("queue", job.id);
+        return kept?.meta === job.meta && !kept.hold;
       };
       try {
         await transfer(net, job, pace, active, () => {});

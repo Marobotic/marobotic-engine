@@ -197,7 +197,11 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
   }
 
   // A phone's system knows no speed limit: its parts are read no faster than the limit allows, all of an account's together.
-  const nextRead = new Map<string, number>();
+  // Mobile data has no limit. An iPhone hands its parts to the system long before they leave, so they can't say what they will
+  // go out on: what counts is whether they come from where the app last said it was on mobile data. Anywhere else the limit holds.
+  const nextRead = new Map<string, number>(), mobile = new Map<string, { from: string; until: number }>();
+  const from = (req: IncomingMessage) => { const ip = String(req.headers["x-real-ip"] ?? ""); return ip.includes(":") ? ip.split(":").slice(0, 4).join(":") : ip; };
+  const isMobile = (a: string, req: IncomingMessage) => { const m = mobile.get(a); return !!m && !!m.from && m.until > Date.now() && m.from === from(req); };
   async function bytes(req: IncomingMessage, max: number, slow?: { account: string; rate: number }): Promise<Buffer> {
     const parts: Buffer[] = [];
     let n = 0;
@@ -313,7 +317,7 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const origin = String(req.headers.origin ?? "");
     const cors: Record<string, string> = ORIGINS.has(origin)
-      ? { "access-control-allow-origin": origin, "access-control-allow-headers": "authorization, content-type, x-at", "access-control-allow-methods": "GET, PUT, POST, DELETE", "access-control-max-age": "7200", vary: "origin" }
+      ? { "access-control-allow-origin": origin, "access-control-allow-headers": "authorization, content-type, x-at, x-vf-net", "access-control-allow-methods": "GET, PUT, POST, DELETE", "access-control-max-age": "7200", vary: "origin" }
       : {};
     const send = (status: number, obj: unknown) => { res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...cors }); res.end(JSON.stringify(obj)); };
     try {
@@ -323,6 +327,8 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
       if (path === "/api/passkey/begin" && method === "POST") return send(200, begin());
       if (path === "/api/passkey/login" && method === "POST") return send(200, passkeyLogin(await json(req)));
       const { id: a, owner } = await accountOf(req);
+      if (req.headers["x-vf-net"] === "mobile") mobile.set(a, { from: from(req), until: Date.now() + 12 * 3600_000 });
+      else if (!req.headers["x-vf-size"] && isMobile(a, req)) mobile.delete(a);   // the same address, now on Wi-Fi
 
       if (path === "/api/key") {
         const now = q.key.get(a) as { rev: number; key: string } | undefined;
@@ -356,7 +362,7 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
         if (kind === "data" && method === "PUT" && req.headers["x-vf-size"]) {
           const at = Number(req.headers["x-at"]), kbps = Number(req.headers["x-vf-rate"]);
           if (!Number.isSafeInteger(at) || at < 0) throw new Fail(400, "no place");
-          const data = await bytes(req, MAX_PIECE, { account: a, rate: kbps > 0 ? kbps * 125 : 0 });
+          const data = await bytes(req, MAX_PIECE, { account: a, rate: kbps > 0 && !isMobile(a, req) ? kbps * 125 : 0 });
           return send(200, await part(a, owner, { id, size: Number(req.headers["x-vf-size"]), meta: String(req.headers["x-vf-meta"] ?? "") }, at, data));
         }
         const r = file(a, id);

@@ -1,6 +1,6 @@
-// The whole app in real browsers against a local server with made-up accounts: node e2e/run.mjs [chromium|webkit] [picture folder] [more|explorer]
-// Three rounds, made to run side by side: the first; `more` (PDF, a file too big for memory, passkey, new PIN, recovery code);
-// `explorer` (folders, move, copy, paste, keys, dragging, editing text files as they are).
+// The whole app in real browsers against a local server with made-up accounts: node e2e/run.mjs [chromium|webkit] [picture folder] [more|explorer|moves]
+// Four rounds, made to run side by side: the first; `more` (PDF, a file too big for memory, passkey, new PIN, recovery code);
+// `explorer` (folders, move, copy, paste, keys, dragging, editing text files as they are); `moves` (saved first, pause and resume).
 // Needs playwright-core (PW=<path to it>) and openssl; build the app first (node build.mjs).
 import { createServer } from "node:https";
 import { createServer as plain, request } from "node:http";
@@ -25,13 +25,13 @@ let api;
 const makeFiles = async (webOrigin) => createFilesServer({ webOrigin, dataDir: join(tmp, "data"), blobDir: join(tmp, "blobs"), accountUrl: `http://127.0.0.1:${await listen(accounts)}`, owners: ["maro@x.dev"], keepFree: 0 });
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2" };
 const arrived = [];   // [time, bytes] of upload pieces, as they come in
-let down = false;     // marobotic.dev "unreachable"
+let down = false, slowly = false;     // marobotic.dev "unreachable"; downloads trickle
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(tmp, "k.pem"), "-out", join(tmp, "c.pem"), "-days", "2", "-subj", "/CN=localhost"], { stdio: "ignore", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
 const site = createServer({ key: readFileSync(join(tmp, "k.pem")), cert: readFileSync(join(tmp, "c.pem")) }, (q, r) => {
   const path = new URL(q.url, "http://x").pathname;
   if (path.startsWith("/api/")) {
     if (down) return void q.socket.destroy();
-    const up = request({ host: "127.0.0.1", port: api, path: q.url, method: q.method, headers: q.headers }, (a) => { r.writeHead(a.statusCode, a.headers); if (q.method === "GET" && /\/data$/.test(path)) a.on("data", (c) => (served += c.length)); a.pipe(r); });
+    const up = request({ host: "127.0.0.1", port: api, path: q.url, method: q.method, headers: q.headers }, (a) => { r.writeHead(a.statusCode, a.headers); if (q.method !== "GET" || !/\/data$/.test(path)) return void a.pipe(r); r.setMaxListeners(0); void (async () => { for await (const c of a) { served += c.length; if (!r.write(c)) await new Promise((ok) => { r.once("drain", ok); r.once("close", ok); }); if (slowly) await new Promise((ok) => setTimeout(ok, 25)); if (r.destroyed) return void a.destroy(); } r.end(); })().catch(() => r.destroy()); });
     up.on("error", () => r.destroy());
     if (q.method === "PUT" && path.endsWith("/data")) q.on("data", (c) => arrived.push([performance.now(), c.length]));
     return void q.pipe(up);
@@ -155,6 +155,38 @@ async function second() {
   step("after a password reset the recovery code opens the files");
   assert.deepEqual(problems, []); console.log(`${kind}, second round: all good`);
 }
+async function moves() {
+  const a = await device({ width: 390, height: 800 }, "M"), w = (n, mb) => { const p = join(tmp, n); writeFileSync(p, randomBytes(mb * 1e6)); return p; };
+  await signIn(a); await a.getByRole("button", { name: "I saved it" }).click(); await twoPins(a, "804215");
+  const back = async () => { await a.goBack(); await a.locator(".page .bar h1", { hasText: "Transfers" }).waitFor({ state: "detached" }); }, open = async () => { await a.getByRole("button", { name: "Transfers", exact: true }).first().click(); await a.locator("h1", { hasText: "Transfers" }).waitFor(); };
+  await open(); await a.getByText("Everything is uploaded").waitFor(); await shot(a, "30-transfers-empty"); await back();
+  const settings = (o) => a.evaluate((o) => localStorage.setItem("vf.set", JSON.stringify(o)), o).then(() => a.reload()).then(() => a.getByText("Forgot PIN").waitFor()).then(() => pin(a, "804215")).then(() => a.locator(".bar.main").waitFor());
+  // all of them here, and to be opened, before a byte of any goes up; a note among them doesn't go ahead either
+  await settings({ rate: 0 }); arrived.length = 0;
+  await put(a, "Files", [w("Big 1.bin", 40), w("Big 2.bin", 40), w("Note.txt", 0.001), w("Big 3.bin", 40)]);
+  for (let n = 0; ; n++) { const sent = arrived.length, here = await a.locator(".file").count(); if (here === 4) break; assert.equal(sent, 0, `uploading with ${here} of 4 saved`); assert.ok(n < 3000); await a.waitForTimeout(5); }
+  for (const n of ["Big 1.bin", "Big 2.bin", "Note.txt", "Big 3.bin"]) await said(a, n, /On this device/);
+  step("all files are saved here before the first is uploaded");
+
+  // one paused, the other goes on; then all
+  await settings({ rate: 1000 }); await put(a, "Files", [w("One.bin", 1.5), w("Two.bin", 1.2)]); await said(a, "One.bin", /Uploading [1-9]/); await open();
+  const row = (n) => a.locator(".move", { hasText: n }), says = (n, re) => row(n).locator("small").filter({ hasText: re }).waitFor({ timeout: 40_000 });
+  await row("Two.bin").waitFor(); await shot(a, "31-transfers");
+  await a.getByRole("button", { name: "Pause One.bin" }).click(); await says("One.bin", /Paused/); await a.waitForTimeout(600); const at = await row("One.bin").locator("small").textContent();
+  await says("Two.bin", /^[1-9].* of .*kbps/); await shot(a, "32-one-paused"); assert.equal(await row("One.bin").locator("small").textContent(), at, "the paused one stands still");
+  await a.reload(); await a.getByText("Forgot PIN").waitFor(); await pin(a, "804215"); await said(a, "One.bin", /Upload paused at [1-9]/); await open();   // also after the app was closed
+  await a.getByRole("button", { name: "Pause all" }).click(); await says("Two.bin", /Uploads are paused/); await a.waitForTimeout(600); const n = arrived.length; await a.waitForTimeout(900); assert.equal(arrived.length, n, "nothing goes up");
+  await a.getByRole("button", { name: "Resume all" }).click(); await row("Two.bin").waitFor({ state: "detached", timeout: 40_000 }); assert.match(await row("One.bin").locator("small").textContent(), /Paused/);
+  await a.getByRole("button", { name: "Resume One.bin" }).click(); await a.getByText("Everything is uploaded").waitFor({ timeout: 40_000 }); await back(); await said(a, "One.bin", /On this device/);
+  step("each upload pauses and resumes, and all of them together");
+
+  // a download keeps what it has
+  await card(a, "Big 1.bin").getByLabel("More").click(); await a.getByRole("menuitem", { name: "Remove from this device" }).click(); await said(a, "Big 1.bin", /Online only/);
+  slowly = true; served = 0; await card(a, "Big 1.bin").getByLabel("More").click(); await a.getByRole("menuitem", { name: "Keep on this device" }).click(); await said(a, "Big 1.bin", /Downloading [1-9]/); await open();
+  await a.getByRole("button", { name: "Pause Big 1.bin" }).click(); await says("Big 1.bin", /Paused/); await shot(a, "33-download-paused"); slowly = false; await a.waitForTimeout(300); const had = served; assert.ok(had < 39e6, "not all of it");
+  await a.getByRole("button", { name: "Resume Big 1.bin" }).click(); await a.getByText("Everything is uploaded").waitFor(); await back(); await said(a, "Big 1.bin", /On this device/); assert.ok(served < 48e6, `it went on, not again: ${served}`);
+  step("a download pauses and goes on from there");
+}
 async function explorer() {
   const a = await device({ width: 1200, height: 800 }, "E"), w = (n, d) => { const p = join(tmp, n); mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, d); return p; };
   await signIn(a); await a.getByRole("button", { name: "I saved it" }).click(); await twoPins(a, "804215");
@@ -223,7 +255,7 @@ async function explorer() {
   assert.deepEqual(problems, []); console.log(`${kind}, explorer: all good`);
 }
 try {
-  if (round) { await (round === "more" ? second : explorer)(); throw null; }
+  if (round) { await ({ more: second, moves }[round] ?? explorer)(); throw null; }
   let a = await device({ width: 1200, height: 800 }, "A");
   await a.getByText("Sign in with your marobotic").waitFor(); await shot(a, "1-signin");
   await signIn(a);

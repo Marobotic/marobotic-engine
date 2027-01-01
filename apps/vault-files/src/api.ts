@@ -16,13 +16,13 @@ function either(signal: AbortSignal, ms: number) {
   return c.signal;
 }
 
-export function api(base: string, session: () => string) {
+export function api(base: string, session: () => string, mobile = () => false) {
   async function call(method: string, path: string, body?: BodyInit | object, headers: Record<string, string> = {}, ms = 30_000, signal?: AbortSignal): Promise<Response> {
     const raw = body instanceof Uint8Array || body instanceof Blob;
     let r: Response;
     try {
       r = await fetch(`${base}/api${path}`, {
-        method, headers: { authorization: `Bearer ${session()}`, ...(body && !raw ? { "content-type": "application/json" } : {}), ...headers },
+        method, headers: { authorization: `Bearer ${session()}`, ...(mobile() ? { "x-vf-net": "mobile" } : {}), ...(body && !raw ? { "content-type": "application/json" } : {}), ...headers },
         body: body ? (raw ? (body as BodyInit) : JSON.stringify(body)) : undefined,
         signal: ms && signal ? either(signal, ms) : ms ? AbortSignal.timeout(ms) : signal,
       });

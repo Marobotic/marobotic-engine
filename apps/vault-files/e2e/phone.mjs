@@ -32,11 +32,12 @@ async function until(why, f, secs = 60) { const t = Date.now(); for (let last; ;
 mkdirSync("phone-shots", { recursive: true });
 
 // accounts, signing in, the film, and what the page in the iPhone says
-let go = ""; const reports = []; let where;
+let go = "", release = false; const reports = []; let where;
 const side = createServer((q, r) => {
   const c = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
   if (q.method === "OPTIONS") { r.writeHead(204, c); return r.end(); }
   if (q.url === "/go") { r.writeHead(200, c); return r.end(go || "no"); }
+  if (q.url === "/release") { r.writeHead(200, c); return r.end(release ? "yes" : "no"); }
   if (q.url === "/served") { r.writeHead(200, c); return r.end(String(served)); }
   if (q.url === "/report") { let b = ""; q.on("data", (d) => (b += d)); return void q.on("end", () => { console.log("   page:", b); reports.push(JSON.parse(b)); r.writeHead(200, c); r.end(); }); }
   if (q.url === "/where") { let b = ""; q.on("data", (d) => (b += d)); return void q.on("end", () => { where = JSON.parse(b); r.writeHead(200, c); r.end(); }); }
@@ -113,8 +114,10 @@ async function android() {
   assert.ok(bySystem > 20 && byPage < 5, `the system uploads, not the page (${bySystem}, ${byPage})`);
 
   // 3: a film that is only online
-  await open(); await js(`localStorage.setItem("vf.set", JSON.stringify({ rate: 0 })), location.reload()`).catch(() => {}); await sleep(2500); await until("the lock", () => js(`!!document.querySelector(".pad")`)); await pin(); await until("the files", () => js(`!!document.querySelector(".bar.main")`));
+  await open(); await js(`localStorage.setItem("vf.set", JSON.stringify({ rate: 0, paused: true })), location.reload()`).catch(() => {}); await sleep(2500); await until("the lock", () => js(`!!document.querySelector(".pad")`)); await pin(); await until("the files", () => js(`!!document.querySelector(".bar.main")`));
   await until("the second one is done", async () => /On this device/.test(await card("Killed.bin")), 30);
+  await add("Held.bin", random(9)); await until("it waits", async () => /Waiting/.test(await card("Held.bin"))); await click("Transfers"); await click("Pause Held.bin"); await click("Resume all"); await sleep(6000);
+  assert.ok(!(await ofSize(9 * 1048576))?.done, "paused by hand, it stays here"); shot("4-transfers"); await click("Resume Held.bin"); await until("resumed, it goes up", async () => (await ofSize(9 * 1048576))?.done, 60); await until("the page says so", () => js(`document.body.textContent.includes("Everything is uploaded")`), 30); await js("history.back()"); await sleep(600); step("one upload pauses and resumes in Android's own uploader");
   await add("Film.mp4", `await (await fetch("http://127.0.0.1:8971/film.mp4")).arrayBuffer()`); await until("the film is uploaded", async () => /On this device/.test(await card("Film.mp4")), 90);
   const more = (n, go) => js(`[...document.querySelectorAll(".file")].find((f) => f.querySelector("b").textContent === "${n}").querySelector("[aria-label=More]").click()`).then(() => sleep(400)).then(() => js(`[...document.querySelectorAll("[role=menuitem]")].find((b) => b.textContent === "${go}").click()`));
   await more("Film.mp4", "Remove from this device"); await until("only online", async () => /Online only/.test(await card("Film.mp4")));
@@ -186,6 +189,7 @@ async function iphone() {
   const heard = (k) => { const bad = reports.find((r) => r.error); if (bad) { sim("io", phone.udid, "screenshot", "phone-shots/iphone-failed.png"); throw Object.assign(new Error(bad.error), { stop: true }); } return reports.find((r) => k in r); };
   const wait = async (k, secs) => { const t = Date.now(); while (!heard(k)) { if (Date.now() - t > secs * 1000) { sim("io", phone.udid, "screenshot", "phone-shots/iphone-failed.png"); throw new Error(`the page never said: ${k}`); } await sleep(400); } return heard(k); };
   await wait("added", 90); await wait("uploaded", 90); assert.ok(bySystem > 0 && byPage === 0, `iOS uploads, not the page (${bySystem}, ${byPage})`); step("what is added in the app is handed to iOS and uploaded");
+  await wait("held", 60); await sleep(6000); assert.ok(!(await ofSize(9 * 1048576))?.done, "paused by hand, it stays here"); sim("io", phone.udid, "screenshot", "phone-shots/iphone-transfers.png"); release = true; await wait("resumed", 90); assert.ok((await ofSize(9 * 1048576))?.done); step("one upload pauses and resumes in iOS's own uploader");
   const p = await wait("plays", 150); sim("io", phone.udid, "screenshot", "phone-shots/iphone-film.png"); const size = readFileSync(film).length;
   step(`a film plays after ${p.plays} s with ${(p.served / 1e6).toFixed(1)} of ${(size / 1e6).toFixed(1)} MB here`); assert.match(p.src, /^http:\/\/127\.0\.0\.1:\d+\//, "from pieces"); assert.ok(p.served < size * 0.8, "it didn't wait for the whole film");
   await wait("moved", 60); step("and from where it is moved to");

@@ -4,7 +4,7 @@ use std::{
 };
 use tauri::{ipc::{InvokeBody, Request}, AppHandle, Manager};
 
-extern "C" { fn vf_upload_wake(path: *const std::ffi::c_char); }
+extern "C" { fn vf_upload_wake(path: *const std::ffi::c_char); fn vf_on_mobile() -> bool; }
 
 fn folder(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("vault-uploads");
@@ -84,9 +84,22 @@ pub fn upload_config(app: AppHandle, session: String, paused: bool, rate: u32) -
 pub fn upload_remove(app: AppHandle, id: String) -> Result<(), String> {
     check_id(&id)?;
     let dir = folder(&app)?;
-    for ext in ["part", "status", "up"] { remove(&dir.join(format!("{id}.{ext}"))); }
+    for ext in ["part", "status", "up", "hold"] { remove(&dir.join(format!("{id}.{ext}"))); }
     wake(&dir); Ok(())
 }
+
+/// Paused by hand: the file stays, the uploader passes it by.
+#[tauri::command]
+pub fn upload_hold(app: AppHandle, id: String, on: bool) -> Result<(), String> {
+    check_id(&id)?;
+    let dir = folder(&app)?;
+    let mark = dir.join(format!("{id}.hold"));
+    if on { fs::write(mark, "").map_err(|e| e.to_string())?; } else { let _ = fs::remove_file(mark); }
+    wake(&dir); Ok(())
+}
+/// On mobile data, where there is no upload limit.
+#[tauri::command]
+pub fn upload_mobile() -> bool { unsafe { vf_on_mobile() } }
 
 #[tauri::command]
 pub fn upload_results(app: AppHandle) -> Result<HashMap<String, u16>, String> {

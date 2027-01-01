@@ -2,7 +2,7 @@
 (async () => {
   const T = "http://127.0.0.1:8971", sleep = (ms) => new Promise((r) => setTimeout(r, ms)), say = (o) => fetch(T + "/report", { method: "POST", body: JSON.stringify(o) });
   const go = await (await fetch(T + "/go")).text(); if (go === "no") return;
-  if (!localStorage.getItem("vf.set")) { localStorage.setItem("vf.set", JSON.stringify({ rate: 0, lock: 30 })); return location.reload(); }
+  if (!localStorage.getItem("vf.set")) { localStorage.setItem("vf.set", JSON.stringify({ rate: 0, lock: 30, paused: go === "yes" })); return location.reload(); }
   const $ = (s) => document.querySelector(s), until = async (why, f, secs = 90) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > secs * 1000) throw new Error("waited for " + why + " | " + document.body.innerText.slice(0, 300)); await sleep(200); } };
   const button = (n) => [...document.querySelectorAll("button")].filter((b) => (b.getAttribute("aria-label") || b.textContent).trim() === n && !b.disabled).at(-1);
   const click = (n) => until("button " + n, () => { const b = button(n); b?.click(); return !!b; });
@@ -24,8 +24,11 @@
       for (let was = ""; ; await sleep(60)) { const i = $(".stage img"); if (!i || !$(".stage .side")) continue; const r = i.getBoundingClientRect(), k = Math.min(r.width / 1600, r.height / 1200), w = { x: r.x + (r.width - 1600 * k) / 2, y: r.y + (r.height - 1200 * k) / 2, w: 1600 * k, h: 1200 * k, arrow: (({ x, y, width: w, height: h }) => ({ x, y, w, h }))($(".stage .side").getBoundingClientRect()) }, now = JSON.stringify(w); if (now !== was) { was = now; await fetch(T + "/where", { method: "POST", body: now }); } }
     }
     const b = new Uint8Array(6 * 1048576); for (let i = 0; i < b.length; i += 65536) crypto.getRandomValues(b.subarray(i, i + 65536));
+    const nine = new Uint8Array(9 * 1048576); for (let i = 0; i < nine.length; i += 65536) crypto.getRandomValues(nine.subarray(i, i + 65536));
+    add("Held.bin", nine); await until("it waits", () => /Waiting/.test(card("Held.bin"))); await click("Transfers"); await click("Pause Held.bin"); await click("Resume all"); await sleep(800); history.back(); await sleep(800);
     add("Plain.bin", b); await until("the file", () => card("Plain.bin")); await say({ added: true });
     await until("its upload", () => /On this device/.test(card("Plain.bin")), 70); await say({ uploaded: true, logs });
+    await click("Transfers"); await say({ held: true }); await until("the go", async () => (await (await fetch(T + "/release")).text()) === "yes"); await click("Resume Held.bin"); await until("all up", () => document.body.textContent.includes("Everything is uploaded")); history.back(); await sleep(800); await say({ resumed: true });
     add("Film.mp4", await (await fetch(T + "/film.mp4")).arrayBuffer()); await until("the film's upload", () => /On this device/.test(card("Film.mp4")), 80);
     file("Film.mp4").querySelector("[aria-label=More]").click(); await sleep(500); [...document.querySelectorAll("[role=menuitem]")].find((x) => x.textContent === "Remove from this device").click(); await until("only online", () => /Online only/.test(card("Film.mp4")));
     const had = Number(await (await fetch(T + "/served")).text()), t = Date.now();
