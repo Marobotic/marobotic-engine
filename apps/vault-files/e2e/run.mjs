@@ -31,7 +31,7 @@ const site = createServer({ key: readFileSync(join(tmp, "k.pem")), cert: readFil
   const path = new URL(q.url, "http://x").pathname;
   if (path.startsWith("/api/")) {
     if (down) return void q.socket.destroy();
-    const up = request({ host: "127.0.0.1", port: api, path: q.url, method: q.method, headers: q.headers }, (a) => { r.writeHead(a.statusCode, a.headers); a.pipe(r); });
+    const up = request({ host: "127.0.0.1", port: api, path: q.url, method: q.method, headers: q.headers }, (a) => { r.writeHead(a.statusCode, a.headers); if (q.method === "GET" && /\/data$/.test(path)) a.on("data", (c) => (served += c.length)); a.pipe(r); });
     up.on("error", () => r.destroy());
     if (q.method === "PUT" && path.endsWith("/data")) q.on("data", (c) => arrived.push([performance.now(), c.length]));
     return void q.pipe(up);
@@ -40,25 +40,29 @@ const site = createServer({ key: readFileSync(join(tmp, "k.pem")), cert: readFil
   if (path === "/auth/login") { let b = ""; q.on("data", (c) => (b += c)); return void q.on("end", () => { r.writeHead(200, { "content-type": "application/json" }); r.end(JSON.stringify({ session: Buffer.from(JSON.parse(b).email).toString("hex") })); }); }
   const f = new URL(`.${path === "/" ? "/index.html" : path}`, dist);
   if (!existsSync(f)) { r.writeHead(404); return void r.end(); }
-  r.writeHead(200, { "content-type": MIME[extname(f.pathname)] ?? "application/octet-stream", "content-security-policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'self'" });
+  r.writeHead(200, { "content-type": MIME[extname(f.pathname)] ?? "application/octet-stream", "content-security-policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'self'" });
   r.end(readFileSync(f));
 });
 const url = `https://localhost:${await listen(site)}/`, files = await makeFiles(url.slice(0, -1));
 api = await listen(files);
 
 // a profile of its own per device: Safari has no file storage in the private windows a plain test context is
-const open = [], launch = kind === "chromium" ? { channel: "chrome", args: ["--disable-gpu"] } : {};
+const open = [], launch = kind === "chromium" ? { channel: "chrome", args: ["--disable-gpu", "--ignore-certificate-errors"] } : {};
 const problems = [], toasts = [];
+let served = 0;   // bytes of files read from the server
 async function device(viewport, name) {
   const cx = await pw[kind].launchPersistentContext(join(tmp, `profile-${name}`), { ...launch, viewport, ignoreHTTPSErrors: true, acceptDownloads: true, hasTouch: viewport.width < 500 });
   open.push(cx);
   const page = cx.pages()[0] ?? await cx.newPage();
   await cx.addInitScript(() => new MutationObserver((l) => l.forEach((m) => m.addedNodes.forEach((n) => { if (n.classList?.contains("m-toast")) console.info(`toast: ${n.textContent}`); }))).observe(document, { childList: true, subtree: true }));
+  watch(page, name); cx.setDefaultTimeout(15_000);
+  await page.goto(url);
+  return page;
+}
+function watch(page, name) {
   page.on("console", (m) => { if (m.text().startsWith("toast: ")) toasts.push(`${name} ${m.text()}`); });
   page.on("pageerror", (e) => problems.push(`${name}: ${e.message}`));
   page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|ERR_|net::/.test(m.text())) problems.push(`${name}: ${m.text()}`); });
-  await page.goto(url);
-  return page;
 }
 const shot = async (p, n) => { if (shots) await p.screenshot({ path: join(shots, `${n}.png`) }); };
 const pin = async (p, digits) => { for (const d of digits) await p.locator(".pad").getByText(d, { exact: true }).click(); };
@@ -101,7 +105,23 @@ async function second() {
   const w = (n, d) => { const p = join(tmp, n); writeFileSync(p, d); return p; };
   const huge = randomBytes(60 * 1024 * 1024 + 7);
   await put(a, "Files", [w("Paper.pdf", pdf), w("Huge.bin", huge)]);
+  await card(a, "Huge.bin").waitFor(); rmSync(join(tmp, "Huge.bin"));   // gone here the moment it shows there
   await said(a, "Huge.bin", /On this device/); await said(a, "Paper.pdf", /On this device/);
+  const many = [1, 2, 3, 4].map((n) => w(`Lot ${n}.bin`, randomBytes(25 * 1024 * 1024)));
+  await put(a, "Files", many); await a.getByText(/^Encrypting/).waitFor(); await a.getByRole("button", { name: "Lock" }).click(); await a.getByText("Forgot PIN").waitFor(); await pin(a, "804215");
+  for (const n of [1, 2, 3, 4]) await card(a, `Lot ${n}.bin`).waitFor();
+  step("a file is safe once it shows, and a lock while adding loses none");
+  // five minutes of sound, 53 MB
+  const secs = 300, wav = Buffer.alloc(44 + secs * 176400); wav.write("RIFF", 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(2, 22); wav.writeUInt32LE(44100, 24); wav.writeUInt32LE(176400, 28); wav.writeUInt16LE(4, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+  for (let n = 44; n < wav.length; n += 4) { const v = Math.round(Math.sin(n / 400) * 3000); wav.writeInt16LE(v, n); wav.writeInt16LE(v, n + 2); }
+  await put(a, "Files", [w("Long song.wav", wav)]); await said(a, "Long song.wav", /On this device/);
+  await card(a, "Long song.wav").getByLabel("More").click(); await a.getByRole("menuitem", { name: "Remove from this device" }).click(); await said(a, "Long song.wav", /Online only/);
+  served = 0; await enter(a, "Long song.wav"); await a.waitForFunction(() => document.querySelector(".player audio")?.currentTime > 0.5);
+  step(`music plays with ${(served / 1e6).toFixed(1)} of ${(wav.length / 1e6).toFixed(0)} MB here`); assert.ok(served < wav.length * 0.7, "it didn't wait for the whole file");
+  await a.getByText(/\/ 5:00/).waitFor(); await a.getByLabel("Place in the music").fill("800"); await a.waitForFunction(() => { const v = document.querySelector(".player audio"); return v.currentTime > 240.3 && !v.paused; });
+  await a.keyboard.press("ArrowLeft"); await a.waitForFunction(() => { const t = document.querySelector(".player audio").currentTime; return t > 229 && t < 239; });
+  await a.keyboard.press("k"); await a.getByRole("button", { name: "Play", exact: true }).waitFor(); await shot(a, "21-music"); await a.goBack(); await a.locator(".player").waitFor({ state: "detached" });
+  await said(a, "Long song.wav", /Online only/); step("it seeks, skips and pauses, and nothing was downloaded to keep");
   await enter(a, "Paper.pdf");
   await a.waitForFunction(() => { const c = document.querySelector(".pdf canvas"); if (!c?.width) return false; const d = c.getContext("2d").getImageData(c.width / 2, c.height / 2, 1, 1).data; return d[0] > 200 && d[1] < 60; });
   await a.goBack(); step("a PDF is drawn");
@@ -137,7 +157,8 @@ async function explorer() {
   await pic("Work").dblclick(); await a.getByText("This folder is empty").waitFor(); await folder("2026"); await a.goBack(); await has(["Home", "Work", "a9.bin", "a10.bin", "b.bin"]);
   await pic("a9.bin").click(); await pic("b.bin").click({ modifiers: ["Shift"] }); await a.getByText("3 selected").waitFor(); await shot(a, "14-selected");
   await pic("a10.bin").click({ modifiers: ["ControlOrMeta"] }); await key("Control+x"); await pic("Work").dblclick(); await pic("2026").dblclick(); await a.getByText("This folder is empty").waitFor(); await key("Control+v"); await has(["a9.bin", "b.bin"]); await shot(a, "15-in-a-folder");
-  await a.locator(".crumbs").getByText("Work").click(); await has(["2026"]); await one("2026").getByText("2 items").waitFor(); await a.locator(".crumbs").getByText("Vault-Files").click(); await has(["Home", "Work", "a10.bin"]);
+  await a.locator(".crumbs").getByText("Work").click(); await has(["2026"]); await one("2026").getByText("2 items").waitFor(); await a.locator(".crumbs").getByText("All files").click(); await has(["Home", "Work", "a10.bin"]);
+  await pic("Work").dblclick(); await pic("2026").dblclick(); await has(["a9.bin", "b.bin"]); await a.getByRole("button", { name: "Up one folder" }).click(); await has(["2026"]); await a.getByRole("button", { name: "Up one folder" }).click(); await has(["Home", "Work", "a10.bin"]);
   // a folder copied, without an upload; the copy lives on when the first is deleted
   await a.waitForTimeout(300); arrived.length = 0;
   await pic("Work").click(); await key("Control+c"); await key("Control+v"); await has(["Home", "Work", "Work (2)", "a10.bin"]); assert.equal(arrived.length, 0);
@@ -188,7 +209,7 @@ async function explorer() {
 }
 try {
   if (round) { await (round === "more" ? second : explorer)(); throw null; }
-  const a = await device({ width: 1200, height: 800 }, "A");
+  let a = await device({ width: 1200, height: 800 }, "A");
   await a.getByText("Sign in with your marobotic").waitFor(); await shot(a, "1-signin");
   await signIn(a);
   await a.getByText("Keep this code").waitFor(); await shot(a, "2-recovery");
@@ -238,8 +259,14 @@ try {
   await signIn(b); await twoPins(b, "739105");
   await said(b, "Backup.bin", /Online only/); await card(b, "Beach.png").locator("img").waitFor(); await b.waitForTimeout(400); await shot(b, "6-phone");
   await enter(b, "Beach.png"); await b.locator(".stage img").waitFor(); await b.waitForFunction(() => document.querySelector(".stage img").naturalWidth === 1280); await b.waitForTimeout(300); await shot(b, "7-phone-picture");
+  const size = () => b.evaluate(() => Math.round(document.querySelector(".stage img").getBoundingClientRect().width)), fit = await size();
+  await b.getByRole("button", { name: "Zoom in" }).click(); assert.ok(await size() > fit * 1.4, "the button zooms"); await b.getByRole("button", { name: /%$/ }).click(); assert.equal(await size(), fit);
+  await b.mouse.dblclick(160, 400); assert.ok(await size() > fit * 2, "two taps zoom"); await shot(b, "22-zoomed"); await b.waitForTimeout(400); await b.mouse.dblclick(160, 400); assert.equal(await size(), fit);
+  // two fingers
+  await b.evaluate(() => { const i = document.querySelector(".stage img"); i.setPointerCapture = () => {}; const f = (t, id, x) => i.dispatchEvent(new PointerEvent(t, { pointerId: id, pointerType: "touch", clientX: x, clientY: 400, bubbles: true })); f("pointerdown", 11, 150); f("pointerdown", 12, 250); f("pointermove", 11, 100); f("pointermove", 12, 300); f("lostpointercapture", 11, 100); f("lostpointercapture", 12, 300); });
+  assert.ok(Math.abs((await size()) / fit - 2) < 0.1, "two fingers zoom"); await b.getByRole("button", { name: /%$/ }).click();
   await b.goBack(); await said(b, "Beach.png", /On this device/);
-  if (made.webm) { await enter(b, "Waves.webm"); await b.waitForFunction(() => document.querySelector(".stage video")?.currentTime > 0.2); await b.goBack(); }
+  if (made.webm) { await enter(b, "Waves.webm"); await b.waitForFunction(() => document.querySelector(".stage video")?.currentTime > 0.2); await shot(b, "23-video"); await b.goBack(); await b.locator(".player").waitFor({ state: "detached" }); await said(b, "Waves.webm", /Online only/); }
   await enter(b, "Shopping.txt"); await b.getByText("Milk").waitFor(); await b.goBack();
   await card(b, "Backup.bin").getByLabel("More").click(); await shot(b, "8-phone-menu"); await b.getByRole("menuitem", { name: "Save outside" }).click();
   const [dl] = await Promise.all([b.waitForEvent("download"), b.getByRole("button", { name: "Save", exact: true }).click()]);
@@ -262,6 +289,12 @@ try {
   await a.reload(); await a.getByText("Forgot PIN").waitFor(); await shot(a, "10-locked");
   await said(b, "Long.bin", /Online only/, 60_000);
   step("an upload survives a dead line and a restart, and finishes while locked");
+  if (kind === "chromium") {
+    await pin(a, "804215"); await put(a, "Files", [w("Closed.bin", randomBytes(900_000))]); await said(a, "Closed.bin", /Uploading [1-9]/);
+    const rest = await a.context().newPage(); await a.close(); await said(b, "Closed.bin", /Online only/, 60_000);
+    step("an upload goes on after the page is closed");
+    a = rest; watch(a, "A"); await a.goto(url); await a.getByText("Forgot PIN").waitFor();
+  }
   await pin(a, "111222"); await a.getByText("Wrong PIN").waitFor(); assert.equal(await a.locator(".file").count(), 0);
   await pin(a, "804215"); await said(a, "Long.bin", /On this device/);
   await card(b, "Long.bin").getByLabel("More").click(); await b.getByRole("menuitem", { name: "Keep on" }).click(); await said(b, "Long.bin", /On this device/);

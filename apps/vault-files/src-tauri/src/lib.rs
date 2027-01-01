@@ -8,6 +8,9 @@ mod app_shell;
 mod keychain;
 #[cfg(any(target_os = "ios", test))]
 mod pin;
+mod media;
+#[cfg(target_os = "ios")]
+mod upload;
 
 #[cfg(target_os = "ios")]
 mod commands {
@@ -57,11 +60,16 @@ pub fn run() {
     let builder = builder
         .setup(|app| {
             use tauri::Manager;
+            upload::resume(app.handle());
             if let Some(w) = app.get_webview_window("main") {
                 w.with_webview(|v| app_shell::install(v.inner()))?;
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![commands::pin_set, commands::pin_open, commands::pin_clear, commands::bio_save, commands::bio_open, commands::bio_clear]);
+        .invoke_handler(tauri::generate_handler![commands::pin_set, commands::pin_open, commands::pin_clear, commands::bio_save, commands::bio_open, commands::bio_clear,
+            media::media_open, media::media_close, media::media_piece,
+            upload::upload_write, upload::upload_finish, upload::upload_config, upload::upload_remove, upload::upload_results]);
+    #[cfg(not(target_os = "ios"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![media::media_open, media::media_close, media::media_piece]);
     builder.run(tauri::generate_context!()).expect("error while running Vault-Files");
 }

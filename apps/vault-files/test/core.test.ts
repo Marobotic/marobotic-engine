@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { init } from "@marobotic/crypto";
 import * as c from "../src/crypto.ts";
 import { Pace } from "../src/pace.ts";
+import { mediaRange } from "../src/media-range.ts";
 
 before(init);
 
@@ -43,4 +44,10 @@ test("no second ever carries more than the limit and one piece, also after a pau
   for (const [at] of sent) assert.ok(sent.filter(([x]) => x >= at && x < at + 1000).reduce((a, [, n]) => a + n, 0) <= rate + pace.piece());
   const first = sent.slice(0, 100), secs = (first.at(-1)![0] - first[0]![0]) / 1000;
   assert.ok(first.reduce((a, [, n]) => a + n, 0) / secs > rate * 0.95);
+});
+
+test("a player's range is read as the web does it", () => {
+  assert.deepEqual(mediaRange(null, 10), [0, 9]); assert.deepEqual(mediaRange("bytes=0-1", 10), [0, 1]); assert.deepEqual(mediaRange("bytes=4-", 10), [4, 9]);
+  assert.deepEqual(mediaRange("bytes=-2", 10), [8, 9]); assert.deepEqual(mediaRange("bytes=5-99", 10), [5, 9]);
+  for (const bad of ["bytes=10-", "bytes=-", "bytes=3-1", "lines=1-2"]) assert.equal(mediaRange(bad, 10), null);
 });

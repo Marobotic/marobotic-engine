@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Vault-Files",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "dev.marobotic.vaultfiles",
   "build": {
     "frontendDist": "../dist",
@@ -11,7 +11,7 @@
     "withGlobalTauri": true,
     "windows": [{ "title": "Vault-Files", "width": 1100, "height": 780, "minWidth": 380, "minHeight": 560, "backgroundColor": "#121212" }],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src ipc: http://ipc.localhost https://marobotic.dev https://files.marobotic.dev"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: http://127.0.0.1:*; font-src 'self' data:; connect-src ipc: http://ipc.localhost https://marobotic.dev https://files.marobotic.dev"
     }
   },
   "bundle": {

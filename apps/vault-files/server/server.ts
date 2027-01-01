@@ -9,7 +9,8 @@
 //   GET    /api/files?since=<rev>                    -> { rev, files, used, limit }  what changed since then, deletions included
 //   POST   /api/files { id, size, meta }             -> { got, done }                starts an upload (again: carries on)
 //   PUT    /api/files/<id>/data   (x-at: offset)     -> { got, done } | 409 { got }  a piece, added at the end
-//   GET    /api/files/<id>/data?from=<offset>        -> the sealed bytes from there on
+//                                 (also x-vf-size, x-vf-meta, x-vf-rate: a part from a phone's own uploader, in any order)
+//   GET    /api/files/<id>/data?from=<offset>[&length=<n>]  -> the sealed bytes from there on
 //   PUT    /api/files/<id>/meta { meta }             -> { rev }
 //   PUT|GET /api/files/<id>/thumb                    a sealed small picture
 //   POST   /api/files/<id>/copy { id, meta }         -> { rev }  a second file on the same sealed bytes
@@ -31,8 +32,8 @@
 //     MARO_ACCOUNT_URL (http://127.0.0.1:8900)
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, statfsSync, truncateSync, writeFileSync } from "node:fs";
-import { copyFile, rename, rm, stat } from "node:fs/promises";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, statfsSync, truncateSync, writeFileSync } from "node:fs";
+import { copyFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -91,6 +92,7 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
   // <account>/<id>, so one account's files can be found (and removed) on Drive
   const spoolPath = (a: string, id: string) => join(spool, a, id);
   const blobPath = (a: string, id: string) => join(o.blobDir, a, id);
+  const partsPath = (a: string, id: string) => `${spoolPath(a, id)}.parts`;
   const thumbPath = (a: string, id: string) => join(thumbs, a, id);
   const blobOf = (r: Row) => r.blob ?? r.id;
   const blobsReady = () => { try { return !o.mounted || statSync(o.blobDir).dev !== statSync(dirname(o.blobDir)).dev; } catch { return false; } };
@@ -133,6 +135,7 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
     db.prepare("UPDATE files SET deleted = 1, meta = '', thumb = 0, rev = ? WHERE account = ? AND id = ?").run(bump(r.account), r.account, r.id);
     const b = blobOf(r);
     if (q.uses.get(r.account, b)) return;   // a copy still needs the bytes
+    void rm(partsPath(r.account, b), { recursive: true, force: true }).catch(() => {});
     for (const p of [spoolPath(r.account, b), blobPath(r.account, b), thumbPath(r.account, b)]) void rm(p, { force: true }).catch(() => {});
   }
 
@@ -193,10 +196,18 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
     return { session, sealed: p.sealed };
   }
 
-  async function bytes(req: IncomingMessage, max: number): Promise<Buffer> {
+  // A phone's system knows no speed limit: its parts are read no faster than the limit allows, all of an account's together.
+  const nextRead = new Map<string, number>();
+  async function bytes(req: IncomingMessage, max: number, slow?: { account: string; rate: number }): Promise<Buffer> {
     const parts: Buffer[] = [];
     let n = 0;
-    for await (const c of req as AsyncIterable<Buffer>) { n += c.length; if (n > max) throw new Fail(413, "too big"); parts.push(c); }
+    for await (const c of req as AsyncIterable<Buffer>) {
+      n += c.length; if (n > max) throw new Fail(413, "too big"); parts.push(c);
+      if (!slow?.rate) continue;
+      const now = Date.now(), at = Math.max(now, nextRead.get(slow.account) ?? 0) + (c.length * 1000) / slow.rate;
+      nextRead.set(slow.account, at);
+      await new Promise((r) => setTimeout(r, at - now));
+    }
     return Buffer.concat(parts);
   }
   async function json(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -204,6 +215,30 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
     throw new Fail(400, "not JSON");
   }
   const text = (v: unknown, max: number, what: string) => { if (typeof v !== "string" || !v || v.length > max) throw new Fail(400, `no ${what}`); return v; };
+
+  function beginFile(a: string, owner: boolean, b: Record<string, unknown>) {
+    const id = text(b.id, 32, "id"), meta = text(b.meta, 100_000, "meta"), size = Number(b.size);
+    if (!ID.test(id) || !Number.isSafeInteger(size) || size <= 0) throw new Fail(400, "not a file");
+    const old = db.prepare("SELECT * FROM files WHERE account = ? AND id = ?").get(a, id) as Row | undefined;
+    if (old?.deleted) throw new Fail(410, "That file was deleted.");
+    if (old && old.size !== size) throw new Fail(409, "another file has that id");
+    if (!old) {
+      const used = (q.used.get(a) as { n: number }).n;
+      if (!owner && used + size > limit) throw new Fail(413, "This account's space on marobotic.dev is full.");
+      const fs = statfsSync(spool), waiting = (db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM files WHERE done = 0 AND deleted = 0").get() as { n: number }).n;
+      // twice its size: on its way to Drive it is here a second time, in the mount's cache
+      if (fs.bavail * fs.bsize - waiting - 2 * size < (o.keepFree ?? KEEP_FREE)) throw new Fail(507, "marobotic.dev has no room for this file right now.");
+      mkdirSync(join(spool, a), { recursive: true, mode: 0o700 });
+      db.prepare("INSERT INTO files (account, id, rev, size, meta, created, touched) VALUES (?, ?, ?, ?, ?, ?, ?)").run(a, id, bump(a), size, meta, Date.now(), Date.now());
+    }
+    const done = !!old?.done;
+    return { id, size, got: done ? size : sizeOf(spoolPath(a, id)), done };
+  }
+  function keepThumb(a: string, r: Row, data: Buffer) {
+    mkdirSync(join(thumbs, a), { recursive: true, mode: 0o700 });
+    writeFileSync(thumbPath(a, blobOf(r)), data, { mode: 0o600 });
+    db.prepare("UPDATE files SET thumb = 1, rev = ? WHERE account = ? AND id = ?").run(bump(a), a, r.id);
+  }
 
   // Pieces travel side by side (one round trip each would cap the speed on a slow line), so a piece that arrives before
   // the one in front of it waits here for its turn.
@@ -213,6 +248,28 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
     turns.set(id, p);
     void p.catch(() => {}).finally(() => { if (turns.get(id) === p) turns.delete(id); });
     return p;
+  }
+  /** Puts the next bytes at the end, then the parts that were waiting for them. Only in the file's turn. */
+  async function append(r: Row, got: number, data: Buffer) {
+    const path = spoolPath(r.account, r.id), parts = partsPath(r.account, r.id);
+    for (let used = ""; ; ) {
+      if (data.length) try {
+        await new Promise<void>((ok, no) => { const w = createWriteStream(path, { flags: "a", mode: 0o600, flush: true }); w.on("error", no); w.on("finish", ok); w.end(data); });
+      } catch (e) { try { truncateSync(path, got); } catch { /* nothing was written */ } throw e; }
+      got += data.length;
+      if (used) rmSync(used);   // only now: the phone was told this part is safe
+      const next = existsSync(parts) ? readdirSync(parts).filter((n) => /^\d+$/.test(n) && Number(n) <= got)[0] : undefined;
+      if (next === undefined) break;
+      used = join(parts, next);
+      data = readFileSync(used).subarray(got - Number(next));
+    }
+    const done = got === r.size;
+    if (done) {
+      rmSync(parts, { recursive: true, force: true });
+      db.prepare("UPDATE files SET done = 1, touched = ?, rev = ? WHERE account = ? AND id = ?").run(Date.now(), bump(r.account), r.account, r.id);
+      void settle();
+    } else if (Date.now() - r.touched > 60_000) db.prepare("UPDATE files SET touched = ? WHERE account = ? AND id = ?").run(Date.now(), r.account, r.id);
+    return { got, done };
   }
   async function piece(a: string, id: string, at: number, data: Buffer) {
     const path = spoolPath(a, id);
@@ -225,19 +282,32 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
         if (at > got) return null;                                       // its turn hasn't come
         if (at < got) throw new Fail(409, "already here", { got });      // sent twice, or carried on from an old place
         if (got + data.length > r.size) throw new Fail(400, "longer than it said");
-        try {
-          await new Promise<void>((ok, no) => { const w = createWriteStream(path, { flags: "a", mode: 0o600, flush: true }); w.on("error", no); w.on("finish", ok); w.end(data); });
-        } catch (e) { try { truncateSync(path, got); } catch { /* nothing was written */ } throw e; }
-        const now = got + data.length, done = now === r.size;
-        if (done) db.prepare("UPDATE files SET done = 1, touched = ?, rev = ? WHERE account = ? AND id = ?").run(Date.now(), bump(a), a, id);
-        else if (Date.now() - r.touched > 60_000) db.prepare("UPDATE files SET touched = ? WHERE account = ? AND id = ?").run(Date.now(), a, id);
-        if (done) void settle();
-        return { got: now, done };
+        return append(r, got, data);
       });
       if (out) return out;
       if (i >= 100) throw new Fail(409, "a piece before this one is missing", { got: sizeOf(path) });
       await new Promise((r) => setTimeout(r, 100));
     }
+  }
+
+  /** A part of a file from a phone whose system does the uploading (src-tauri/src/upload.m): it sends the parts when and in
+   *  the order it likes, and again when it isn't sure. One that is ahead waits on the disk until the ones before it are here. */
+  async function part(a: string, owner: boolean, b: { id: string; size: number; meta: string }, at: number, data: Buffer) {
+    beginFile(a, owner, b);
+    const path = spoolPath(a, b.id);
+    return inTurn(`${a}/${b.id}`, async () => {
+      const r = file(a, b.id);
+      if (!r) throw new Fail(410, "That file was deleted.");
+      if (r.done) return { got: r.size, done: true };
+      if (!data.length || at + data.length > r.size) throw new Fail(400, "longer than it said");
+      const got = sizeOf(path);
+      if (at <= got) return append(r, got, data.subarray(got - at));
+      const to = join(partsPath(a, b.id), String(at));
+      mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+      await writeFile(`${to}.tmp`, data, { mode: 0o600, flush: true });
+      await rename(`${to}.tmp`, to);
+      return { got, done: false };
+    });
   }
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -276,51 +346,46 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
         return send(200, { rev, files, used, limit: owner ? null : limit });
       }
       if (path === "/api/files" && method === "POST") {
-        const b = await json(req), id = text(b.id, 32, "id"), meta = text(b.meta, 100_000, "meta"), size = Number(b.size);
-        if (!ID.test(id) || !Number.isSafeInteger(size) || size <= 0) throw new Fail(400, "not a file");
-        const old = db.prepare("SELECT * FROM files WHERE account = ? AND id = ?").get(a, id) as Row | undefined;
-        if (old?.deleted) throw new Fail(410, "That file was deleted.");
-        if (old && old.size !== size) throw new Fail(409, "another file has that id");
-        if (!old) {
-          const used = (q.used.get(a) as { n: number }).n;
-          if (!owner && used + size > limit) throw new Fail(413, "This account's space on marobotic.dev is full.");
-          const fs = statfsSync(spool), waiting = (db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM files WHERE done = 0 AND deleted = 0").get() as { n: number }).n;
-          // twice its size: on its way to Drive it is here a second time, in the mount's cache
-          if (fs.bavail * fs.bsize - waiting - 2 * size < (o.keepFree ?? KEEP_FREE)) throw new Fail(507, "marobotic.dev has no room for this file right now.");
-          mkdirSync(join(spool, a), { recursive: true, mode: 0o700 });
-          db.prepare("INSERT INTO files (account, id, rev, size, meta, created, touched) VALUES (?, ?, ?, ?, ?, ?, ?)").run(a, id, bump(a), size, meta, Date.now(), Date.now());
-        }
-        return send(200, { got: old?.done ? size : sizeOf(spoolPath(a, id)), done: !!old?.done });
+        const { got, done } = beginFile(a, owner, await json(req));
+        return send(200, { got, done });
       }
 
       const m = /^\/api\/files\/([0-9a-f]{32})(?:\/(data|meta|thumb|copy))?$/.exec(path);
       if (m) {
-        const id = m[1]!, part = m[2];
+        const id = m[1]!, kind = m[2];
+        if (kind === "data" && method === "PUT" && req.headers["x-vf-size"]) {
+          const at = Number(req.headers["x-at"]), kbps = Number(req.headers["x-vf-rate"]);
+          if (!Number.isSafeInteger(at) || at < 0) throw new Fail(400, "no place");
+          const data = await bytes(req, MAX_PIECE, { account: a, rate: kbps > 0 ? kbps * 125 : 0 });
+          return send(200, await part(a, owner, { id, size: Number(req.headers["x-vf-size"]), meta: String(req.headers["x-vf-meta"] ?? "") }, at, data));
+        }
         const r = file(a, id);
         if (!r) throw new Fail(404, "That file is gone.");
-        if (part === "data" && method === "PUT") {
+        if (kind === "data" && method === "PUT") {
           const at = Number(req.headers["x-at"]);
           if (!Number.isSafeInteger(at) || at < 0) throw new Fail(400, "no place");
           return send(200, await piece(a, id, at, await bytes(req, MAX_PIECE)));
         }
-        if (part === "data" && method === "GET") {
+        if (kind === "data" && method === "GET") {
           if (!r.done) throw new Fail(409, "It is still being uploaded.");
-          const from = Number(url.searchParams.get("from")) || 0;
+          const from = Number(url.searchParams.get("from") ?? 0);
           if (!Number.isSafeInteger(from) || from < 0 || from >= r.size) throw new Fail(416, "past the end");
+          const length = Number(url.searchParams.get("length") ?? r.size - from);
+          if (!Number.isSafeInteger(length) || length < 1 || length > r.size - from) throw new Fail(416, "past the end");
           const src = [spoolPath(a, blobOf(r)), blobPath(a, blobOf(r))].find((p) => sizeOf(p) === r.size);
           if (!src) throw new Fail(503, "The file isn't reachable right now. Try again in a moment.");
-          const s = createReadStream(src, { start: from });
-          s.once("open", () => res.writeHead(200, { "content-type": "application/octet-stream", "content-length": r.size - from, "cache-control": "no-store", ...cors }));
+          const s = createReadStream(src, { start: from, end: from + length - 1 });
+          s.once("open", () => res.writeHead(200, { "content-type": "application/octet-stream", "content-length": length, "cache-control": "no-store", ...cors }));
           s.on("error", (e) => { console.error(`vault-files: reading ${id}: ${e.message}`); res.destroy(); });
           res.on("close", () => s.destroy());
           return void s.pipe(res);
         }
-        if (part === "meta" && method === "PUT") {
+        if (kind === "meta" && method === "PUT") {
           const meta = text((await json(req)).meta, 100_000, "meta"), rev = bump(a);
           db.prepare("UPDATE files SET meta = ?, rev = ? WHERE account = ? AND id = ? AND deleted = 0").run(meta, rev, a, id);
           return send(200, { rev });
         }
-        if (part === "copy" && method === "POST") {
+        if (kind === "copy" && method === "POST") {
           const b = await json(req), to = text(b.id, 32, "id"), meta = text(b.meta, 100_000, "meta"), src = file(a, id);
           if (!ID.test(to)) throw new Fail(400, "not a file");
           if (!src?.done) throw new Fail(409, "It is still being uploaded.");
@@ -330,19 +395,19 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
           db.prepare("INSERT INTO files (account, id, rev, size, done, meta, thumb, created, touched, blob) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)").run(a, to, rev, src.size, meta, src.thumb, Date.now(), Date.now(), blobOf(src));
           return send(200, { rev });
         }
-        if (part === "thumb" && method === "PUT") {
+        if (kind === "thumb" && method === "PUT") {
           const data = await bytes(req, MAX_THUMB);
-          mkdirSync(join(thumbs, a), { recursive: true, mode: 0o700 });
-          writeFileSync(thumbPath(a, blobOf(r)), data, { mode: 0o600 });
-          db.prepare("UPDATE files SET thumb = 1, rev = ? WHERE account = ? AND id = ?").run(bump(a), a, id);
+          const current = file(a, id);
+          if (!current) throw new Fail(404, "That file is gone.");
+          keepThumb(a, current, data);
           return send(200, { ok: true });
         }
-        if (part === "thumb" && method === "GET") {
+        if (kind === "thumb" && method === "GET") {
           if (!r.thumb) throw new Fail(404, "no picture");
           res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store", ...cors });
           return void res.end(readFileSync(thumbPath(a, blobOf(r))));
         }
-        if (!part && method === "DELETE") { drop(r); return send(200, { ok: true }); }
+        if (!kind && method === "DELETE") { drop(r); return send(200, { ok: true }); }
       }
 
       if (path === "/api/passkeys" && method === "GET") return send(200, db.prepare("SELECT id, name, made FROM passkeys WHERE account = ? ORDER BY made").all(a));
@@ -390,6 +455,7 @@ export function createFilesServer(o: { dataDir: string; blobDir: string; mounted
       send(500, { error: "Something went wrong on marobotic.dev." });
     }
   });
+  server.requestTimeout = 0;   // Node gives a request 5 minutes, a part on a slow line can take longer; nginx ends the dead ones
   const timers = [setInterval(sweep, 10 * 60_000), setInterval(backup, 6 * 3600_000), setTimeout(() => { sweep(); backup(); }, 5000)];
   for (const t of timers) t.unref();
   server.on("close", () => { timers.forEach((t) => clearInterval(t)); db.close(); });

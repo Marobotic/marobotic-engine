@@ -137,3 +137,30 @@ test("a passkey signs in only with our challenge, once, for our page, with its o
   await call("maro", "DELETE", `/api/passkeys/${pid}`);
   assert.equal((await call(good.j.session, "GET", "/api/files")).status, 401); assert.equal((await go()).status, 404);
 });
+
+test("a phone's parts land whole in any order, twice, and on top of what the app had sent; one slice can be read back", async () => {
+  const f = id(), data = randomBytes(50_000), step = 10_000;
+  const head = (at: number, rate = "0") => ({ "x-at": String(at), "x-vf-size": String(data.length), "x-vf-meta": "m", "x-vf-rate": rate });
+  const send = (at: number, rate?: string) => call("maro", "PUT", `/api/files/${f}/data`, data.subarray(at, at + step), head(at, rate));
+  assert.deepEqual((await send(30_000)).j, { got: 0, done: false });                    // nobody had begun it
+  await call("maro", "PUT", `/api/files/${f}/data`, data.subarray(0, 4_000), { "x-at": "0" });   // the app itself, a little
+  assert.equal((await send(40_000)).j.done, false);
+  assert.equal((await send(30_000)).j.done, false);
+  assert.equal((await send(0)).j.got, 10_000);
+  assert.equal((await send(0)).j.got, 10_000);
+  assert.equal((await send(20_000)).j.got, 10_000);
+  assert.deepEqual((await send(10_000)).j, { got: 50_000, done: true });
+  assert.deepEqual((await send(10_000)).j, { got: 50_000, done: true });
+  assert.ok(!existsSync(join(dir, "data/spool", acct("maro"), `${f}.parts`)));
+  assert.deepEqual((await call("maro", "GET", `/api/files/${f}/data`)).b, data);
+  assert.deepEqual((await call("maro", "GET", `/api/files/${f}/data?from=12345&length=678`)).b, data.subarray(12_345, 13_023));
+  assert.equal((await call("maro", "GET", `/api/files/${f}/data?from=49999&length=2`)).status, 416);
+  const g = id(), slow = (at: number) => call("maro", "PUT", `/api/files/${g}/data`, data.subarray(at, at + 25_000), head(at, "400")), t = Date.now();
+  await Promise.all([slow(25_000), slow(0)]);   // 50 KB at 400 kbps: a second, both together
+  assert.ok(Date.now() - t > 900, "the limit holds across parts");
+  const h = id();
+  assert.equal((await call("maro", "PUT", `/api/files/${h}/data`, data.subarray(0, 10), { ...head(49_995), "x-vf-size": "50000" })).status, 400);
+  await call("maro", "PUT", `/api/files/${h}/data`, data.subarray(0, 10), head(20_000));
+  await call("maro", "DELETE", `/api/files/${h}`);
+  assert.equal((await call("maro", "PUT", `/api/files/${h}/data`, data.subarray(0, 10), head(0))).status, 410);   // deleted: the phone stops
+});

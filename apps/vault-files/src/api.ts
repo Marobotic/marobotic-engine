@@ -9,13 +9,14 @@ export class ApiError extends Error {
 }
 
 export function api(base: string, session: () => string) {
-  async function call(method: string, path: string, body?: BodyInit | object, headers: Record<string, string> = {}, ms = 30_000): Promise<Response> {
+  async function call(method: string, path: string, body?: BodyInit | object, headers: Record<string, string> = {}, ms = 30_000, signal?: AbortSignal): Promise<Response> {
     const raw = body instanceof Uint8Array || body instanceof Blob;
     let r: Response;
     try {
       r = await fetch(`${base}/api${path}`, {
         method, headers: { authorization: `Bearer ${session()}`, ...(body && !raw ? { "content-type": "application/json" } : {}), ...headers },
-        body: body ? (raw ? (body as BodyInit) : JSON.stringify(body)) : undefined, signal: ms ? AbortSignal.timeout(ms) : undefined,
+        body: body ? (raw ? (body as BodyInit) : JSON.stringify(body)) : undefined,
+        signal: ms ? (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)) : signal,
       });
     } catch { throw new Offline(); }
     if (r.status === 502 || r.status === 503 || r.status === 504) throw new Offline();
@@ -32,6 +33,25 @@ export function api(base: string, session: () => string) {
     // a slow line may need a while for a megabyte
     piece: (id: string, at: number, data: Blob) => json<Got>(call("PUT", `/files/${id}/data`, data, { "x-at": String(at) }, 120_000)),
     data: (id: string, from: number) => call("GET", `/files/${id}/data?from=${from}`, undefined, {}, 0),
+    chunk: async (id: string, from: number, size: number, signal: AbortSignal) => {
+      const r = await call("GET", `/files/${id}/data?from=${from}&length=${size}`, undefined, {}, 60_000, signal);
+      if (Number(r.headers.get("content-length")) !== size) {
+        // An older server understands from but sends the remainder. Read just this chunk.
+        const reader = r.body!.getReader(), out = new Uint8Array(size);
+        try {
+          for (let at = 0; at < size;) {
+            const { value, done } = await reader.read();
+            if (done) throw new Offline();
+            const piece = value.subarray(0, size - at);
+            out.set(piece, at); at += piece.length;
+          }
+          return out;
+        } finally { await reader.cancel().catch(() => {}); }
+      }
+      const out = new Uint8Array(await r.arrayBuffer());
+      if (out.byteLength !== size) throw new Offline();
+      return out;
+    },
     meta: (id: string, meta: string) => call("PUT", `/files/${id}/meta`, { meta }),
     putThumb: (id: string, data: Uint8Array) => call("PUT", `/files/${id}/thumb`, data as Uint8Array<ArrayBuffer>),
     thumb: async (id: string) => new Uint8Array(await (await call("GET", `/files/${id}/thumb`)).arrayBuffer()),

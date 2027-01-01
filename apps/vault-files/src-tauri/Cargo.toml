@@ -1,6 +1,6 @@
 [package]
 name = "vault-files"
-version = "0.2.0"
+version = "0.3.0"
 description = "Vault-Files: encrypted files on every device"
 authors = ["Marobotic"]
 edition = "2021"
@@ -11,8 +11,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = "1"
 
 [dependencies]
+base64 = "0.22"
 tauri = { version = "2", features = [] }
 serde_json = "1"
 

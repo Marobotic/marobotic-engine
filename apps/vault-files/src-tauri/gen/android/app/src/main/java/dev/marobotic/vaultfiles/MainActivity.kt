@@ -20,6 +20,7 @@ class MainActivity : TauriActivity() {
   private var webView: WebView? = null
   private val bio by lazy { BiometricUnlock(this) }
   private val pin by lazy { PinHalf(this) }
+  private val uploads by lazy { SealedUploads(applicationContext) }
 
   // Back is the page's: it closes what is on top (window.vaultFilesBack in main.ts); with nothing on top the app goes to the back.
   override val handleBackNavigation: Boolean = false
@@ -71,6 +72,12 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface fun bioClear() = bio.clear()
     @JavascriptInterface fun bioSave(id: Int, secret: String) = runOnUiThread { bio.save(secret) { ok, err -> answer(id, if (ok) "" else null, err) } }
     @JavascriptInterface fun bioOpen(id: Int) = runOnUiThread { bio.open { secret, err -> answer(id, secret, err) } }
+    @JavascriptInterface fun uploadWrite(id: String, offset: Double, data: String): Boolean =
+      runCatching { uploads.write(id, offset.toLong(), Base64.decode(data, Base64.URL_SAFE)) }.getOrDefault(false)
+    @JavascriptInterface fun uploadFinish(id: String): Boolean = uploads.finish(id)
+    @JavascriptInterface fun uploadConfig(session: String, paused: Boolean, rate: Int) = uploads.config(session, paused, rate)
+    @JavascriptInterface fun uploadRemove(id: String) = uploads.remove(id)
+    @JavascriptInterface fun uploadResults(): String = uploads.results()
 
     // ---- a readable copy in Downloads, piece by piece
     @JavascriptInterface fun saveBegin(name: String, type: String): String {

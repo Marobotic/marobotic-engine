@@ -10,6 +10,8 @@ import { newKeyRecord, newShare, openBox, openByPassword, openByRecovery, recove
 import { DEFAULTS, type Engine, type Item, type Settings, type State } from "../src/engine.ts";
 import { bio, half, ios, passkey, saveOutside, WrongPin } from "./native.ts";
 import { look } from "./thumb.ts";
+import { connectMedia, registerService, scheduleBackground, zoomPhoto } from "./playback.ts";
+import { nativeUploads, upload, type NativeUpload } from "./native-upload.ts";
 
 const BASE = isWeb ? location.origin : "https://files.marobotic.dev";
 const PIN = 6;
@@ -45,7 +47,7 @@ function toast(text: string, kind = "error") {
 const failed = (e: unknown) => { const m = (e as Error)?.message ?? String(e); if (m !== "stopped" && m !== "cancelled" && m !== "locked") toast(m); };
 
 // What is on top of the files. The phone's Back, the browser's and Escape all close the top one.
-type Layer = { el: HTMLElement; end?: () => void; under?: boolean };   // under: a folder, a step back with nothing on top
+type Layer = { el: HTMLElement; end?: () => void; under?: boolean; folder?: string };   // under: a folder, a step back with nothing on top
 const layers: Layer[] = [], covered = () => layers.some((l) => !l.under), stepped: (() => void)[] = [];
 /** Returns what closes it again; that resolves once it is gone, so what comes next doesn't get closed in its place. */
 function push(el: HTMLElement, end?: () => void, under = false) {
@@ -118,19 +120,30 @@ const worker = new Worker("worker.js"), waiting = new Map<number, [(v: any) => v
 let calls = 0;
 worker.onmessage = ({ data }) => {
   if (data.state) { state = data.state; draw?.(); return; }
+  if (data.background) { scheduleBackground(); return; }
+  if (data.native) {
+    const { call, op, args } = data.native;
+    const run = upload[op as keyof typeof upload] as (...args: unknown[]) => ReturnType<NativeUpload>;
+    void run(...(args as unknown[])).then((value) => worker.postMessage({ native: { call, value } }), (e) => worker.postMessage({ native: { call, error: String(e) } }));
+    return;
+  }
   const w = waiting.get(data.id); waiting.delete(data.id);
   if ("error" in data) w?.[1](data.offline ? new Offline() : new Error(data.error)); else w?.[0](data.ok);
 };
 worker.onerror = (e) => toast(`Vault-Files stopped working: ${e.message || "reload it"}`);
 const eng = new Proxy({} as { [K in keyof Engine]: (...a: Parameters<Engine[K]>) => Promise<Awaited<ReturnType<Engine[K]>>> }, {
-  get: (_, name: string) => (...args: unknown[]) => new Promise((ok, no) => { const id = ++calls; waiting.set(id, [ok, no]); worker.postMessage({ id, name, args }); }),
+  get: (_, name: string) => (...args: unknown[]) => new Promise((ok, no) => {
+    const id = ++calls; waiting.set(id, [ok, no]);
+    worker.postMessage({ id, name, args }, args.filter((a): a is MessagePort => a instanceof MessagePort));
+  }),
 });
 let draw: (() => void) | null = null, started = false;
+registerService((token, index) => eng.mediaChunk(token, index));
 async function start() {
   if (started) return eng.session(session);
   started = true;
-  const { cut } = await eng.start({ base: BASE, session, settings: sets });
-  if (cut) toast(cut === 1 ? "A file wasn't finished being added when Vault-Files closed. Add it again." : `${cut} files weren't finished being added when Vault-Files closed. Add them again.`);
+  const { cut, alone } = await eng.start({ base: BASE, session, settings: sets, native: nativeUploads });
+  if (alone) { lost = Math.max(cut, Number(localStorage.getItem(ADDING)) || 0); localStorage.removeItem(ADDING); }
 }
 function set(p: Partial<Sets>) { sets = { ...sets, ...p }; localStorage.setItem(SET, JSON.stringify(sets)); void eng.set({ rate: sets.rate, keep: sets.keep, paused: sets.paused }); }
 
@@ -334,8 +347,7 @@ const extOf = (name: string) => (name.includes(".") ? name.split(".").pop()!.toL
 const typeOf = (name: string, given = "") => TYPES[extOf(name)] ?? (given || (PLAIN.has(extOf(name)) ? "text/plain" : "application/octet-stream"));
 const isText = (i: Item) => !i.dir && (i.type.startsWith("text/") || PLAIN.has(extOf(i.name)));
 const kindOf = (i: Item) => (i.dir ? "folder" : i.type.startsWith("image/") ? "image" : i.type.startsWith("video/") && extOf(i.name) !== "ts" ? "video" : i.type.startsWith("audio/") ? "music" : isText(i) ? "notes" : "file");
-const TABS = [["All", ""], ["Pictures", "image"], ["Videos", "video"], ["Text", "notes"], ["Files", "file"]] as const;
-let tab = "", find = "", cwd: string | undefined, anchor = "";
+let find = "", cwd: string | undefined, anchor = "";
 const sel = new Set<string>();
 let clip: { ids: string[]; cut: boolean } | null = null;
 let dragged: string[] = [];                      // files of the vault, while they are being dragged
@@ -348,14 +360,26 @@ const pathOf = (id: string | undefined) => { const out: Item[] = []; for (let i 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 function goTo(folder: string | undefined) {
-  if (folder === cwd) return;
+  if (find) { find = ""; const input = $app.querySelector<HTMLInputElement>(".m-search input"); if (input) input.value = ""; }
+  if (folder === cwd) { draw?.(); return; }
+  // The breadcrumb back to a folder already on the stack should unwind that stack.
+  const oldDepth = layers.findIndex((l) => l.under && l.folder === folder);
+  if (!covered() && (oldDepth >= 0 || folder === undefined && layers.length)) {
+    history.go((oldDepth + 1) - layers.length);
+    return;
+  }
   const was = cwd;
   cwd = folder; sel.clear();
   push(h("i"), () => { cwd = was; sel.clear(); draw?.(); }, true);
+  layers.at(-1)!.folder = folder;
   draw?.();
 }
 
 type Incoming = { file: File; path: string[] };
+const ADDING = "vf.adding";   // how many are still being copied in, for the next start to say so; only the number, names are private
+let importing = 0, lost = 0;
+function adding(n: number) { importing += n; if (importing) localStorage.setItem(ADDING, String(importing)); else localStorage.removeItem(ADDING); draw?.(); }
+addEventListener("beforeunload", (e) => { if (importing) e.preventDefault(); });
 /** Adds files, making the folders they came in. */
 async function addFiles(list: Incoming[], into = cwd) {
   const made = new Map<string, Promise<string>>();
@@ -365,11 +389,20 @@ async function addFiles(list: Incoming[], into = cwd) {
     if (!made.has(k)) made.set(k, (async () => { const up = await folder(path.slice(0, -1)), name = path.at(-1)!; return state?.items.find((i) => i.dir && i.in === up && i.name === name)?.id ?? eng.folder(name, up); })());
     return made.get(k);
   };
-  for (const { file: f, path } of list) {
-    if (!box) return;
-    const type = typeOf(f.name, f.type), { thumb, ...info } = await look(f, type);
-    try { await eng.add(f, { name: f.name || "Untitled", type, ...info, in: await folder(path) }, thumb); } catch (e) { failed(e); }
-  }
+  adding(list.length);
+  const ready = await Promise.allSettled(list.map((x) => folder(x.path)));
+  // All are asked for now and sealed one after the other with the key of this moment: a lock in the middle leaves none behind.
+  let looks: Promise<unknown> = Promise.resolve();
+  await Promise.all(list.map(async ({ file: f }, n) => {
+    try {
+      const to = ready[n]!, type = typeOf(f.name, f.type);
+      if (to.status === "rejected") throw to.reason;
+      const photo = /^(image|video)\//.test(type) ? new MessageChannel() : null;
+      if (photo) looks = looks.then(() => look(f, type)).then((data) => photo.port1.postMessage(data)).catch(() => {}).finally(() => photo.port1.close());
+      await eng.add(f, { name: f.name || "Untitled", type, in: to.value }, null, undefined, photo?.port2);
+    } catch (e) { failed(e); }
+    finally { adding(-1); }
+  }));
 }
 const plainFiles = (l: Iterable<File>): Incoming[] => [...l].map((file) => ({ file, path: file.webkitRelativePath.split("/").slice(0, -1) }));
 /** What was dropped, folders walked through. */
@@ -398,11 +431,8 @@ function pick(accept?: string, whole = false) {
 const SORTS = [["name", "Name"], ["added", "Date"], ["size", "Size"], ["type", "Type"]] as const;
 const byName = (a: Item, b: Item) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
 function shown() {
-  const words = find.toLowerCase().split(/\s+/).filter(Boolean), flat = !!tab || words.length > 0;
-  const list = (state?.items ?? []).filter((i) => {
-    const k = kindOf(i);
-    return (flat || i.in === cwd) && (!tab || k === tab || (tab === "file" && k === "music")) && words.every((w) => i.name.toLowerCase().includes(w));
-  });
+  const words = find.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = (state?.items ?? []).filter((i) => (words.length > 0 || i.in === cwd) && words.every((w) => i.name.toLowerCase().includes(w)));
   const by = sets.sort, way = sets.desc ? -1 : 1;
   const order = (a: Item, b: Item) => way * (by === "name" ? byName(a, b) : by === "type" ? kindOf(a).localeCompare(kindOf(b)) || extOf(a.name).localeCompare(extOf(b.name)) : a[by] - b[by]) || byName(a, b);
   return list.sort((a, b) => Number(!!b.dir) - Number(!!a.dir) || order(a, b));
@@ -410,11 +440,10 @@ function shown() {
 const status = (i: Item, inside: Map<string | undefined, number>) => {
   if (i.up?.state === "failed") return i.up.error ?? "Not uploaded";
   if (i.dir) return i.up && i.up.state !== "sending" ? "Waiting to upload" : inside.get(i.id) ? plural(inside.get(i.id)!, "item") : "Empty";
-  if (i.up?.state === "sealing") return "Encrypting";
   if (i.up?.state === "waiting") return "Waiting to upload";
   if (i.up) return `Uploading ${Math.floor((i.up.got / i.up.size) * 100)}%`;
   if (i.down !== undefined) return `Downloading ${Math.floor((i.down / i.size) * 100)}%`;
-  return `${mb(i.size)} · ${i.here ? "On this device" : "Online only"}${tab || find ? (i.in ? ` · ${itemOf(i.in)?.name ?? ""}` : "") : ""}`;
+  return `${mb(i.size)} · ${i.here ? "On this device" : "Online only"}${find && i.in ? ` · ${itemOf(i.in)?.name ?? ""}` : ""}`;
 };
 
 // ------------------------------------------------------------------ what is done to them
@@ -462,7 +491,6 @@ function open(i: Item) { if (i.dir) goTo(i.id); else viewer(i.id); }
 
 function library() {
   const grid = h("div", { class: "grid", role: "list" }), empty = h("div", { class: "m-empty" }), moving = h("div", { class: "moving", hidden: true }), note = h("div", { class: "note", hidden: true }), held = h("div", { class: "note", hidden: true }), crumbs = h("nav", { class: "crumbs", "aria-label": "Folder" });
-  const tabs = h("div", { class: "m-tabs", role: "tablist" }, ...TABS.map(([name, k]) => h("button", { type: "button", role: "tab", class: tab === k ? "on" : "", onclick: (e: Event) => { tab = k; sel.clear(); for (const b of tabs.children) b.classList.toggle("on", b === e.currentTarget); update(); } }, name)));
   const search = h("input", { class: "m-field", type: "search", placeholder: "Search", "aria-label": "Search", value: find, oninput: () => { find = search.value; sel.clear(); update(); } });
   const add = h("button", { type: "button", class: "m-btn primary add", "aria-label": "Add", onclick: () => menu(add, [
     { icon: "image", label: "Pictures and videos", go: () => pick("image/*,video/*") }, { icon: "file", label: "Files", go: () => pick() },
@@ -471,10 +499,10 @@ function library() {
   const sorter = ibtn("sliders", "Sort", () => menu(sorter, [...SORTS.map(([k, label]) => ({ label, on: sets.sort === k, go: () => { set({ sort: k, desc: k === "added" || k === "size" }); update(); } })), null,
     { label: sets.sort === "name" || sets.sort === "type" ? "A to Z" : "Smallest or oldest first", on: !sets.desc, go: () => { set({ desc: false }); update(); } }, { label: sets.sort === "name" || sets.sort === "type" ? "Z to A" : "Biggest or newest first", on: sets.desc, go: () => { set({ desc: true }); update(); } }], "Sort by"));
   const view = ibtn(sets.rows ? "grid" : "list", sets.rows ? "Show as tiles" : "Show as a list", () => { set({ rows: !sets.rows }); library(); });
-  const tools = h("div", { class: "tools" }, tabs, sorter, view, add), count = h("b"), picked = h("div", { class: "tools picked", hidden: true }, ibtn("x", "Select nothing", () => { sel.clear(); update(); }), count, h("span", { class: "push" }),
-    
+  const tools = h("div", { class: "tools" }, crumbs, h("span", { class: "push" }), sorter, view, add), count = h("b"), picked = h("div", { class: "tools picked", hidden: true }, ibtn("x", "Select nothing", () => { sel.clear(); update(); }), count, h("span", { class: "push" }),
     ...([["move", "Cut", () => hold([...sel], true)], ["copy", "Copy", () => hold([...sel], false)], ["trash", "Delete", () => erase([...sel])]] as const).map(([i, label, go]) => h("button", { type: "button", class: "m-btn subtle", "aria-label": label, onclick: go }, icon(i), h("span", {}, label))));
   const pause = ibtn("pause", "Pause uploads", () => set({ paused: !sets.paused }));
+  const saving = h("div", { class: "note", role: "status", hidden: true });
   const rate = h("button", { type: "button", class: "m-btn compact ghost", onclick: () => rateMenu(rate) });
   const line = h("div", {}, h("b"), h("small"));
   moving.append(line, rate, pause);
@@ -482,7 +510,7 @@ function library() {
   grid.classList.toggle("rows", sets.rows);
   $app.replaceChildren(h("div", { class: "page" },
     h("div", { class: "bar main" }, h("h1", {}, "Vault-Files"), h("div", { class: "m-search" }, icon("search"), search), ibtn("lock", "Lock", lock), ibtn("gear", "Settings", settingsPage)),
-    tools, picked, crumbs, note, held, scroll, moving));
+    tools, picked, saving, note, held, scroll, moving));
 
   // dragging onto a folder, or onto one in the path
   const takes = (el: HTMLElement, id: string | undefined) => {
@@ -580,15 +608,24 @@ function library() {
     }
     grid.classList.toggle("choosing", sel.size > 0);
     empty.hidden = list.length > 0;
-    if (!list.length) empty.replaceChildren(...(tab || find ? [h("h2", {}, "Nothing found")] : cwd ? [h("h2", {}, "This folder is empty")] : [h("h2", {}, "Nothing here yet"), h("span", {}, "What you add is encrypted on this device before it is uploaded.")]));
+    if (!list.length) empty.replaceChildren(...(find ? [h("h2", {}, "Nothing found")] : cwd ? [h("h2", {}, "This folder is empty")] : [h("h2", {}, "Nothing here yet"), h("span", {}, "What you add is encrypted on this device before it is uploaded.")]));
     // the path, only inside a folder
-    const path = tab || find ? [] : pathOf(cwd), mark = path.map((i) => i.id + i.name).join("/");
+    const path = pathOf(cwd), mark = JSON.stringify(path.map((i) => [i.id, i.name]));
     if (mark !== trail) {
-      trail = mark; crumbs.hidden = !path.length;
-      crumbs.replaceChildren(...[undefined, ...path].flatMap((i, n) => { const b = h("button", { type: "button", "aria-current": n === path.length ? "page" : undefined, onclick: () => goTo(i?.id) }, i ? i.name : "Vault-Files"); takes(b, i?.id); return n ? [icon("right"), b] : [b]; }));
+      trail = mark;
+      const back = ibtn("back", "Up one folder", () => goTo(itemOf(cwd)?.in));
+      crumbs.replaceChildren(path.length ? back : "", ...[undefined, ...path].flatMap((i, n) => {
+        const b = h("button", { type: "button", "aria-current": n === path.length ? "page" : undefined, onclick: () => goTo(i?.id) }, i ? i.name : "All files");
+        takes(b, i?.id); return n ? [icon("right"), b] : [b];
+      }));
+      crumbs.scrollLeft = crumbs.scrollWidth;
       scroll.scrollTop = 0;
     }
     tools.hidden = sel.size > 0; picked.hidden = !sel.size; count.textContent = `${sel.size} selected`;
+    saving.hidden = !importing && !lost;
+    const label = importing ? `Encrypting ${plural(importing, "file")}. Keep the originals until ${importing === 1 ? "it shows" : "they show"} here.`
+      : `${plural(lost, "file")} ${lost === 1 ? "wasn't" : "weren't"} finished being added when Vault-Files closed. Add ${lost === 1 ? "it" : "them"} again.`;
+    if (!saving.hidden && saving.dataset.say !== label) { saving.dataset.say = label; saving.replaceChildren(h("span", {}, label), ...(importing ? [] : [ibtn("x", "Close", () => { lost = 0; update(); }, "compact")])); }
     held.hidden = !clip;
     if (clip) held.replaceChildren(h("span", {}, `${plural(clip.ids.length, "item")} to ${clip.cut ? "move" : "copy"}. Open the folder ${clip.ids.length === 1 ? "it goes" : "they go"} in.`), btn(clip.cut ? "Move here" : "Copy here", () => void paste(), "compact primary"), ibtn("x", "Cancel", () => { clip = null; update(); }, "compact"));
 
@@ -646,12 +683,32 @@ function viewer(id: string) {
   p.el.append(stage);
   const row = () => shown().filter((i) => ["image", "video"].includes(kindOf(i)));
   const step = (d: number) => { const r = row(), n = r.findIndex((i) => i.id === cur), to = n < 0 ? undefined : r[n + d]; if (to) void show(to.id); };
-  async function show(which: string) {
+  async function show(which: string, stream = true) {
     const mine = ++turn, i = itemOf(which);
     end?.(); end = null; cur = which; stage.className = "stage";
     if (!i) return history.back();
     p.head.textContent = i.name; edit.hidden = !isText(i) || !!i.up;
-    const prog = h("div", { class: "m-prog" }, h("i")), say = h("span", {}, i.here ? "Opening…" : "Downloading…"), wait = h("div", { class: "wait" }, say, prog);
+    const kind = kindOf(i), moving = kind === "video" || kind === "music";
+    const cant = () => { if (mine === turn) stage.replaceChildren(h("div", { class: "wait" }, icon(kind), "This device can't play or display this file.", btn("Try again", () => void show(which)), btn("Save outside the app", () => outside(i)))); };
+    const arrows = () => {
+      const r = row(), n = r.findIndex((x) => x.id === which);
+      if (n > 0) stage.append(ibtn("left", "Previous", () => step(-1), "side l"));
+      if (n >= 0 && n < r.length - 1) stage.append(ibtn("right", "Next", () => step(1), "side r"));
+    };
+    if (moving && stream) {
+      stage.replaceChildren(h("div", { class: "wait", role: "status" }, "Opening…"));
+      // Where it can't be played from pieces it is opened whole, unless this device doesn't know the format at all.
+      const whole = () => { if (mine !== turn) return; if (document.createElement("video").canPlayType(i.type)) void show(which, false); else cant(); };
+      let preview: Awaited<ReturnType<Engine["openMedia"]>> | undefined, source: Awaited<ReturnType<typeof connectMedia>> = null;
+      try { preview = await eng.openMedia(which); source = await connectMedia(preview); } catch { /* whole, then */ }
+      const close = () => { source?.close(); if (preview) void eng.closeMedia(preview.token).catch(() => {}); };
+      if (mine !== turn || !box) return close();
+      if (!source) { close(); return whole(); }
+      end = player(stage, i, source.url, close, whole, true);
+      if (kind === "video") arrows();
+      return;
+    }
+    const prog = h("div", { class: "m-prog" }, h("i")), say = h("span", {}, i.here ? "Opening…" : "Downloading…"), wait = h("div", { class: "wait", role: "status" }, say, prog);
     stage.replaceChildren(); const later = setTimeout(() => { if (mine === turn) stage.append(wait); }, 150);
     const tick = setInterval(() => { const n = itemOf(which); prog.hidden = n?.down === undefined; if (n?.down !== undefined) { prog.style.setProperty("--v", `${(n.down / n.size) * 100}%`); say.textContent = `Downloading, ${mb(n.down)} of ${mb(n.size)}`; } else say.textContent = "Opening…"; }, 200);
     let b: Blob;
@@ -659,33 +716,109 @@ function viewer(id: string) {
     catch (e) { if (mine === turn && box) { stage.replaceChildren(h("div", { class: "wait" }, (e as Error).message, btn("Try again", () => void show(which)))); } return; }
     finally { clearInterval(tick); clearTimeout(later); }
     if (mine !== turn || !box) return void eng.close(which);
-    const kind = kindOf(i), url = URL.createObjectURL(b);
+    const url = URL.createObjectURL(b);
     const drop = () => { URL.revokeObjectURL(url); void eng.close(which); };
     end = drop;
-    const cant = () => { if (mine === turn) stage.replaceChildren(h("div", { class: "wait" }, icon(kind), "This device can't show this kind of file.", btn("Save outside the app", () => outside(i)))); };
-    if (kind === "image") stage.replaceChildren(h("img", { src: url, alt: i.name, onerror: cant, ondblclick: (e: MouseEvent) => {
-      const at = [e.clientX / innerWidth, e.clientY / innerHeight]; stage.classList.toggle("near"); stage.scrollTo((stage.scrollWidth - stage.clientWidth) * at[0]!, (stage.scrollHeight - stage.clientHeight) * at[1]!); } }));
-    else if (kind === "video" || kind === "music") {
-      const v = h("video", { src: url, controls: true, playsinline: true, autoplay: true, controlslist: "nodownload noremoteplayback", onerror: cant });
-      stage.replaceChildren(v); end = () => { v.pause(); v.removeAttribute("src"); v.load(); drop(); };
-    } else if (kind === "notes") { stage.replaceChildren(h("pre", { class: "copyable" }, await b.text())); }
+    if (kind === "image") {
+      const image = h("img", { src: url, alt: i.name, draggable: "false", onerror: cant });
+      const zin = ibtn("plus", "Zoom in", () => {}), zout = ibtn("minus", "Zoom out", () => {}), fit = btn("Fit", () => {}, "subtle compact");
+      fit.title = "Fit to the screen";
+      stage.replaceChildren(image, h("div", { class: "media-tools", role: "group", "aria-label": "Photo zoom" }, zout, fit, zin));
+      const stop = zoomPhoto(stage, image, zin, zout, fit);
+      end = () => { stop(); drop(); };
+    } else if (moving) { end = player(stage, i, url, drop, cant, false); }
+    else if (kind === "notes") { const text = await b.text(); if (mine === turn) stage.replaceChildren(h("pre", { class: "copyable" }, text)); }
     else if (i.type === "application/pdf") {
       const where = h("div", { class: "pdf" }); stage.replaceChildren(where);
       try { const stop = await (await import(new URL("pdf.js", location.href).href) as typeof import("./pdf.ts")).show(b, where); if (mine !== turn) stop(); else end = () => { stop(); drop(); }; } catch { cant(); }
     } else cant();
-    if ((kind === "image" || kind === "video") && mine === turn) {
-      const r = row(), n = r.findIndex((x) => x.id === which);
-      if (n > 0) stage.append(ibtn("left", "Previous", () => step(-1), "side l"));
-      if (n >= 0 && n < r.length - 1) stage.append(ibtn("right", "Next", () => step(1), "side r"));
-    }
+    if ((kind === "image" || kind === "video") && mine === turn) arrows();
   }
-  const keys = (e: KeyboardEvent) => { if (layers.at(-1)?.el !== p.el || (e.target as Element).closest?.("video")) return; if (e.key === "ArrowLeft") step(-1); if (e.key === "ArrowRight") step(1); };
+  const keys = (e: KeyboardEvent) => { if (layers.at(-1)?.el !== p.el || stage.querySelector(".player")) return; if (e.key === "ArrowLeft") step(-1); if (e.key === "ArrowRight") step(1); };
   let x0 = 0, y0 = 0;
   stage.addEventListener("touchstart", (e) => { x0 = e.touches.length === 1 ? e.touches[0]!.clientX : NaN; y0 = e.touches[0]!.clientY; }, { passive: true });
-  stage.addEventListener("touchend", (e) => { const t = e.changedTouches[0]!, dx = t.clientX - x0; if (!stage.classList.contains("near") && Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(t.clientY - y0) && !(e.target as Element).closest(".pdf, pre")) step(dx > 0 ? -1 : 1); });
+  stage.addEventListener("touchend", (e) => { const t = e.changedTouches[0]!, dx = t.clientX - x0; if (!stage.classList.contains("near") && Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(t.clientY - y0) && !(e.target as Element).closest(".pdf, pre, .media-tools")) step(dx > 0 ? -1 : 1); });
   addEventListener("keydown", keys);
   p.open(() => { turn++; end?.(); removeEventListener("keydown", keys); });
   void show(id);
+}
+
+/** Plays a video or music, from the start as soon as three seconds of it are here. Arrow keys move through it. */
+function player(stage: HTMLElement, i: Item, url: string, close: () => void, cant: () => void, stream: boolean) {
+  const music = kindOf(i) === "music", v = h(music ? "audio" : "video", { playsinline: true, preload: "auto", "aria-label": i.name });
+  const screen = stage.closest<HTMLElement>(".page")!, known = () => Number.isFinite(v.duration) && v.duration > 0;
+  const skip = (secs: number) => { v.currentTime = Math.max(0, Math.min(known() ? v.duration : Infinity, v.currentTime + secs)); wake(); };
+  const toggle = () => { first = false; if (v.paused) void v.play().catch(() => {}); else v.pause(); wake(); };
+  const ten = (by: number) => h("button", { type: "button", class: "m-btn subtle compact", title: by < 0 ? "Back 10 seconds" : "Forward 10 seconds", "aria-label": by < 0 ? "Back 10 seconds" : "Forward 10 seconds", onclick: () => skip(by) }, icon(by < 0 ? "undo" : "redo"), "10");
+  const range = (label: string, cls: string, max: number, step: string, go: (n: number) => void) => { const r: HTMLInputElement = h("input", { type: "range", class: `m-range ${cls}`, "aria-label": label, min: "0", max: String(max), step, oninput: () => { go(Number(r.value)); wake(); } }); return r; };
+  const play = ibtn("play", "Play", toggle), time = h("span", { class: "time" }, "0:00");
+  const seek = range("Place in the video", "seek", 1000, "1", (n) => { if (known()) v.currentTime = (n / 1000) * v.duration; });
+  if (music) seek.setAttribute("aria-label", "Place in the music");
+  const loud = range("Volume", "loud", 1, "0.05", (n) => { v.volume = n; v.muted = n === 0; }), mute = ibtn("volume", "Mute", () => { v.muted = !v.muted; wake(); });
+  const speed = btn("1×", () => menu(speed, [0.5, 0.75, 1, 1.25, 1.5, 2].map((n) => ({ label: `${n}×`, on: v.playbackRate === n, go: () => { v.playbackRate = n; speed.textContent = `${n}×`; } })), "Speed"), "subtle compact");
+  speed.setAttribute("aria-label", "Speed");
+  const small = !music && document.pictureInPictureEnabled && ibtn("external", "Small window", () => void (document.pictureInPictureElement ? document.exitPictureInPicture() : (v as HTMLVideoElement).requestPictureInPicture()).catch(failed));
+  const wide = (on: boolean) => { screen.classList.toggle("wide", on); full.classList.toggle("on", on); };
+  const full = ibtn("expand", "Full screen", () => {
+    const iphone = (v as { webkitEnterFullscreen?: () => void }).webkitEnterFullscreen, on = !screen.classList.contains("wide");
+    if (!document.fullscreenEnabled && iphone) return iphone.call(v);
+    wide(on);   // the Android app has no full screen of the browser's; there the page alone gives the video its room
+    if (document.fullscreenEnabled && !inApp) void (on ? document.documentElement.requestFullscreen() : document.exitFullscreen()).catch(() => {});
+  });
+  const left = () => { if (!document.fullscreenElement) wide(false); };
+  const message = h("div", { class: "wait", role: "status" }, "Buffering…");
+  const bar = h("div", { class: "media-tools", role: "group", "aria-label": "Playback" }, seek, play, ten(-10), ten(10), time, h("span", { class: "push" }), speed, !isMobile && mute, !isMobile && loud, small, !music && full);
+  const box = h("div", { class: `player ${music ? "music" : ""}` }, music && icon("music"), v, message, bar);
+  stage.replaceChildren(box);
+
+  // The bar goes while a video plays and nothing moves. A tap shows it, two at the side skip, as on phones everywhere.
+  let first = true, closed = false, idle = 0, tapped = 0, tapAt = 0;
+  const wake = () => { box.classList.remove("idle"); clearTimeout(idle); if (!music) idle = setTimeout(() => { if (!v.paused && !bar.matches(":focus-within:has(:focus-visible)")) box.classList.add("idle"); }, 2800) as unknown as number; };
+  v.addEventListener("click", (e) => {
+    const m = e as PointerEvent;
+    if (m.pointerType === "mouse") return toggle();
+    const r = v.getBoundingClientRect(), side = (m.clientX - r.left) / r.width, now = Date.now(), twice = now - tapped < 320 && Math.abs(m.clientX - tapAt) < 60;
+    tapped = now; tapAt = m.clientX;
+    if (twice && (side < 0.35 || side > 0.65)) return skip(side < 0.5 ? -10 : 10);
+    if (box.classList.contains("idle")) wake(); else if (!v.paused) box.classList.add("idle");
+  });
+  v.addEventListener("dblclick", () => { if (!isMobile && !music) full.click(); });
+  box.addEventListener("pointermove", wake);
+
+  const show = () => {
+    const at = v.currentTime, ends = known() ? v.duration : 0;
+    let got = at;
+    for (let n = 0; n < v.buffered.length; n++) if (v.buffered.start(n) <= at + 0.1 && v.buffered.end(n) > got) got = v.buffered.end(n);
+    seek.disabled = !ends; seek.value = String(ends ? (at / ends) * 1000 : 0);
+    seek.style.setProperty("--v", `${ends ? (at / ends) * 100 : 0}%`); seek.style.setProperty("--b", `${ends ? (got / ends) * 100 : 0}%`);
+    const say = ends ? `${clock(at)} / ${clock(ends)}` : clock(at);
+    if (time.textContent !== say) { time.textContent = say; seek.setAttribute("aria-valuetext", say); }
+    // three seconds are here, or all there is, or the browser says it has enough
+    if (first && v.readyState >= 3 && (!stream || got - at >= 3 || (ends && got >= ends - 0.1) || v.readyState === 4 || v.networkState === 1)) { first = false; void v.play().catch(() => {}); }
+    message.hidden = !(first || (!v.paused && v.readyState < 3));
+  };
+  const state = () => { const p = v.paused ? "play" : "pause"; if (play.dataset.p !== p) { play.dataset.p = p; play.replaceChildren(icon(p)); play.title = p === "play" ? "Play" : "Pause"; play.setAttribute("aria-label", play.title); } loud.value = String(v.muted ? 0 : v.volume); loud.style.setProperty("--v", `${v.muted ? 0 : v.volume * 100}%`); mute.classList.toggle("off", v.muted); wake(); show(); };
+  for (const n of ["play", "pause", "volumechange", "ended"]) v.addEventListener(n, state);
+  for (const n of ["timeupdate", "progress", "canplay", "canplaythrough", "suspend", "waiting", "playing", "seeking", "seeked", "durationchange"]) v.addEventListener(n, show);
+  v.addEventListener("error", () => { if (!closed) { stop(); cant(); } });
+  const keys = (e: KeyboardEvent) => {
+    if (layers.at(-1)?.el !== screen || e.ctrlKey || e.metaKey || e.altKey) return;
+    const at = e.target as Element, k = e.key.toLowerCase();
+    if (k === " " && at.closest?.("button") || k.startsWith("arrow") && at.closest?.(".loud")) return;
+    if (k === " " || k === "k") toggle(); else if (k === "arrowleft" || k === "j") skip(-10); else if (k === "arrowright" || k === "l") skip(10);
+    else if (k === "arrowup" || k === "arrowdown") { v.volume = Math.max(0, Math.min(1, v.volume + (k === "arrowup" ? 0.1 : -0.1))); v.muted = false; }
+    else if (k === "m") v.muted = !v.muted; else if (k === "f" && !music) full.click(); else return;
+    e.preventDefault();
+  };
+  addEventListener("keydown", keys); document.addEventListener("fullscreenchange", left);
+  v.src = url; state();
+  function stop() {
+    if (closed) return;
+    closed = true; clearTimeout(idle); removeEventListener("keydown", keys); document.removeEventListener("fullscreenchange", left); wide(false);
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    v.pause(); v.removeAttribute("src"); v.load(); close();
+  }
+  return stop;
 }
 
 /** What is being written and not saved yet; locking saves it instead of losing it. */
