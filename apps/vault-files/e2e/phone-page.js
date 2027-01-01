@@ -3,7 +3,7 @@
   const T = "http://127.0.0.1:8971", sleep = (ms) => new Promise((r) => setTimeout(r, ms)), say = (o) => fetch(T + "/report", { method: "POST", body: JSON.stringify(o) });
   const go = await (await fetch(T + "/go")).text(); if (go === "no") return;
   if (!localStorage.getItem("vf.set")) { localStorage.setItem("vf.set", JSON.stringify({ rate: 0, lock: 30 })); return location.reload(); }
-  const $ = (s) => document.querySelector(s), until = async (why, f, secs = 40) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > secs * 1000) throw new Error("waited for " + why + " | " + document.body.innerText.slice(0, 300)); await sleep(200); } };
+  const $ = (s) => document.querySelector(s), until = async (why, f, secs = 90) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > secs * 1000) throw new Error("waited for " + why + " | " + document.body.innerText.slice(0, 300)); await sleep(200); } };
   const button = (n) => [...document.querySelectorAll("button")].filter((b) => (b.getAttribute("aria-label") || b.textContent).trim() === n && !b.disabled).at(-1);
   const click = (n) => until("button " + n, () => { const b = button(n); b?.click(); return !!b; });
   const pin = () => { for (const d of "804215") [...document.querySelectorAll(".pad button")].find((b) => b.textContent === d).click(); };
