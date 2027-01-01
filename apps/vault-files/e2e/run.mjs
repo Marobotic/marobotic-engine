@@ -119,10 +119,12 @@ async function second() {
     const save = async (id, bytes, state) => { const w = await (await d.getFileHandle(id, { create: true })).createWritable(); await w.write(bytes); await w.close(); await new Promise((ok) => { const t = db.transaction("queue", "readwrite"); t.objectStore("queue").put({ id, size: f.size, meta: f.meta, thumb: null, state, got: 0, added: Date.now() }, id); t.oncomplete = ok; }); };
     const bytes = await (await (await d.getFileHandle(f.id)).getFile()).arrayBuffer(); await save("a".repeat(32), bytes, "failed"); await save("b".repeat(32), bytes.slice(0, 9e6), "sealing"); return f.size;
   });
-  const sent = async () => (await (await fetch(url + "api/files", { headers: { authorization: "Bearer " + Buffer.from("maro@x.dev").toString("hex") } })).json()).files;
+  const sent = async () => (await (await fetch(`http://127.0.0.1:${api}/api/files`, { headers: { authorization: "Bearer " + Buffer.from("maro@x.dev").toString("hex") } })).json()).files;
   for (const again of [0, 1]) { await a.reload(); await a.getByText("Forgot PIN").waitFor(); await a.waitForTimeout(1500); assert.equal((await left(["b".repeat(32)]))[0], 9e6, "the half stays"); }
   for (let n = 0; ; n++) { if ((await sent()).find((f) => f.id === "a".repeat(32))?.done) break; assert.ok(n < 60, "the failed one goes up, still locked"); await a.waitForTimeout(250); }
   assert.ok(!(await sent()).some((f) => f.id === "b".repeat(32))); assert.ok(made); await pin(a, "804215"); await a.locator(".bar.main").waitFor();
+  for (const n of [1, 2, 3, 4]) await said(a, `Lot ${n}.bin`, /On this device/);
+  await a.getByRole("button", { name: "Settings" }).click(); await a.getByRole("button", { name: "Sign out" }).click(); await a.getByText("1 file isn't uploaded yet and would be lost.").waitFor(); await a.locator(".m-modal").getByRole("button", { name: "Cancel" }).click(); await a.locator(".m-modal").waitFor({ state: "detached" }); await a.goBack(); await a.locator(".bar.main").waitFor();
   step("after a stop in the middle: what failed goes up behind the PIN, and half a file is kept");
   // five minutes of sound, 53 MB
   const secs = 300, wav = Buffer.alloc(44 + secs * 176400); wav.write("RIFF", 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(2, 22); wav.writeUInt32LE(44100, 24); wav.writeUInt32LE(176400, 28); wav.writeUInt16LE(4, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);

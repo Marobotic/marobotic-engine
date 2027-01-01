@@ -527,7 +527,7 @@ function library() {
   };
   /** What hangs on the pointer: the file's picture and name, or how many there are. The browser's own would be the picture alone, squeezed. */
   function ghost(e: DragEvent, i: Item) {
-    const g = h("div", { class: "ghost" }, pics.get(i.id) ? h("img", { src: pics.get(i.id)!, alt: "" }) : icon(kindOf(i)), h("b", {}, dragged.length > 1 ? plural(dragged.length, "item") : i.name));
+    const g = h("div", { class: "drag-tile" }, pics.get(i.id) ? h("img", { src: pics.get(i.id)!, alt: "" }) : icon(kindOf(i)), h("b", {}, dragged.length > 1 ? plural(dragged.length, "item") : i.name));
     document.body.append(g); e.dataTransfer!.setDragImage(g, 20, 20); setTimeout(() => g.remove());
   }
 
@@ -893,7 +893,7 @@ async function settingsPage() {
   function render() {
     if (!me) return;
     if (!state) return void setTimeout(render, 50);   // just unlocked: the engine's first word is on its way
-    const waits = state.items.filter((i) => i.up).length;
+    const waits = state.items.filter((i) => i.up).length + state.halves;
     body.replaceChildren(
       h("section", {}, h("div", { class: "m-section" }, "Uploads"),
         row("Upload limit", "Your other traffic keeps the rest of the line.", pickBtn(rateName(sets.rate), (at) => rateMenu(at, render))),

@@ -15,7 +15,7 @@ export type Item = c.Meta & { id: string; blob: string; here: boolean; thumb: bo
 /** Its upload, while it isn't on marobotic.dev yet. */
 export type Up = { state: "waiting" | "sending" | "failed"; got: number; size: number; error?: string };
 export type State = {
-  items: Item[]; paused: boolean; offline: boolean; signedOut: boolean; speed: number; left: number;
+  halves: number; items: Item[]; paused: boolean; offline: boolean; signedOut: boolean; speed: number; left: number;
   used: number; limit: number | null; onDevice: number;
 };
 export type Settings = { rate: number; keep: boolean; paused: boolean };   // rate: kilobits a second, 0 = no limit
@@ -32,6 +32,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
   let base = "", useNative = false, generation = 0;
   const files = new Map<string, Known>(), jobs = new Map<string, Job>(), metas = new Map<string, c.Meta>();
   const here = new Map<string, number>(), downs = new Map<string, { got: number; stop: AbortController; done: Promise<void> }>();
+  const halves = new Set<string>();   // cut off while they were being added; kept, not on the list
   const gone = new Set<string>();     // deleted here, the server doesn't know yet
   let rev = 0, used = 0, limit: number | null = null, offline = false, signedOut = false, sending = "", speed = 0;
   const tab = c.newId();
@@ -70,7 +71,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
     }
     let left = 0;
     for (const j of jobs.values()) if (j.state !== "failed") left += j.size - j.got;
-    return { items, paused: settings.paused, offline, signedOut, speed, left, used, limit, onDevice: [...here.values()].reduce((a, n) => a + n, 0) };
+    return { items, halves: halves.size, paused: settings.paused, offline, signedOut, speed, left, used, limit, onDevice: [...here.values()].reduce((a, n) => a + n, 0) };
   }
   let telling = 0;
   /** At most ten times a second, however busy the queue is. */
@@ -451,7 +452,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
       for (const f of await store.all<Known>("files")) files.set(f.id, f);
       rev = (await store.get<number>("kv", "rev")) ?? 0;
       for (const id of (await store.get<string[]>("kv", "gone")) ?? []) gone.add(id);
-      const cut: string[] = [], halves = new Set<string>();
+      const cut: string[] = [];
       const sealingElsewhere = alive.size > 1 && [...alive].some((n) => n?.startsWith("vault-files-tab-") && n !== `vault-files-tab-${tab}`);
       for (const j of await store.all<Job>("queue")) {
         if (j.state === "cut") { halves.add(j.id); continue; }
@@ -494,7 +495,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
     async pinParts(device: string, pin: string) { await init(); return c.pinParts(device, pin); },
     async forgetAll() {
       generation++;
-      session = ""; box = null; jobs.clear(); files.clear(); metas.clear(); here.clear(); gone.clear(); rev = 0;
+      session = ""; box = null; jobs.clear(); files.clear(); metas.clear(); here.clear(); halves.clear(); gone.clear(); rev = 0;
       await sealing.catch(() => {});
       if (useNative) await nativeUpload("clear");
       for (const d of downs.values()) d.stop.abort();

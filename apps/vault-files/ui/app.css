@@ -65,10 +65,10 @@ input, textarea, .copyable { -webkit-user-select: text; user-select: text; }
 .rows .file .shots { inset: 2px; } .rows .file .shots img:not(:first-child) { display: none; } .rows .file .shots { grid-template: 1fr / 1fr !important; } .rows .file .shots img:first-child { grid-row: auto !important; }
 .rows .file.dir .pic.has > .m-icon { left: 0; bottom: 0; --s: 12px; padding: 2px; }
 .file.over .pic { background: color-mix(in srgb, var(--accent) 45%, var(--surface2)); } .file.over .shots { opacity: .45; }
-.ghost { position: fixed; left: -1000px; top: 0; display: flex; align-items: center; gap: 10px; width: max-content; max-width: 240px; padding: 6px 12px 6px 6px; border: 1px solid var(--accentText); background: var(--surface3); color: var(--fg); }
-.ghost img { width: 48px; height: 48px; flex: none; object-fit: cover; }
-.ghost .m-icon { --s: 24px; margin: 6px; }
-.ghost b { overflow: hidden; font: 600 14px/20px var(--ui); text-overflow: ellipsis; white-space: nowrap; }
+.drag-tile { position: fixed; left: -1000px; top: 0; display: flex; align-items: center; gap: 10px; width: max-content; max-width: 240px; padding: 6px 12px 6px 6px; border: 1px solid var(--accentText); background: var(--surface3); color: var(--fg); }
+.drag-tile img { width: 48px; height: 48px; flex: none; object-fit: cover; }
+.drag-tile .m-icon { --s: 24px; margin: 6px; }
+.drag-tile b { overflow: hidden; font: 600 14px/20px var(--ui); text-overflow: ellipsis; white-space: nowrap; }
 .file .pic .m-icon { --s: 32px; }
 .file .pic .secs { position: absolute; right: 6px; bottom: 6px; padding: 2px 6px; background: rgb(0 0 0 / .72); color: #fff; font: 600 12px/16px var(--ui); }
 .file .m-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; }
