@@ -16,7 +16,7 @@ let nativeListener: Promise<unknown> | undefined;
 export function registerService(chunk: (token: string, index: number) => Promise<Uint8Array<ArrayBuffer>>) {
   if (inApp && tauri) {
     nativeListener = tauri.event.listen<[number, string, number]>("vf-media-piece", async ({ payload: [ticket, token, index] }) => {
-      const bytes = await chunk(token, index).catch(() => new Uint8Array(0));
+      const bytes = await chunk(token, index).catch((e) => { console.warn("Vault-Files has no piece", index, e); return new Uint8Array(0); });
       // Android's web view passes text only: bytes would arrive as a list of a million numbers
       await tauri.core.invoke("media_piece", android ? { text: toBase64(bytes) } : bytes, { headers: { "x-vf-piece": String(ticket) } }).catch(() => {});
     });

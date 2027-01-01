@@ -8,6 +8,14 @@ export class ApiError extends Error {
   constructor(status: number, body: Record<string, unknown>) { super(String(body.error || "marobotic.dev is not answering")); this.status = status; this.body = body; }
 }
 
+/** AbortSignal.any, which Android's web view before 116 and iPhones before 17.4 don't have. */
+function either(signal: AbortSignal, ms: number) {
+  const c = new AbortController(), stop = () => c.abort();
+  if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true });
+  setTimeout(() => { signal.removeEventListener("abort", stop); stop(); }, ms);
+  return c.signal;
+}
+
 export function api(base: string, session: () => string) {
   async function call(method: string, path: string, body?: BodyInit | object, headers: Record<string, string> = {}, ms = 30_000, signal?: AbortSignal): Promise<Response> {
     const raw = body instanceof Uint8Array || body instanceof Blob;
@@ -16,7 +24,7 @@ export function api(base: string, session: () => string) {
       r = await fetch(`${base}/api${path}`, {
         method, headers: { authorization: `Bearer ${session()}`, ...(body && !raw ? { "content-type": "application/json" } : {}), ...headers },
         body: body ? (raw ? (body as BodyInit) : JSON.stringify(body)) : undefined,
-        signal: ms ? (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)) : signal,
+        signal: ms && signal ? either(signal, ms) : ms ? AbortSignal.timeout(ms) : signal,
       });
     } catch { throw new Offline(); }
     if (r.status === 502 || r.status === 503 || r.status === 504) throw new Offline();
