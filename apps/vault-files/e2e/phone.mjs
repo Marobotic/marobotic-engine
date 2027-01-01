@@ -112,6 +112,7 @@ async function android() {
 }
 
 async function iphone() {
+  assert.ok(readdirSync(app).some((n) => { try { return readFileSync(join(app, n)).includes("http://127.0.0.1:8970"); } catch { return false; } }), "this app was not built for the test: it would talk to the real server");
   const sim = (...a) => run("xcrun", "simctl", ...a);
   const phone = Object.values(JSON.parse(sim("list", "devices", "available", "-j")).devices).flat().filter((d) => /^iPhone/.test(d.name)).at(-1); step(phone.name);
   sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("install", phone.udid, app); sim("launch", phone.udid, ID); await sleep(8000); sim("io", phone.udid, "screenshot", "phone-shots/iphone.png"); sim("terminate", phone.udid, ID);
