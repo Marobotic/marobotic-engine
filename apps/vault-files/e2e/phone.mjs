@@ -33,7 +33,7 @@ async function until(why, f, secs = 60) { const t = Date.now(); for (let last; ;
 mkdirSync("phone-shots", { recursive: true });
 
 // accounts, signing in, the film, and what the page in the iPhone says
-let go = "", release = false; const reports = []; let where;
+let go = "", release = false; const reports = []; let where, fingersSeen = [];
 const side = createServer((q, r) => {
   const c = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
   if (q.method === "OPTIONS") { r.writeHead(204, c); return r.end(); }
@@ -41,7 +41,7 @@ const side = createServer((q, r) => {
   if (q.url === "/release") { r.writeHead(200, c); return r.end(release ? "yes" : "no"); }
   if (q.url === "/served") { r.writeHead(200, c); return r.end(String(served)); }
   if (q.url === "/report") { let b = ""; q.on("data", (d) => (b += d)); return void q.on("end", () => { console.log("   page:", b); reports.push(JSON.parse(b)); r.writeHead(200, c); r.end(); }); }
-  if (q.url === "/where") { let b = ""; q.on("data", (d) => (b += d)); return void q.on("end", () => { where = JSON.parse(b); r.writeHead(200, c); r.end(); }); }
+  if (q.url === "/where") { let b = ""; q.on("data", (d) => (b += d)); return void q.on("end", () => { { const { touches, ...w } = JSON.parse(b); where = w; fingersSeen = touches ?? []; } r.writeHead(200, c); r.end(); }); }
   if (q.url === "/film.mp4") { if (!film) return;   // the round without one is over by now
     r.writeHead(200, c); return r.end(readFileSync(film)); }
   r.writeHead(200, { ...c, "content-type": "application/json" });
@@ -153,10 +153,11 @@ async function photo() {
   // a finger: where it comes down, after how long (ms), and where it goes; [x, y, ms] is a place to move to, [ms] is holding still
   const fingers = (...all) => ask(`/session/${sessionId}/actions`, { actions: all.map(([x, y, after, ...path], i) => ({ type: "pointer", id: `f${i}`, parameters: { pointerType: "touch" }, actions: [
     { type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) }, { type: "pause", duration: after }, { type: "pointerDown", button: 0 }, ...path.map((p) => (p.length === 1 ? { type: "pause", duration: p[0] } : { type: "pointerMove", duration: p[2], x: Math.round(p[0]), y: Math.round(p[1]) })), { type: "pointerUp", button: 0 }] })) });
-  const fit = await rest(), wrong = []; shot("photo-1-fit"); const check = (ok, what) => { step(`${ok ? "ok" : "WRONG"}: ${what}`); if (!ok) wrong.push(what); };
+  let told = 0; const seen = () => { const l = fingersSeen.slice(told); told = fingersSeen.length; const key = l.filter((t, n) => t[0] !== "move" || n < 8 || n % 12 === 0 || l[n + 1]?.[0] !== "move"); console.log("   touches:", key.map((t) => t.join(" ")).join(" | ").slice(0, 1500)); };
+  const fit = await rest(), wrong = []; console.log("   fit:", JSON.stringify(fit)); shot("photo-1-fit"); const check = (ok, what) => { step(`${ok ? "ok" : "WRONG"}: ${what}`); if (!ok) wrong.push(what); };
   const px = (n) => Math.round(n);
   // a place in the picture that was between the fingers at the start: how far from between them it is at the end
-  const held = (what, was, now, from, to) => { const x = now.x + ((from[0] - was.x) / was.w) * now.w - to[0], y = now.y + ((from[1] - was.y) / was.h) * now.h - to[1]; check(Math.hypot(x, y) < 20, `${what}: ${(now.w / was.w).toFixed(2)} times as big, the place under the fingers is ${px(x)}, ${px(y)} px off`); };
+  const held = (what, was, now, from, to) => { const x = now.x + ((from[0] - was.x) / was.w) * now.w - to[0], y = now.y + ((from[1] - was.y) / was.h) * now.h - to[1]; check(Math.hypot(x, y) < 20, `${what}: ${(now.w / was.w).toFixed(2)} times as big, the place under the fingers is ${px(x)}, ${px(y)} px off`); console.log("   asked:", from.map(px), to.map(px)); seen(); };
 
   // 1: high up and right of the middle; the second finger comes later, both drift down, one leaves first
   { const x = fit.x + fit.w * 0.68, y = fit.y + fit.h * 0.3; await fingers([x - 25, y, 0, [150], [x - 80, y + 20, 700], [300]], [x + 25, y, 150, [x + 80, y + 20, 700], [500]]); held("pinch", fit, await rest(), [x, y], [x, y + 20]); shot("photo-2-pinch"); }
