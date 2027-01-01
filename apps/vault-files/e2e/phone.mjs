@@ -170,8 +170,8 @@ async function photo() {
   { const x = fit.x + fit.w * 0.68, y = fit.y + fit.h * 0.3; await fingers([x - 25, y, 0, [150], [x - 80, y + 20, 700], [300]], [x + 25, y, 0, [150], [x + 80, y + 20, 700], [300]]); held("pinch", fit, await rest(), [x, y], [x, y + 20]); shot("photo-2-pinch"); }
   // 2: one finger moves it, at once and after holding still
   for (const [by, hold] of [[140, 50], [-140, 50], [-90, 900], [80, 900]]) { const was = await rest(), x = by > 0 ? 110 : 270; await fingers([x, 480, 0, [hold], [x + by, 480, 500], [300]]); const now = await rest(); check(Math.abs(now.x - was.x - by) < 30 && Math.abs(now.w - was.w) < 2, `one finger ${by} after ${hold} ms: the picture went ${px(now.x - was.x)}, size ${px(now.w - was.w)}`); }
-  // 3: closer together again, half as big, low on the left
-  { const was = await rest(); await fingers([60, 420, 0, [150], [90, 420, 600], [300]], [180, 420, 0, [150], [150, 420, 600], [300]]); held("closing two fingers", was, await rest(), [120, 420], [120, 420]); shot("photo-3-closer"); }
+  // 3: closer together again, still bigger than the screen (or it would go to the middle), low on the left
+  { const was = await rest(); await fingers([60, 420, 0, [150], [78, 420, 600], [300]], [180, 420, 0, [150], [162, 420, 600], [300]]); held("closing two fingers", was, await rest(), [120, 420], [120, 420]); shot("photo-3-closer"); }
   // 4: two taps put it back; then a finger that comes down on the arrow
   await ask(`/session/${sessionId}/execute/sync`, { script: "mobile: doubleTap", args: [{ x: px(fit.x + fit.w / 2), y: px(fit.y + fit.h / 2) }] }); { const was = await rest(); check(Math.abs(was.w - fit.w) < 2, "two taps make it fit again"); const a = was.arrow, x = a.x + a.w / 2, y = a.y + a.h / 2, side = x > fit.x + fit.w / 2 ? -1 : 1;
     await fingers([x, y, 0, [150], [x, y, 700], [300]], [x + side * 70, y, 0, [150], [x + side * 175, y, 700], [300]]); held("one finger on the arrow", was, await rest(), [x + side * 35, y], [x + side * 87.5, y]); shot("photo-4-arrow"); }
@@ -180,8 +180,8 @@ async function photo() {
 
 async function iphone() {
   assert.ok(readdirSync(app).some((n) => { try { return readFileSync(join(app, n)).includes("http://127.0.0.1:8970"); } catch { return false; } }), "this app was not built for the test: it would talk to the real server");
-  const phone = anIphone(); step(phone.name); sim("shutdown", "all");   // the photo round may have left it on
-  sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("install", phone.udid, app); sim("launch", phone.udid, ID); await sleep(8000); sim("io", phone.udid, "screenshot", "phone-shots/iphone.png"); sim("terminate", phone.udid, ID);
+  const phone = anIphone(); step(phone.name); sim("shutdown", "all");   // the photo round may have left it on, and the app signed in without a limit
+  sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("uninstall", phone.udid, ID); sim("install", phone.udid, app); sim("launch", phone.udid, ID); await sleep(8000); sim("io", phone.udid, "screenshot", "phone-shots/iphone.png"); sim("terminate", phone.udid, ID);
   const dir = join(sim("get_app_container", phone.udid, ID, "data"), "Library/Application Support", ID, "vault-uploads"); mkdirSync(dir, { recursive: true });
   // as src/upload.rs leaves it
   const queue = (size) => { const id = randomBytes(16).toString("hex"), data = randomBytes(size), up = join(dir, `${id}.up`); mkdirSync(up); for (let at = 0; at < size; at += 4194304) writeFileSync(join(up, String(at)), data.subarray(at, at + 4194304)); writeFileSync(join(up, "head.json"), JSON.stringify({ size: String(size), meta: "m" })); return { id, data, up }; };

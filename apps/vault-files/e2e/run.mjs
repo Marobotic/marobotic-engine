@@ -329,6 +329,9 @@ try {
       const was = await at(); await move([[100, y]], [[170, y]]); await touch("touchEnd"); await b.waitForTimeout(600); const went = (await at()).x - was.x; assert.deepEqual(await b.evaluate(() => seen), ["up 260", "up 170"]); assert.ok(Math.abs(went - 70) < 15 && Math.abs((await at()).w - was.w) < 2, `the finger that stays moves it: ${went} for 70`);
       await sized("it still zooms", (z) => Math.abs(z - 2.67) < 0.2); await whole();
     }
+    {   // few and long steps, as from a slow phone: nothing of the first one is lost
+      const r = await at(), y = r.y + r.h * 0.4; await touch("touchStart", [230, y]); await pinch("long steps", [[230, y], [280, y]], [[175, y + 20], [335, y + 20]], 3); await touch("touchEnd"); await b.waitForTimeout(500); await sized("as far as the fingers went", (z) => Math.abs(z - 3.2) < 0.05); await whole();
+    }
     if (made.webm) {   // one finger comes down on the arrow; then a swipe
       const arrow = await b.locator(".stage .side").first().boundingBox(), ax = arrow.x + arrow.width / 2, ay = arrow.y + arrow.height / 2, in1 = ax > 195 ? -1 : 1;
       await touch("touchStart", [ax, ay]); await pinch("also from an arrow", [[ax, ay], [ax + in1 * 60, ay]], [[ax, ay], [ax + in1 * 120, ay]], 40); await touch("touchEnd", [ax, ay]); await touch("touchEnd"); await b.waitForTimeout(500); await whole();

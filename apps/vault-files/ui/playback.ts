@@ -91,7 +91,11 @@ export function zoomPhoto(stage: HTMLElement, image: HTMLImageElement, zoomIn: H
   zoomIn.onclick = () => zoom(level() * 1.5); zoomOut.onclick = () => zoom(level() / 1.5); reset.onclick = () => zoom(1);
   // a finger that lands on an arrow or a button over the picture counts too, or a pinch there would be a drag
   const over = (e: PointerEvent) => e.pointerType === "touch" && !photo?.element?.contains(e.target as Node);
-  const down = (e: PointerEvent) => { if (over(e)) photo?.gestures.onPointerDown(e); }, cancel = (e: PointerEvent) => { if (over(e)) photo?.gestures.onPointerUp(e); };
+  const down = (e: PointerEvent) => {
+    if (over(e)) photo?.gestures.onPointerDown(e);
+    // PhotoSwipe measures from the first movement after both are down, and loses that much: it is told of one right here
+    if (e.pointerType === "touch") photo?.gestures.onPointerMove(e);
+  }, cancel = (e: PointerEvent) => { if (over(e)) photo?.gestures.onPointerUp(e); };
   const resize = new ResizeObserver(() => photo?.updateSize());
   const start = () => {
     if (gone || photo) return;
