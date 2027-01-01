@@ -146,10 +146,9 @@ jobs:
         run: |
           node e2e/phone.mjs config > test.conf.json
           npx tauri ios init
-          # Xcode starts Cargo without our variables: Cargo reads this one from a file
-          mkdir -p src-tauri/.cargo && printf '[env]\nVF_BASE = "%s"\n' "$VF_BASE" > src-tauri/.cargo/config.toml
+          echo "$VF_BASE" > src-tauri/test-server.txt
           npx tauri ios build --debug --target aarch64-sim --ci --config test.conf.json || true
-          APP=$(find src-tauri/gen/apple/build -name "*.app" -maxdepth 6 | head -1); echo "APP=$APP"; cp -R "$APP" ../../Test.app
+          APP=$(find src-tauri/gen/apple/build -name "*.app" -maxdepth 6 | head -1); echo "APP=$APP"; cp -R "$APP" ../../Test.app; ls -la "$APP"; grep -rlE "127.0.0.1:8970" "$APP" || true
       - run: node apps/vault-files/e2e/phone.mjs iphone Test.app
       - uses: actions/upload-artifact@v4
         if: always()

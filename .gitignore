@@ -14,3 +14,5 @@ apps/*/src-tauri/gen/*
 
 # screenshots the tests take
 apps/vault-extension/e2e/*.png
+# only in the phone test on GitHub
+apps/vault-files/src-tauri/test-server.txt
