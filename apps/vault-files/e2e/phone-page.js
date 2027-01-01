@@ -19,9 +19,9 @@
     if (go === "photo") {   // a photo, open; where it is on the screen is told as it changes, the fingers come from outside
       const c = document.createElement("canvas"), x = c.getContext("2d"); c.width = 1600; c.height = 1200;
       for (let i = 0; i < 16; i++) for (let j = 0; j < 12; j++) { x.fillStyle = `hsl(${i * 22} 60% ${30 + j * 4}%)`; x.fillRect(i * 100, j * 100, 100, 100); x.fillStyle = "#fff"; x.font = "30px sans-serif"; x.fillText(`${i},${j}`, i * 100 + 20, j * 100 + 60); }
-      add("Grid.png", await new Promise((r) => c.toBlob(r, "image/png"))); await until("the photo", () => card("Grid.png")); await sleep(1000); file("Grid.png").focus(); file("Grid.png").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      const png = await new Promise((r) => c.toBlob(r, "image/png")); for (const n of ["Grid.png", "Other.png"]) { add(n, png); await until("the photo", () => card(n)); } await sleep(1000); file("Grid.png").focus(); file("Grid.png").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await until("the photo open", () => $(".stage img")?.naturalWidth && $(".stage img").getBoundingClientRect().width > 100); await sleep(500); await say({ open: true, logs });
-      for (let was = ""; ; await sleep(60)) { const i = $(".stage img"), r = i.getBoundingClientRect(), k = Math.min(r.width / 1600, r.height / 1200), w = { x: r.x + (r.width - 1600 * k) / 2, y: r.y + (r.height - 1200 * k) / 2, w: 1600 * k, h: 1200 * k }, now = JSON.stringify(w); if (now !== was) { was = now; await fetch(T + "/where", { method: "POST", body: now }); } }
+      for (let was = ""; ; await sleep(60)) { const i = $(".stage img"), r = i.getBoundingClientRect(), k = Math.min(r.width / 1600, r.height / 1200), w = { x: r.x + (r.width - 1600 * k) / 2, y: r.y + (r.height - 1200 * k) / 2, w: 1600 * k, h: 1200 * k, arrow: (({ x, y, width: w, height: h }) => ({ x, y, w, h }))($(".stage .side").getBoundingClientRect()) }, now = JSON.stringify(w); if (now !== was) { was = now; await fetch(T + "/where", { method: "POST", body: now }); } }
     }
     const b = new Uint8Array(6 * 1048576); for (let i = 0; i < b.length; i += 65536) crypto.getRandomValues(b.subarray(i, i + 65536));
     add("Plain.bin", b); await until("the file", () => card("Plain.bin")); await say({ added: true });

@@ -5,7 +5,7 @@
 //   node e2e/phone.mjs photo <app>             in an iPhone simulator: two fingers on a photo (APPIUM=<its address>)
 //   node e2e/phone.mjs inject                      (iPhone) adds e2e/phone-page.js to the built page: nothing else reaches into it
 // GitHub runs it (.github/workflows/vault-files.yml: droid-works, iphone-works).
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -140,21 +140,29 @@ const sim = (...a) => run("xcrun", "simctl", ...a), anIphone = () => Object.valu
 /** Fingers as iOS itself gives them to the app, through Appium: where they are must be where it zooms, and then one moves the picture. */
 async function photo() {
   const phone = anIphone(); step(phone.name); sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("install", phone.udid, app); go = "photo";
-  const ask = async (path, body) => { const r = await (await fetch(process.env.APPIUM + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json(); if (r.value?.error) throw new Error(r.value.message); return r.value; };
+  // not fetch: that gives up after five minutes, and the first start can take longer
+  const ask = (path, body) => new Promise((ok, no) => { const q = request(process.env.APPIUM + path, { method: "POST", headers: { "content-type": "application/json" } }, (r) => { let t = ""; r.on("data", (d) => (t += d)); r.on("end", () => { const v = JSON.parse(t).value; if (v?.error) no(new Error(v.message)); else ok(v); }); }); q.on("error", no); q.end(JSON.stringify(body)); });
   const { sessionId } = await ask("/session", { capabilities: { alwaysMatch: { platformName: "iOS", "appium:automationName": "XCUITest", "appium:udid": phone.udid, "appium:bundleId": ID, "appium:noReset": true, "appium:isHeadless": true, "appium:simulatorStartupTimeout": 400_000, "appium:wdaLaunchTimeout": 400_000, "appium:wdaConnectionTimeout": 400_000, "appium:newCommandTimeout": 300 } } });
   await until("the photo is open", () => { const bad = reports.find((r) => r.error); if (bad) throw new Error(bad.error); return where; }, 90);
   const shot = (n) => sim("io", phone.udid, "screenshot", `phone-shots/${n}.png`), rest = async () => { let was; do { was = JSON.stringify(where); await sleep(700); } while (was !== JSON.stringify(where)); return where; };
-  const fingers = (...paths) => ask(`/session/${sessionId}/actions`, { actions: paths.map((p, i) => ({ type: "pointer", id: `f${i}`, parameters: { pointerType: "touch" }, actions: [
-    { type: "pointerMove", duration: 0, x: Math.round(p[0][0]), y: Math.round(p[0][1]) }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 100 }, { type: "pointerMove", duration: 700, x: Math.round(p[1][0]), y: Math.round(p[1][1]) }, { type: "pause", duration: 300 }, { type: "pointerUp", button: 0 }] })) });
+  // a finger: where it comes down, after how long (ms), and where it goes; [x, y, ms] is a place to move to, [ms] is holding still
+  const fingers = (...all) => ask(`/session/${sessionId}/actions`, { actions: all.map(([x, y, after, ...path], i) => ({ type: "pointer", id: `f${i}`, parameters: { pointerType: "touch" }, actions: [
+    { type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) }, { type: "pause", duration: after }, { type: "pointerDown", button: 0 }, ...path.map((p) => (p.length === 1 ? { type: "pause", duration: p[0] } : { type: "pointerMove", duration: p[2], x: Math.round(p[0]), y: Math.round(p[1]) })), { type: "pointerUp", button: 0 }] })) });
   const fit = await rest(), wrong = []; shot("photo-1-fit"); const check = (ok, what) => { step(`${ok ? "ok" : "WRONG"}: ${what}`); if (!ok) wrong.push(what); };
-  // right of the middle, a bit above it: three times as far apart, twice, with a look at the place between the fingers
-  for (const round of [1, 2]) {
-    const was = await rest(), x = fit.x + fit.w * 0.68, y = fit.y + fit.h * 0.5, u = (x - was.x) / was.w, far = round === 1 ? 2.5 : 1.6;
-    await fingers([[x - 25, y], [x - 25 * far, y]], [[x + 25, y], [x + 25 * far, y]]); const now = await rest(); shot(`photo-2-pinch-${round}`);
-    check(now.w / was.w > far * 0.75, `pinch ${round}: ${(now.w / was.w).toFixed(2)} times as big`); const off = now.x + u * now.w - x; check(Math.abs(off) < 15, `pinch ${round}: the place under the fingers went ${Math.round(off)} px`);
-  }
-  for (const by of [140, -140, -90]) { const was = await rest(), x = by > 0 ? 110 : 290; await fingers([[x, 420], [x + by, 420]]); const now = await rest(); check(Math.abs(now.x - was.x - by) < 45 && Math.abs(now.w - was.w) < 2, `one finger ${by}: the picture went ${Math.round(now.x - was.x)}, size ${Math.round(now.w - was.w)}`); }
-  shot("photo-3-moved"); assert.deepEqual(wrong, []);
+  const px = (n) => Math.round(n);
+  // a place in the picture that was between the fingers at the start: how far from between them it is at the end
+  const held = (what, was, now, from, to) => { const x = now.x + ((from[0] - was.x) / was.w) * now.w - to[0], y = now.y + ((from[1] - was.y) / was.h) * now.h - to[1]; check(Math.hypot(x, y) < 20, `${what}: ${(now.w / was.w).toFixed(2)} times as big, the place under the fingers is ${px(x)}, ${px(y)} px off`); };
+
+  // 1: high up and right of the middle; the second finger comes later, both drift down, one leaves first
+  { const x = fit.x + fit.w * 0.68, y = fit.y + fit.h * 0.3; await fingers([x - 25, y, 0, [150], [x - 80, y + 20, 700], [300]], [x + 25, y, 150, [x + 80, y + 20, 700], [500]]); held("pinch", fit, await rest(), [x, y], [x, y + 20]); shot("photo-2-pinch"); }
+  // 2: one finger moves it, at once and after holding still
+  for (const [by, hold] of [[140, 50], [-140, 50], [-90, 900], [80, 900]]) { const was = await rest(), x = by > 0 ? 110 : 270; await fingers([x, 480, 0, [hold], [x + by, 480, 500], [300]]); const now = await rest(); check(Math.abs(now.x - was.x - by) < 30 && Math.abs(now.w - was.w) < 2, `one finger ${by} after ${hold} ms: the picture went ${px(now.x - was.x)}, size ${px(now.w - was.w)}`); }
+  // 3: two fingers, one leaves, the other goes on sideways
+  { const was = await rest(); await fingers([160, 300, 0, [140, 300, 400], [300]], [220, 300, 0, [240, 300, 400], [700], [170, 300, 500], [300]]); const now = await rest(), at = now.x + ((190 - was.x) / was.w) * now.w; check(now.w > was.w * 1.3 && Math.abs(at - 120) < 35, `a pinch, then the finger that stays moves it 70 to the left: ${(now.w / was.w).toFixed(2)} times as big, ${px(at - 190)}`); shot("photo-3-moved"); }
+  // 4: two taps put it back; then a finger that comes down on the arrow
+  await ask(`/session/${sessionId}/execute/sync`, { script: "mobile: doubleTap", args: [{ x: px(fit.x + fit.w / 2), y: px(fit.y + fit.h / 2) }] }); { const was = await rest(); check(Math.abs(was.w - fit.w) < 2, "two taps make it fit again"); const a = was.arrow, x = a.x + a.w / 2, y = a.y + a.h / 2, side = x > fit.x + fit.w / 2 ? -1 : 1;
+    await fingers([x, y, 0, [1100]], [x + side * 70, y, 50, [x + side * 175, y, 700], [300]]); held("one finger on the arrow", was, await rest(), [x + side * 35, y], [x + side * 87, y]); shot("photo-4-arrow"); }
+  assert.deepEqual(wrong, []);
 }
 
 async function iphone() {
