@@ -36,6 +36,7 @@ android {
         applicationId = "dev.marobotic.vaultfiles"
         minSdk = 24
         targetSdk = 37
+        buildConfigField("String", "FILES_BASE", "\"${System.getenv("VF_BASE") ?: "https://files.marobotic.dev"}\"")
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }

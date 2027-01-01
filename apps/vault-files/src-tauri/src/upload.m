@@ -81,7 +81,7 @@ static void handleEvents(id self, SEL cmd, UIApplication *app, NSString *identif
                 for (NSString *at in parts) {
                     NSString *key = [NSString stringWithFormat:@"%@:%@", id, at];
                     if ([active containsObject:key] || [self.retry[key] timeIntervalSinceNow] > 0) continue;
-                    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://files.marobotic.dev/api/files/%@/data", id]]];
+                    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/api/files/%@/data", VF_BASE, id]]];
                     request.HTTPMethod = @"PUT";
                     [request setValue:@"application/octet-stream" forHTTPHeaderField:@"Content-Type"];
                     [request setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];

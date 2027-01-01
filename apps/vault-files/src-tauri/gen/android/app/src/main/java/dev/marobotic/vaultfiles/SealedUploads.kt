@@ -149,7 +149,7 @@ class SealedUploadWorker(context: Context, params: WorkerParameters) : Worker(co
     }
 
     private fun ask(method: String, path: String, session: String, type: String, body: ByteArray, at: Long? = null, rate: Int = 0, open: () -> Boolean = { true }): Pair<Int, JSONObject> {
-        val conn = URL("https://files.marobotic.dev$path").openConnection() as HttpURLConnection
+        val conn = URL("${BuildConfig.FILES_BASE}$path").openConnection() as HttpURLConnection
         request = conn
         try {
             conn.instanceFollowRedirects = false

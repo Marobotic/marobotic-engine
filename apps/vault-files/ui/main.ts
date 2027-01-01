@@ -13,7 +13,8 @@ import { look } from "./thumb.ts";
 import { connectMedia, registerService, scheduleBackground, zoomPhoto } from "./playback.ts";
 import { nativeUploads, upload, type NativeUpload } from "./native-upload.ts";
 
-const BASE = isWeb ? location.origin : "https://files.marobotic.dev";
+declare const VF_BASE: string;   // build.mjs; only the phone tests (e2e/phone.mjs) set another
+const BASE = isWeb ? location.origin : VF_BASE;
 const PIN = 6;
 
 // ------------------------------------------------------------------ small tools
