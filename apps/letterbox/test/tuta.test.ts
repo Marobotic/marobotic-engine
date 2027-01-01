@@ -4,7 +4,7 @@ import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
 import { x25519 } from "@noble/curves/ed25519.js";
 import * as c from "../server/tuta/crypto.ts";
 import { encode, decode } from "../server/tuta/codec.ts";
-import { setFetchForTests, resetSessionsForTests, sessionIdOf, sessionFor, parseSecret, parseBlobs, versionId } from "../server/tuta/session.ts";
+import { call, setFetchForTests, resetSessionsForTests, sessionIdOf, sessionFor, parseSecret, parseBlobs, versionId } from "../server/tuta/session.ts";
 import { tuta, normaliseFolders, page } from "../server/tuta.ts";
 import type { LoginStep } from "../server/mail.ts";
 
@@ -403,6 +403,29 @@ test("sign-in with TOTP: wrong code asks again, the right one finishes; the secr
   assert.deepEqual(folders.map((f) => [f.type, f.path]), [["Inbox", "/Inbox"], ["Spam", "/Spam"], ["Trash", "/Trash"], ["Custom", "/Projects"]]);
   assert.ok(acc.fake.calls.some((x) => x.includes("/rest/sys/session/")));
   assert.equal((await box.accountInfo()).email, "me@tuta.io");
+});
+
+test("Tuta gets three requests at a time at most, and every one is answered", async () => {
+  let now = 0, most = 0;
+  setFetchForTests(async (u) => { most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 3)); now--; return String(u).includes("bad") ? new Response("", { status: 500 }) : new Response("1"); });
+  const got = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => call({ method: "GET", path: i % 4 ? "/rest/x" : "/rest/bad" })));
+  assert.equal(most, 3);
+  assert.equal(got.filter((r) => r.status === "fulfilled").length, 9);
+});
+
+test("when Tuta can't be connected to, one call finds out and the rest fail at once for a while", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let tries = 0;
+  const down = (code: string) => setFetchForTests(async () => { tries++; throw Object.assign(new TypeError("fetch failed"), { cause: { code } }); });
+  const ask = () => assert.rejects(tuta.login(EMAIL, PASSWORD), /could not be reached/);
+  down("UND_ERR_SOCKET"); await ask(); await ask();
+  assert.equal(tries, 2);                       // a dropped connection alone pauses nothing
+  down("UND_ERR_CONNECT_TIMEOUT"); await ask(); await ask(); await ask();
+  assert.equal(tries, 3);
+  t.mock.timers.tick(20_000);
+  await ask();
+  await ask();
+  assert.equal(tries, 4);                       // one tries again, for everybody
 });
 
 test("security-key-only accounts are refused with a clear reason", async () => {

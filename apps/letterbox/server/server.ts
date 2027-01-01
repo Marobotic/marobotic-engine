@@ -242,6 +242,21 @@ export class RecentMail {
   }
 }
 
+/** Everything unread across someone's mailboxes. One that can't be read counts as it was when last read (`last`), so the
+ *  others' new mail still comes through; only the first look at someone needs them all (null), or that one's old mail
+ *  would come as new later. */
+export async function unreadNotes(accounts: Pick<Account, "id" | "email">[], read: (a: any) => Promise<Summary[]>, last: Map<string, MailNote[]>, firstLook: boolean): Promise<MailNote[] | null> {
+  const out: MailNote[] = [];
+  for (const a of accounts) {
+    try {
+      last.set(a.id, (await read(a)).map((m) => ({ key: `${a.id}:${m.id}`, account: a.id, folderId: m.folderId, id: m.id, from: m.from, fromAddress: m.fromAddress,
+        subject: m.subject, summary: m.summary, time: m.time, to: a.email })));
+    } catch { if (firstLook) return null; }
+    out.push(...(last.get(a.id) ?? []));
+  }
+  return out;
+}
+
 /** Zoho's side of adding an account; the tests stand in a fake. */
 export type ZohoApi = {
   exchange(code: string, accounts: string): Promise<string>;
@@ -342,22 +357,12 @@ export function createLetterboxServer(opts: {
     id: a.id, mailbox: box(a), inbox: async () => (await folders(a)).find((f) => f.type === "Inbox")?.id,
   }));
 
-  // New mail reaches the phones (push.ts): everything unread across someone's mailboxes, or null if one failed.
+  // New mail reaches the phones (push.ts).
   const push = opts.push;
+  const lastNotes = new Map<string, MailNote[]>();
   if (push && opts.notified && (opts.fcm || opts.apns)) watchMail({
     store: push, notified: opts.notified, fcm: opts.fcm, apns: opts.apns,
-    unread: async (email) => {
-      const out: MailNote[] = [];
-      for (const a of store.of(email)) {
-        try {
-          for (const m of await box(a).messages({ unread: true, start: 1, limit: 100 })) {
-            out.push({ key: `${a.id}:${m.id}`, account: a.id, folderId: m.folderId, id: m.id, from: m.from, fromAddress: m.fromAddress,
-              subject: m.subject, summary: m.summary, time: m.time, to: a.email });
-          }
-        } catch { return null; }
-      }
-      return out;
-    },
+    unread: (email) => unreadNotes(store.of(email), (a) => box(a).messages({ unread: true, start: 1, limit: 100 }), lastNotes, !opts.notified!.knows(email)),
   });
 
   function cookieOf(req: IncomingMessage): string {

@@ -12,7 +12,7 @@ import {
   assertPublicHttpsUrl, executeOneClickPost, extractUnsubscribeFromHtml, isPrivateIp,
   parseMailto, parseUnsubscribeHeaders,
 } from "../server/unsubscribe.ts";
-import { createLetterboxServer, mergedFiltered, RecentMail, type ZohoApi } from "../server/server.ts";
+import { createLetterboxServer, mergedFiltered, RecentMail, unreadNotes, type ZohoApi } from "../server/server.ts";
 import { AccountStore } from "../server/accounts.ts";
 import type { Mailbox, Outgoing, Summary, UnsubscribeInfo } from "../server/mail.ts";
 import { Outlook } from "../server/outlook.ts";
@@ -185,6 +185,19 @@ test("the tabs share one look through older mail; new mail, a change in Letterbo
   ids = ids.slice(0, 120);
   assert.deepEqual((await new RecentMail().page("B", 1, 300, fetch)).map((m) => m.id), ids);   // a small mailbox
   assert.deepEqual((await recent.page("A", 41, 300, fetch)).map((m) => m.id), ids.slice(40));   // a later page, by cursor
+});
+
+test("new-mail alerts go on for the other mailboxes while one can't be read", async () => {
+  const two = [{ id: "a", email: "a@x.y" }, { id: "b", email: "b@x.y" }], last = new Map();
+  let mail: Record<string, string[] | null> = { a: ["1"], b: ["2"] };
+  const read = async (a: { id: string }) => { if (!mail[a.id]) throw new Error("down"); return mail[a.id]!.map((id) => ({ id }) as Summary); };
+  const keys = async (first = false) => (await unreadNotes(two, read, last, first))?.map((n) => n.key) ?? null;
+  assert.deepEqual(await keys(true), ["a:1", "b:2"]);
+  mail = { a: ["1", "3"], b: null };
+  assert.deepEqual(await keys(), ["a:1", "a:3", "b:2"]);   // a's new mail is there, b's isn't taken as read
+  last.clear();
+  assert.deepEqual(await keys(), ["a:1", "a:3"]);           // after a restart
+  assert.equal(await keys(true), null);
 });
 
 // ---------- Unsubscribe parsing & SSRF protection ----------
