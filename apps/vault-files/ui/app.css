@@ -122,9 +122,18 @@ input, textarea, .copyable { -webkit-user-select: text; user-select: text; }
 
 /* one file, the whole page */
 .stage { position: relative; display: grid; place-items: center; flex: 1; min-height: 0; overflow: hidden; background: var(--page); }
-.stage > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; touch-action: none; user-select: none; cursor: zoom-in; }
-.stage.near > img { cursor: grab; }
-.stage > img:active { cursor: grabbing; }
+/* the photo: what PhotoSwipe's own sheet says about moving and zooming, inside the stage */
+.pswp { position: absolute; inset: 0; z-index: 0; overflow: hidden; outline: 0; contain: layout style size; }
+.stage:has(.pswp), .stage:has(.pswp) * { touch-action: none; }
+.pswp__scroll-wrap, .pswp__container, .pswp__item, .pswp__content, .pswp__img, .pswp__zoom-wrap { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+.pswp__scroll-wrap, .pswp__item { overflow: hidden; }
+.pswp__img, .pswp__zoom-wrap { width: auto; height: auto; max-width: none; }
+.pswp__zoom-wrap { transform-origin: left top; }
+.pswp__container, .pswp__img { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.pswp__content { pointer-events: none; } .pswp__content > * { pointer-events: auto; }
+.pswp__img { cursor: zoom-in; } .stage.near .pswp__img { cursor: grab; } .stage.near .pswp__img:active { cursor: grabbing; }
+.pswp__bg, .pswp__top-bar { display: none; }
+.stage > .side, .stage > .media-tools { z-index: 1; }
 .player { position: absolute; inset: 0; display: grid; place-items: center; background: #000; }
 .player video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .player.music { align-content: center; background: none; }

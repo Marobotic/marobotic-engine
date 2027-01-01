@@ -259,12 +259,29 @@ try {
   await signIn(b); await twoPins(b, "739105");
   await said(b, "Backup.bin", /Online only/); await card(b, "Beach.png").locator("img").waitFor(); await b.waitForTimeout(400); await shot(b, "6-phone");
   await enter(b, "Beach.png"); await b.locator(".stage img").waitFor(); await b.waitForFunction(() => document.querySelector(".stage img").naturalWidth === 1280); await b.waitForTimeout(300); await shot(b, "7-phone-picture");
-  const size = () => b.evaluate(() => Math.round(document.querySelector(".stage img").getBoundingClientRect().width)), fit = await size();
-  await b.getByRole("button", { name: "Zoom in" }).click(); assert.ok(await size() > fit * 1.4, "the button zooms"); await b.getByRole("button", { name: /%$/ }).click(); assert.equal(await size(), fit);
-  await b.mouse.dblclick(160, 400); assert.ok(await size() > fit * 2, "two taps zoom"); await shot(b, "22-zoomed"); await b.waitForTimeout(400); await b.mouse.dblclick(160, 400); assert.equal(await size(), fit);
-  // two fingers
-  await b.evaluate(() => { const i = document.querySelector(".stage img"); i.setPointerCapture = () => {}; const f = (t, id, x) => i.dispatchEvent(new PointerEvent(t, { pointerId: id, pointerType: "touch", clientX: x, clientY: 400, bubbles: true })); f("pointerdown", 11, 150); f("pointerdown", 12, 250); f("pointermove", 11, 100); f("pointermove", 12, 300); f("lostpointercapture", 11, 100); f("lostpointercapture", 12, 300); });
-  assert.ok(Math.abs((await size()) / fit - 2) < 0.1, "two fingers zoom"); await b.getByRole("button", { name: /%$/ }).click();
+  const at = () => b.evaluate(() => { const r = document.querySelector(".stage img").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }), fit = (await at()).w;
+  const sized = async (why, ok) => { for (let n = 0; n < 40; n++) { if (ok((await at()).w / fit)) return; await b.waitForTimeout(50); } assert.fail(`${why}: ${(await at()).w / fit}`); }, whole = async () => { await b.getByRole("button", { name: /%$/ }).click(); await sized("fits again", (z) => Math.abs(z - 1) < 0.01); };
+  const held = async (why, x, y, u, v) => { const r = await at(), dx = (x - r.x) / r.w - u, dy = (y - r.y) / r.h - v; assert.ok(Math.hypot(dx * r.w, dy * r.h) < 3, `${why}: ${Math.round(dx * r.w)}, ${Math.round(dy * r.h)} px off`); };
+  await b.getByRole("button", { name: "Zoom in" }).click(); await sized("the button zooms", (z) => Math.abs(z - 1.5) < 0.01); await whole();
+  { const r = await at(), x = r.x + 60, y = r.y + r.h / 2; await b.mouse.dblclick(x, y); await sized("two clicks zoom", (z) => Math.abs(z - 2.5) < 0.01); await shot(b, "22-zoomed"); await b.waitForTimeout(400); await b.mouse.dblclick(x, y); await sized("and back", (z) => Math.abs(z - 1) < 0.01); }
+  { const r = await at(), x = r.x + 290, y = r.y + 200; await b.mouse.move(x, y); for (let n = 0; n < 6; n++) await b.mouse.wheel(0, -120); await sized("the wheel zooms", (z) => z > 2.5); const w = await at(); assert.ok(Math.abs((x - w.x) / w.w - 290 / r.w) * w.w < 3, "around the mouse"); await whole(); }
+  if (kind === "chromium") {   // fingers as the browser itself gets them; on an iPhone: e2e/phone.mjs
+    const cdp = await b.context().newCDPSession(b), touch = (type, ...p) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: p.map(([x, y], id) => ({ x, y, id })) });
+    const move = async (from, to, steps = 12) => { for (let n = 1; n <= steps; n++) { await touch("touchMove", ...from.map(([x, y], i) => [x + ((to[i][0] - x) * n) / steps, y + ((to[i][1] - y) * n) / steps])); await b.waitForTimeout(16); } await b.waitForTimeout(120); };
+    const pinch = async (why, from, to, steps) => { const r = await at(), mid = (p, i) => (p[0][i] + p[1][i]) / 2; await touch("touchStart", from[0]); await touch("touchStart", ...from); await move(from, to, steps); await held(why, mid(to, 0), mid(to, 1), (mid(from, 0) - r.x) / r.w, (mid(from, 1) - r.y) / r.h); };
+    const r = await at(), y = r.y + r.h * 0.4;
+    await pinch("the place between two fingers stays there", [[260, y], [300, y]], [[185, y + 20], [305, y + 20]]); await touch("touchEnd", [185, y + 20]); await touch("touchEnd"); await b.waitForTimeout(500);
+    await sized("three times as far apart", (z) => Math.abs(z - 3) < 0.15); await shot(b, "22b-pinched");
+    for (const by of [-120, 150, -60]) { const was = (await at()).x; await touch("touchStart", [200, 500]); await move([[200, 500]], [[200 + by, 500]]); await touch("touchEnd"); await b.waitForTimeout(600); const went = (await at()).x - was; assert.ok(Math.abs(went - by) < 25, `one finger moves it: ${went} for ${by}`); }
+    assert.ok(await b.getByText("Beach.png").first().isVisible(), "no other file while it is zoomed"); await whole();
+    if (made.webm) {   // one finger comes down on the arrow; then a swipe
+      const arrow = await b.locator(".stage .side").first().boundingBox(), ax = arrow.x + arrow.width / 2, ay = arrow.y + arrow.height / 2, in1 = ax > 195 ? -1 : 1;
+      await pinch("also from an arrow", [[ax, ay], [ax + in1 * 60, ay]], [[ax, ay], [ax + in1 * 120, ay]], 40); await touch("touchEnd", [ax, ay]); await touch("touchEnd"); await b.waitForTimeout(500); await whole();
+      await touch("touchStart", [195, 600]); await move([[195, 600]], [[195 + in1 * 120, 600]], 5); await touch("touchEnd"); await b.locator(".stage .player").waitFor(); await b.waitForTimeout(300);
+      await b.locator(".stage .side").first().click(); await b.locator(".stage img").waitFor();
+    }
+    step("fingers zoom where they are and move the picture");
+  }
   await b.goBack(); await said(b, "Beach.png", /On this device/);
   if (made.webm) { await enter(b, "Waves.webm"); await b.waitForFunction(() => document.querySelector(".stage video")?.currentTime > 0.2); await shot(b, "23-video"); await b.goBack(); await b.locator(".player").waitFor({ state: "detached" }); await said(b, "Waves.webm", /Online only/); }
   await enter(b, "Shopping.txt"); await b.getByText("Milk").waitFor(); await b.goBack();

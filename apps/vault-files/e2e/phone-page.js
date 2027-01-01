@@ -1,7 +1,7 @@
 // Only in the iPhone test's build (e2e/phone.mjs inject): goes through the app's own screens and tells the test what it sees.
 (async () => {
   const T = "http://127.0.0.1:8971", sleep = (ms) => new Promise((r) => setTimeout(r, ms)), say = (o) => fetch(T + "/report", { method: "POST", body: JSON.stringify(o) });
-  if ((await (await fetch(T + "/go")).text()) !== "yes") return;
+  const go = await (await fetch(T + "/go")).text(); if (go === "no") return;
   if (!localStorage.getItem("vf.set")) { localStorage.setItem("vf.set", JSON.stringify({ rate: 0, lock: 30 })); return location.reload(); }
   const $ = (s) => document.querySelector(s), until = async (why, f, secs = 40) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > secs * 1000) throw new Error("waited for " + why + " | " + document.body.innerText.slice(0, 300)); await sleep(200); } };
   const button = (n) => [...document.querySelectorAll("button")].filter((b) => (b.getAttribute("aria-label") || b.textContent).trim() === n && !b.disabled).at(-1);
@@ -16,6 +16,13 @@
     await until("signing in", () => $("input[type=email]")); $("input[type=email]").value = "made-up@x.dev"; $("input[type=password]").value = "correct horse";
     await click("Sign in"); await click("I saved it"); await until("the PIN", () => $(".pad")); pin(); await until("the PIN again", () => document.body.textContent.includes("Once more")); pin();
     await until("the files", () => $(".bar.main")); await sleep(1500); if ($(".m-modal")) { button("Cancel")?.click(); await sleep(500); }
+    if (go === "photo") {   // a photo, open; where it is on the screen is told as it changes, the fingers come from outside
+      const c = document.createElement("canvas"), x = c.getContext("2d"); c.width = 1600; c.height = 1200;
+      for (let i = 0; i < 16; i++) for (let j = 0; j < 12; j++) { x.fillStyle = `hsl(${i * 22} 60% ${30 + j * 4}%)`; x.fillRect(i * 100, j * 100, 100, 100); x.fillStyle = "#fff"; x.font = "30px sans-serif"; x.fillText(`${i},${j}`, i * 100 + 20, j * 100 + 60); }
+      add("Grid.png", await new Promise((r) => c.toBlob(r, "image/png"))); await until("the photo", () => card("Grid.png")); await sleep(1000); file("Grid.png").focus(); file("Grid.png").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await until("the photo open", () => $(".stage img")?.naturalWidth && $(".stage img").getBoundingClientRect().width > 100); await sleep(500); await say({ open: true, logs });
+      for (let was = ""; ; await sleep(60)) { const i = $(".stage img"), r = i.getBoundingClientRect(), k = Math.min(r.width / 1600, r.height / 1200), w = { x: r.x + (r.width - 1600 * k) / 2, y: r.y + (r.height - 1200 * k) / 2, w: 1600 * k, h: 1200 * k }, now = JSON.stringify(w); if (now !== was) { was = now; await fetch(T + "/where", { method: "POST", body: now }); } }
+    }
     const b = new Uint8Array(6 * 1048576); for (let i = 0; i < b.length; i += 65536) crypto.getRandomValues(b.subarray(i, i + 65536));
     add("Plain.bin", b); await until("the file", () => card("Plain.bin")); await say({ added: true });
     await until("its upload", () => /On this device/.test(card("Plain.bin")), 70); await say({ uploaded: true, logs });

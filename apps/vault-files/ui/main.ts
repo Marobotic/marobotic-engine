@@ -724,7 +724,7 @@ function viewer(id: string) {
       const image = h("img", { src: url, alt: i.name, draggable: "false", onerror: cant });
       const zin = ibtn("plus", "Zoom in", () => {}), zout = ibtn("minus", "Zoom out", () => {}), fit = btn("Fit", () => {}, "subtle compact");
       fit.title = "Fit to the screen";
-      stage.replaceChildren(image, h("div", { class: "media-tools", role: "group", "aria-label": "Photo zoom" }, zout, fit, zin));
+      stage.replaceChildren(h("div", { class: "media-tools", role: "group", "aria-label": "Photo zoom" }, zout, fit, zin));
       const stop = zoomPhoto(stage, image, zin, zout, fit);
       end = () => { stop(); drop(); };
     } else if (moving) { end = player(stage, i, url, drop, cant, false); }

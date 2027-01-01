@@ -1,11 +1,12 @@
 {
   "name": "@marobotic/vault-files",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "dependencies": {
     "@marobotic/crypto": "*",
-    "pdfjs-dist": "^5.4.0"
+    "pdfjs-dist": "^5.4.0",
+    "photoswipe": "^5.4.4"
   },
   "scripts": {
     "build:ui": "node build.mjs",

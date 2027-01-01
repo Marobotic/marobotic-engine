@@ -1,3 +1,4 @@
+import PhotoSwipe, { type Point } from "photoswipe";
 import type { Engine } from "../src/engine.ts";
 import { toBase64 } from "@marobotic/crypto";
 import { inApp } from "../../vault/ui/platform.ts";
@@ -73,51 +74,57 @@ export async function connectMedia(preview: Preview): Promise<{ url: string; clo
   finally { clearTimeout(timer); channel.port1.close(); }
 }
 
+/**
+ * One picture in the stage, zoomed and moved by PhotoSwipe. Of its gallery nothing is used: the neighbours would have to be
+ * downloaded and opened, and the stage also shows films. `image` only has to load: it gives the size.
+ */
 export function zoomPhoto(stage: HTMLElement, image: HTMLImageElement, zoomIn: HTMLButtonElement, zoomOut: HTMLButtonElement, reset: HTMLButtonElement) {
-  let scale = 1, x = 0, y = 0;
-  const touches = new Map<number, PointerEvent>();
-  const render = () => {
-    const fit = Math.min(stage.clientWidth / (image.naturalWidth || 1), stage.clientHeight / (image.naturalHeight || 1));
-    const limit = (total: number, visible: number) => Math.max(0, (total * fit * scale - visible) / 2);
-    const clamp = (at: number, edge: number) => Math.max(-edge, Math.min(edge, at));
-    x = clamp(x, limit(image.naturalWidth, stage.clientWidth));
-    y = clamp(y, limit(image.naturalHeight, stage.clientHeight));
-    image.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-    stage.classList.toggle("near", scale > 1);
-    zoomIn.disabled = scale >= 8; zoomOut.disabled = reset.disabled = scale <= 1;
-    reset.textContent = scale === 1 ? "Fit" : `${Math.round(scale * 100)}%`;
+  let photo: PhotoSwipe | undefined, gone = false, click = { at: 0, x: 0, y: 0 };
+  const level = () => { const s = photo?.currSlide; return s ? s.currZoomLevel / s.zoomLevels.initial : 1; };
+  const zoom = (to: number, at?: Point, ms: number | false = 250) => photo?.currSlide?.zoomTo(to * photo.currSlide.zoomLevels.initial, at, ms);
+  const tools = () => {
+    const now = level(), near = now > 1.001;
+    stage.classList.toggle("near", near);
+    zoomIn.disabled = now >= 7.999; zoomOut.disabled = reset.disabled = !near;
+    reset.textContent = near ? `${Math.round(now * 100)}%` : "Fit";
   };
-  const zoom = (next: number, pageX?: number, pageY?: number) => {
-    const r = stage.getBoundingClientRect(), px = (pageX ?? r.left + r.width / 2) - r.left - r.width / 2, py = (pageY ?? r.top + r.height / 2) - r.top - r.height / 2;
-    next = Math.max(1, Math.min(8, next));
-    x = px - (px - x) * next / scale; y = py - (py - y) * next / scale; scale = next;
-    render();
+  zoomIn.onclick = () => zoom(level() * 1.5); zoomOut.onclick = () => zoom(level() / 1.5); reset.onclick = () => zoom(1);
+  // a finger that lands on an arrow or a button over the picture counts too, or a pinch there would be a drag
+  const over = (e: PointerEvent) => e.pointerType === "touch" && !photo?.element?.contains(e.target as Node);
+  const down = (e: PointerEvent) => { if (over(e)) photo?.gestures.onPointerDown(e); }, cancel = (e: PointerEvent) => { if (over(e)) photo?.gestures.onPointerUp(e); };
+  const resize = new ResizeObserver(() => photo?.updateSize());
+  const start = () => {
+    if (gone || photo) return;
+    photo = new PhotoSwipe({
+      dataSource: [{ src: image.src, alt: image.alt, width: image.naturalWidth || stage.clientWidth, height: image.naturalHeight || stage.clientHeight }],
+      appendToEl: stage, getViewportSizeFn: () => ({ x: stage.clientWidth, y: stage.clientHeight }),
+      showHideAnimationType: "none", bgOpacity: 1, loop: false, allowPanToNext: false, pinchToClose: false, closeOnVerticalDrag: false,
+      trapFocus: false, returnFocus: false, escKey: false, arrowKeys: false, arrowPrev: false, arrowNext: false, zoom: false, close: false, counter: false,
+      bgClickAction: false, tapAction: false, doubleTapAction: "zoom",
+      imageClickAction: (at, e) => {   // the mouse: two clicks in the same place
+        const twice = e.timeStamp - click.at < 350 && Math.hypot(at.x - click.x, at.y - click.y) < 30;
+        click = { at: twice ? 0 : e.timeStamp, ...at };
+        if (twice) photo?.currSlide?.toggleZoom(at);
+      },
+    });
+    // small pictures fill the stage as well; 2.5 times by two taps, 8 at most
+    photo.on("zoomLevelsUpdate", ({ zoomLevels: z }) => {
+      const room = z.panAreaSize!, size = z.elementSize!;
+      z.fit = z.initial = z.min = Math.min(room.x / size.x, room.y / size.y); z.secondary = z.fit * 2.5; z.max = z.fit * 8;
+    });
+    // PhotoSwipe expects to fill the window: where the stage really is, or it zooms around a place above the fingers
+    photo.on("updateScrollOffset", () => { const r = stage.getBoundingClientRect(); photo!.offset.x = r.left + scrollX; photo!.offset.y = r.top + scrollY; });
+    photo.on("pointerDown", () => photo!.setScrollOffset(0, 0));
+    photo.on("wheel", (ev) => {
+      ev.preventDefault();
+      const e = ev.originalEvent, r = stage.getBoundingClientRect(), by = e.deltaY * (e.ctrlKey ? 0.01 : e.deltaMode ? 0.08 : 0.002);
+      zoom(level() * 2 ** -by, { x: e.clientX - r.left, y: e.clientY - r.top }, false);
+    });
+    photo.on("zoomPanUpdate", tools);
+    photo.init(); photo.element?.setAttribute("role", "group");
+    resize.observe(stage); stage.addEventListener("pointerdown", down); stage.addEventListener("pointercancel", cancel);
   };
-  zoomIn.onclick = () => zoom(scale * 1.5); zoomOut.onclick = () => zoom(scale / 1.5); reset.onclick = () => zoom(1);
-  let tap = { at: 0, x: 0, y: 0 };
-  image.onclick = (e) => {   // two in the same place, counted here: not every phone sends dblclick
-    const twice = e.timeStamp - tap.at < 350 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 30;
-    tap = { at: twice ? 0 : e.timeStamp, x: e.clientX, y: e.clientY };
-    if (twice) zoom(scale > 1 ? 1 : 2.5, e.clientX, e.clientY);
-  };
-  image.onwheel = (e) => { e.preventDefault(); zoom(scale * (e.deltaY > 0 ? 0.85 : 1.18), e.clientX, e.clientY); };
-  image.onpointerdown = (e) => {
-    if (e.button !== 0) return;
-    touches.set(e.pointerId, e); image.setPointerCapture(e.pointerId);
-  };
-  image.onpointermove = (e) => {
-    const was = touches.get(e.pointerId);
-    if (!was) return;
-    const other = [...touches.values()].find((p) => p.pointerId !== e.pointerId);
-    touches.set(e.pointerId, e);
-    if (other) {
-      const dist = Math.hypot(was.clientX - other.clientX, was.clientY - other.clientY);
-      if (dist > 0) zoom(scale * Math.hypot(e.clientX - other.clientX, e.clientY - other.clientY) / dist, (e.clientX + other.clientX) / 2, (e.clientY + other.clientY) / 2);
-    } else if (scale > 1) { x += e.clientX - was.clientX; y += e.clientY - was.clientY; render(); }
-  };
-  image.onlostpointercapture = (e) => { touches.delete(e.pointerId); };
-  const resize = new ResizeObserver(render);
-  resize.observe(stage); image.addEventListener("load", render);
-  render();
-  return () => resize.disconnect();
+  image.addEventListener("load", start, { once: true });
+  tools();
+  return () => { gone = true; resize.disconnect(); stage.removeEventListener("pointerdown", down); stage.removeEventListener("pointercancel", cancel); photo?.destroy(); };
 }

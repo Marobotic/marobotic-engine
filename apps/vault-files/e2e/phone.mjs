@@ -2,6 +2,7 @@
 //   node e2e/phone.mjs config                      the app's settings with that server allowed
 //   node e2e/phone.mjs android <apk> <mp4>         on the emulator adb sees
 //   node e2e/phone.mjs iphone <app> <mp4>          in an iPhone simulator
+//   node e2e/phone.mjs photo <app>             in an iPhone simulator: two fingers on a photo (APPIUM=<its address>)
 //   node e2e/phone.mjs inject                      (iPhone) adds e2e/phone-page.js to the built page: nothing else reaches into it
 // GitHub runs it (.github/workflows/vault-files.yml: droid-works, iphone-works).
 import { createServer } from "node:http";
@@ -31,13 +32,14 @@ async function until(why, f, secs = 60) { const t = Date.now(); for (let last; ;
 mkdirSync("phone-shots", { recursive: true });
 
 // accounts, signing in, the film, and what the page in the iPhone says
-let go = false; const reports = [];
+let go = ""; const reports = []; let where;
 const side = createServer((q, r) => {
   const c = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
   if (q.method === "OPTIONS") { r.writeHead(204, c); return r.end(); }
-  if (q.url === "/go") { r.writeHead(200, c); return r.end(go ? "yes" : "no"); }
+  if (q.url === "/go") { r.writeHead(200, c); return r.end(go || "no"); }
   if (q.url === "/served") { r.writeHead(200, c); return r.end(String(served)); }
   if (q.url === "/report") { let b = ""; q.on("data", (d) => (b += d)); return void q.on("end", () => { console.log("   page:", b); reports.push(JSON.parse(b)); r.writeHead(200, c); r.end(); }); }
+  if (q.url === "/where") { let b = ""; q.on("data", (d) => (b += d)); return void q.on("end", () => { where = JSON.parse(b); r.writeHead(200, c); r.end(); }); }
   if (q.url === "/film.mp4") { r.writeHead(200, c); return r.end(readFileSync(film)); }
   r.writeHead(200, { ...c, "content-type": "application/json" });
   r.end(JSON.stringify(q.url.endsWith("/account") ? { account: { email: "made-up@x.dev" } } : { session: "made-up" }));
@@ -133,10 +135,31 @@ async function android() {
   const crash = sh("logcat -d -b crash"); assert.ok(!crash.includes(ID), crash);
 }
 
+const sim = (...a) => run("xcrun", "simctl", ...a), anIphone = () => Object.values(JSON.parse(sim("list", "devices", "available", "-j")).devices).flat().filter((d) => /^iPhone/.test(d.name)).at(-1);
+
+/** Fingers as iOS itself gives them to the app, through Appium: where they are must be where it zooms, and then one moves the picture. */
+async function photo() {
+  const phone = anIphone(); step(phone.name); sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("install", phone.udid, app); go = "photo";
+  const ask = async (path, body) => { const r = await (await fetch(process.env.APPIUM + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json(); if (r.value?.error) throw new Error(r.value.message); return r.value; };
+  const { sessionId } = await ask("/session", { capabilities: { alwaysMatch: { platformName: "iOS", "appium:automationName": "XCUITest", "appium:udid": phone.udid, "appium:bundleId": ID, "appium:noReset": true, "appium:wdaLaunchTimeout": 400_000, "appium:wdaConnectionTimeout": 400_000, "appium:newCommandTimeout": 300 } } });
+  await until("the photo is open", () => { const bad = reports.find((r) => r.error); if (bad) throw new Error(bad.error); return where; }, 90);
+  const shot = (n) => sim("io", phone.udid, "screenshot", `phone-shots/${n}.png`), rest = async () => { let was; do { was = JSON.stringify(where); await sleep(700); } while (was !== JSON.stringify(where)); return where; };
+  const fingers = (...paths) => ask(`/session/${sessionId}/actions`, { actions: paths.map((p, i) => ({ type: "pointer", id: `f${i}`, parameters: { pointerType: "touch" }, actions: [
+    { type: "pointerMove", duration: 0, x: Math.round(p[0][0]), y: Math.round(p[0][1]) }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 100 }, { type: "pointerMove", duration: 700, x: Math.round(p[1][0]), y: Math.round(p[1][1]) }, { type: "pause", duration: 300 }, { type: "pointerUp", button: 0 }] })) });
+  const fit = await rest(), wrong = []; shot("photo-1-fit"); const check = (ok, what) => { step(`${ok ? "ok" : "WRONG"}: ${what}`); if (!ok) wrong.push(what); };
+  // right of the middle, a bit above it: three times as far apart, twice, with a look at the place between the fingers
+  for (const round of [1, 2]) {
+    const was = await rest(), x = fit.x + fit.w * 0.68, y = fit.y + fit.h * 0.5, u = (x - was.x) / was.w, far = round === 1 ? 2.5 : 1.6;
+    await fingers([[x - 25, y], [x - 25 * far, y]], [[x + 25, y], [x + 25 * far, y]]); const now = await rest(); shot(`photo-2-pinch-${round}`);
+    check(now.w / was.w > far * 0.75, `pinch ${round}: ${(now.w / was.w).toFixed(2)} times as big`); const off = now.x + u * now.w - x; check(Math.abs(off) < 15, `pinch ${round}: the place under the fingers went ${Math.round(off)} px`);
+  }
+  for (const by of [140, -140, -90]) { const was = await rest(), x = by > 0 ? 110 : 290; await fingers([[x, 420], [x + by, 420]]); const now = await rest(); check(Math.abs(now.x - was.x - by) < 45 && Math.abs(now.w - was.w) < 2, `one finger ${by}: the picture went ${Math.round(now.x - was.x)}, size ${Math.round(now.w - was.w)}`); }
+  shot("photo-3-moved"); assert.deepEqual(wrong, []);
+}
+
 async function iphone() {
   assert.ok(readdirSync(app).some((n) => { try { return readFileSync(join(app, n)).includes("http://127.0.0.1:8970"); } catch { return false; } }), "this app was not built for the test: it would talk to the real server");
-  const sim = (...a) => run("xcrun", "simctl", ...a);
-  const phone = Object.values(JSON.parse(sim("list", "devices", "available", "-j")).devices).flat().filter((d) => /^iPhone/.test(d.name)).at(-1); step(phone.name);
+  const phone = anIphone(); step(phone.name);
   sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("install", phone.udid, app); sim("launch", phone.udid, ID); await sleep(8000); sim("io", phone.udid, "screenshot", "phone-shots/iphone.png"); sim("terminate", phone.udid, ID);
   const dir = join(sim("get_app_container", phone.udid, ID, "data"), "Library/Application Support", ID, "vault-uploads"); mkdirSync(dir, { recursive: true });
   // as src/upload.rs leaves it
@@ -151,7 +174,7 @@ async function iphone() {
   assert.deepEqual([a, b].map((x) => readFileSync(join(dir, `${x.id}.status`), "utf8")), ["200", "200"]); step("and the app hears of it when it opens");
 
   // the app itself: phone-page.js signs in, adds a file, adds a film and plays it while it is only online
-  sim("terminate", phone.udid, ID); sim("uninstall", phone.udid, ID); sim("install", phone.udid, app); go = true; bySystem = byPage = 0; sim("launch", phone.udid, ID);
+  sim("terminate", phone.udid, ID); sim("uninstall", phone.udid, ID); sim("install", phone.udid, app); go = "yes"; bySystem = byPage = 0; sim("launch", phone.udid, ID);
   const heard = (k) => { const bad = reports.find((r) => r.error); if (bad) { sim("io", phone.udid, "screenshot", "phone-shots/iphone-failed.png"); throw Object.assign(new Error(bad.error), { stop: true }); } return reports.find((r) => k in r); };
   const wait = async (k, secs) => { const t = Date.now(); while (!heard(k)) { if (Date.now() - t > secs * 1000) { sim("io", phone.udid, "screenshot", "phone-shots/iphone-failed.png"); throw new Error(`the page never said: ${k}`); } await sleep(400); } return heard(k); };
   await wait("added", 90); await wait("uploaded", 90); assert.ok(bySystem > 0 && byPage === 0, `iOS uploads, not the page (${bySystem}, ${byPage})`); step("what is added in the app is handed to iOS and uploaded");
@@ -160,7 +183,7 @@ async function iphone() {
   await wait("moved", 60); step("and from where it is moved to");
 }
 let bad = 0;
-try { await (what === "android" ? android : iphone)(); console.log(`${what}: all good`); }
+try { await (({ android, photo })[what] ?? iphone)(); console.log(`${what}: all good`); }
 catch (e) {
   bad = 1; console.error(e, { bySystem, byPage }); console.error(await listed().catch(() => "no list"));
   try { if (what === "android") { writeFileSync("phone-shots/failed.png", execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1e8 })); console.error(run("adb", "shell", "logcat -d | grep -iE 'vaultfiles|WM-|AndroidRuntime' | grep -vE 'NetworkFactory|ConnectivityService|AppsFilter|tiktok|dialer' | tail -130")); } else console.error(run("xcrun", "simctl", "spawn", "booted", "log", "show", "--last", "4m", "--style", "compact", "--predicate", `process CONTAINS[c] "vault" OR (process == "nsurlsessiond" AND eventMessage CONTAINS "vaultfiles")`).split("\n").slice(-60).join("\n")); } catch { /* nothing more to tell */ }

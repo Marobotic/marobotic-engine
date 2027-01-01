@@ -7,7 +7,7 @@ on:
     paths: ["apps/vault-files/**", "packages/crypto/**", "packages/ui/marochy2/**", ".github/workflows/vault-files.yml"]
   workflow_dispatch:
     inputs:
-      only: { description: "test, iphone, android, droid-works, iphone-works; empty: all", default: "" }
+      only: { description: "test, iphone, android, droid-works, iphone-works, iphone-photo; empty: all", default: "" }
 permissions:
   contents: read
 jobs:
@@ -130,7 +130,7 @@ jobs:
         if: always()
         with: { name: droid-works, path: phone-shots, if-no-files-found: ignore }
   iphone-works:
-    if: ${{ github.event_name == 'workflow_dispatch' && (!inputs.only || contains(inputs.only, 'iphone-works')) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (!inputs.only || contains(inputs.only, 'iphone-works') || contains(inputs.only, 'iphone-photo')) }}
     runs-on: macos-15
     timeout-minutes: 45
     env: { VF_BASE: "http://127.0.0.1:8970" }
@@ -149,8 +149,17 @@ jobs:
           echo "$VF_BASE" > src-tauri/test-server.txt
           npx tauri ios build --debug --target aarch64-sim --ci --config test.conf.json || true
           APP=$(find src-tauri/gen/apple/build -name "*.app" -maxdepth 6 | head -1); echo "APP=$APP"; cp -R "$APP" ../../Test.app; ls -la "$APP"; grep -rlE "127.0.0.1:8970" "$APP" || true
-      - run: brew install -q ffmpeg >/dev/null 2>&1; ffmpeg -loglevel error -f lavfi -i "testsrc2=s=1280x720:r=30,noise=alls=40:allf=t" -f lavfi -i "sine=f=440" -t 60 -c:v libx264 -preset veryfast -b:v 4M -pix_fmt yuv420p -c:a aac film.mp4; ls -l film.mp4
-      - run: node apps/vault-files/e2e/phone.mjs iphone Test.app film.mp4
+      - name: two fingers on a photo
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/ap" appium@3 >/dev/null; export APPIUM_HOME="$RUNNER_TEMP/ap-home" A="$RUNNER_TEMP/ap/node_modules/.bin/appium"
+          "$A" driver install xcuitest >/dev/null; "$A" --log-level info > appium.log 2>&1 & 
+          for i in $(seq 90); do curl -fs http://127.0.0.1:4723/status >/dev/null && break; sleep 2; done
+          APPIUM=http://127.0.0.1:4723 node apps/vault-files/e2e/phone.mjs photo Test.app || { tail -60 appium.log; exit 1; }
+          xcrun simctl shutdown all
+      - if: ${{ !contains(inputs.only, 'iphone-photo') }}
+        run: brew install -q ffmpeg >/dev/null 2>&1; ffmpeg -loglevel error -f lavfi -i "testsrc2=s=1280x720:r=30,noise=alls=40:allf=t" -f lavfi -i "sine=f=440" -t 60 -c:v libx264 -preset veryfast -b:v 4M -pix_fmt yuv420p -c:a aac film.mp4; ls -l film.mp4
+      - if: ${{ !contains(inputs.only, 'iphone-photo') }}
+        run: node apps/vault-files/e2e/phone.mjs iphone Test.app film.mp4
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: iphone-works, path: phone-shots, if-no-files-found: ignore }
