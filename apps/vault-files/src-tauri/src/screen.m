@@ -1,8 +1,9 @@
 // What the iPhone's own toolkit does for the page: one Face ID check, and the clock out of a photo's way.
-#import <Foundation/Foundation.h>
-#import <LocalAuthentication/LocalAuthentication.h>
-#import <Security/Security.h>
-#import <UIKit/UIKit.h>
+// @import, not #import: it tells Xcode to link the framework as well, which a line in build.rs doesn't.
+@import Foundation;
+@import LocalAuthentication;
+@import Security;
+@import UIKit;
 
 /// One check, then the item is read with that same check, so iOS asks once. It waits until the app is in front, and asks
 /// again by itself when iOS cuts it short while the app is opening. Reading the item right at the start came back with an
