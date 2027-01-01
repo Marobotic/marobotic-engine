@@ -1,6 +1,7 @@
 // The real phone apps, built for this test alone (VF_BASE=http://127.0.0.1:8970), against a server and an account made up here:
 //   node e2e/phone.mjs config                      the app's settings with that server allowed
 //   node e2e/phone.mjs android <apk> <mp4>         on the emulator adb sees
+//   node e2e/phone.mjs release <apk>             on the emulator: the app as people get it
 //   node e2e/phone.mjs iphone <app> <mp4>          in an iPhone simulator
 //   node e2e/phone.mjs photo <app>             in an iPhone simulator: two fingers on a photo (APPIUM=<its address>)
 //   node e2e/phone.mjs inject                      (iPhone) adds e2e/phone-page.js to the built page: nothing else reaches into it
@@ -194,10 +195,20 @@ async function iphone() {
   step(`a film plays after ${p.plays} s with ${(p.served / 1e6).toFixed(1)} of ${(size / 1e6).toFixed(1)} MB here`); assert.match(p.src, /^http:\/\/127\.0\.0\.1:\d+\//, "from pieces"); assert.ok(p.served < size * 0.8, "it didn't wait for the whole film");
   await wait("moved", 60); step("and from where it is moved to");
 }
+/** The app as people get it, shrunk: opens, signs in, and Android's own uploader takes a file. The page does it (phone-page.js): nothing can look into this build. */
+async function asReleased() {
+  const adb = (...a) => run("adb", ...a), sh = (c) => adb("shell", c), shot = (n) => writeFileSync(`phone-shots/${n}.png`, execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1e8 }));
+  adb("wait-for-device"); adb("install", "-r", app); adb("reverse", "tcp:8970", "tcp:8970"); adb("reverse", "tcp:8971", "tcp:8971"); adb("logcat", "-b", "crash", "-c");
+  go = typeof go === "string" ? "yes" : true; sh(`am start -n ${ID}/.MainActivity`);
+  const alive = () => { const crash = sh("logcat -d -b crash"); if (crash.includes(ID)) throw Object.assign(new Error(crash.slice(0, 3000)), { stop: true }); const bad = reports.find((r) => r.error); if (bad) throw Object.assign(new Error(bad.error), { stop: true }); };
+  const said = async (k, secs) => { for (const t = Date.now(); !reports.some((r) => k in r); await sleep(500)) { alive(); if (Date.now() - t > secs * 1000) { shot("release-failed"); throw new Error(`the page never said: ${k}`); } } };
+  await sleep(6000); alive(); step("the shrunk app opens"); await said("added", 240); await said("uploaded", 180); shot("release"); alive();
+  assert.ok(bySystem > 0 && byPage === 0, `Android uploads, not the page (${bySystem}, ${byPage})`); step("and Android's own uploader works in it");
+}
 let bad = 0;
-try { await (({ android, photo })[what] ?? iphone)(); console.log(`${what}: all good`); }
+try { await (({ android, photo, release: asReleased })[what] ?? iphone)(); console.log(`${what}: all good`); }
 catch (e) {
   bad = 1; console.error(e, { bySystem, byPage }); console.error(await listed().catch(() => "no list"));
-  try { if (what === "android") { writeFileSync("phone-shots/failed.png", execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1e8 })); console.error(run("adb", "shell", "logcat -d | grep -iE 'vaultfiles|WM-|AndroidRuntime' | grep -vE 'NetworkFactory|ConnectivityService|AppsFilter|tiktok|dialer' | tail -130")); } else console.error(run("xcrun", "simctl", "spawn", "booted", "log", "show", "--last", "4m", "--style", "compact", "--predicate", `process CONTAINS[c] "vault" OR (process == "nsurlsessiond" AND eventMessage CONTAINS "vaultfiles")`).split("\n").slice(-60).join("\n")); } catch { /* nothing more to tell */ }
+  try { if (what === "android" || what === "release") { writeFileSync("phone-shots/failed.png", execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1e8 })); console.error(run("adb", "shell", "logcat -d | grep -iE 'vaultfiles|WM-|AndroidRuntime' | grep -vE 'NetworkFactory|ConnectivityService|AppsFilter|tiktok|dialer' | tail -130")); } else console.error(run("xcrun", "simctl", "spawn", "booted", "log", "show", "--last", "4m", "--style", "compact", "--predicate", `process CONTAINS[c] "vault" OR (process == "nsurlsessiond" AND eventMessage CONTAINS "vaultfiles")`).split("\n").slice(-60).join("\n")); } catch { /* nothing more to tell */ }
 }
 process.exit(bad);

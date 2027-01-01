@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# WorkManager (SealedUploads.kt) makes these by name. Without their constructors the finished app ended as soon as it was
+# opened (0.3.0 to 0.3.3); the test build isn't shrunk and never showed it: droid-release in vault-files.yml does.
+-keep class androidx.work.** { *; }
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep class * extends androidx.work.ListenableWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
+-keep class * extends androidx.work.InputMerger { <init>(); }
