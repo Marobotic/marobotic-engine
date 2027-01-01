@@ -48,7 +48,7 @@ import { SAFE_ID, PROVIDER_NAMES, type Mailbox, type Action, type FolderAction, 
 import { AccountStore, publicAccount, providerOf, type Account } from "./accounts.ts";
 import { RecentCodes } from "./codes.ts";
 import { Apns, cleanSettings, Fcm, NotifiedStore, PushStore, sendIos, watchMail, type MailNote } from "./push.ts";
-import { ALL_TAB, classifyMail } from "./categories.ts";
+import { ALL_TAB, PRIMARY_TAB, classifyMail } from "./categories.ts";
 import { UserStateStore } from "./user-state.ts";
 import { executeOneClickPost, parseMailto, scanMailboxSubscriptions, type LookupFn, type SubscriptionService } from "./unsubscribe.ts";
 
@@ -129,7 +129,8 @@ export async function merged(accounts: string[], cursor: Cursor, limit: number, 
   return { messages, next: done ? null : writeCursor(next), errors };
 }
 
-/** One category-filtered page over several mailboxes, newest first, advancing each raw cursor without skipping or duplicating mail. */
+/** One category-filtered page over several mailboxes, newest first, advancing each raw cursor without skipping or duplicating mail.
+ *  Each round waits for the slowest mailbox, so what the first leaves short is fetched in one go. */
 export async function mergedFiltered(
   accounts: string[],
   cursor: Cursor,
@@ -138,7 +139,7 @@ export async function mergedFiltered(
   page: (account: string, start: number, batchSize: number) => Promise<Summary[]>,
   opts: { batchSize?: number; maxScan?: number } = {},
 ) {
-  const batchSize = opts.batchSize ?? Math.min(100, Math.max(limit, 60));
+  const batchSize = opts.batchSize ?? 100;
   const maxScan = opts.maxScan ?? 300;
   type ScanState = { start: number; scanned: number; eof: boolean; failed: boolean; matches: { m: Summary; rawPos: number }[] };
   const states = new Map<string, ScanState>();
@@ -157,7 +158,7 @@ export async function mergedFiltered(
     if (totalMatches >= limit || !toPull.length) break;
     const got = await Promise.allSettled(toPull.map((a) => {
       const st = states.get(a)!;
-      const want = Math.min(batchSize, maxScan - st.scanned);
+      const want = Math.min(st.scanned ? 200 : batchSize, maxScan - st.scanned);
       return page(a, st.start + st.scanned, want).then((raw) => ({ raw, want }));
     }));
     toPull.forEach((a, i) => {
@@ -196,6 +197,51 @@ export async function mergedFiltered(
   return { messages: chosen.map((x) => x.m), next: done ? null : writeCursor(next), errors };
 }
 
+/** Every category tab sifts the same All mail, so its older part is kept for a minute and shared between them.
+ *  The newest CHUNK is always asked for fresh: if its mails aren't the ones it had, the rest is dropped too.
+ *  `forget` runs on every change made through Letterbox. */
+export class RecentMail {
+  private static readonly CHUNK = 100;
+  private static readonly TTL = 60_000;
+  private readonly kept = new Map<string, { at: number; top: Promise<string>; older: Map<number, Promise<Summary[]>> }>();
+
+  forget(account: string) { this.kept.delete(account); }
+
+  /** `want` mails from `start` (1-based), asked for in chunks side by side; short only at the mailbox's end. */
+  async page(account: string, start: number, want: number, fetch: (start: number, limit: number) => Promise<Summary[]>): Promise<Summary[]> {
+    const { CHUNK, TTL } = RecentMail;
+    let k = this.kept.get(account);
+    if (k && Date.now() - k.at > TTL) k = undefined;
+    let first: Promise<Summary[]> | null = null;
+    if (start === 1) {
+      first = fetch(1, Math.min(CHUNK, want));
+      const top = first.then((l) => l.map((m) => m.id).join(), () => "");
+      if (k && (await k.top) !== (await top)) k = undefined;
+      if (!k || this.kept.get(account) !== k) this.kept.set(account, k = { at: Date.now(), top, older: new Map() });
+    }
+    const older = k?.older;
+    const get = (s: number): Promise<Summary[]> => {
+      const n = Math.min(CHUNK, start + want - s);
+      if (s === 1 && first) return first;
+      if (!older || n !== CHUNK || s % CHUNK !== 1 || s > 2 * CHUNK + 1) return fetch(s, n);
+      let p = older.get(s);
+      if (!p) {
+        older.set(s, p = fetch(s, n));
+        p.catch(() => older.delete(s));
+      }
+      return p;
+    };
+    const starts: number[] = [];
+    for (let s = start; s < start + want; s += CHUNK) starts.push(s);
+    const out: Summary[] = [];
+    for (const l of await Promise.all(starts.map(get))) {
+      out.push(...l);
+      if (l.length < CHUNK) break;
+    }
+    return out;
+  }
+}
+
 /** Zoho's side of adding an account; the tests stand in a fake. */
 export type ZohoApi = {
   exchange(code: string, accounts: string): Promise<string>;
@@ -228,6 +274,7 @@ export function createLetterboxServer(opts: {
 }) {
   const { store, zoho, accountUrl, webDir, cookiePath = "/", secure = true } = opts;
   const userState = opts.userState ?? new UserStateStore();
+  const recentMail = new RecentMail();
   // 10-minute subscription scan cache per (owner, accountId); refreshed on demand.
   const subCache = new Map<string, { at: number; services: SubscriptionService[] }>();
   const SUB_CACHE_TTL = 10 * 60_000;
@@ -547,6 +594,12 @@ export function createLetterboxServer(opts: {
       if (!path.startsWith("/api/")) return send(404, { error: "not found" });
       const email = await who(req);
       const mine = () => store.of(email);
+      if (writing) {
+        // After the change too: a list asked for while it was being made may hold the mail as it was.
+        const ids = mine().map((a) => a.id), drop = () => ids.forEach((id) => recentMail.forget(id));
+        drop();
+        res.once("finish", drop);
+      }
       /** One of the signed-in person's mailboxes; nobody else's. */
       const pick = (id: string) => {
         const a = store.get(email, id);
@@ -848,7 +901,9 @@ export function createLetterboxServer(opts: {
           return send(200, await mergedFiltered(
             targets.map((a) => a.id), cursor, limit,
             (m) => classifyMail(m, cats) === category,
-            fetchPage,
+            (id, start, want) => folder === "all" ? recentMail.page(id, start, want, (s, n) => fetchPage(id, s, n)) : fetchPage(id, start, want),
+            // Most mail is Primary; the other tabs are sparse, so they look through the whole scan at once.
+            { batchSize: category === PRIMARY_TAB ? 100 : folder === "all" ? 300 : 200 },
           ));
         }
         return send(200, await merged(targets.map((a) => a.id), cursor, limit, (id, start) => fetchPage(id, start, limit)));

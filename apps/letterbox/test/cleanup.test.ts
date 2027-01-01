@@ -12,7 +12,7 @@ import {
   assertPublicHttpsUrl, executeOneClickPost, extractUnsubscribeFromHtml, isPrivateIp,
   parseMailto, parseUnsubscribeHeaders,
 } from "../server/unsubscribe.ts";
-import { createLetterboxServer, mergedFiltered, type ZohoApi } from "../server/server.ts";
+import { createLetterboxServer, mergedFiltered, RecentMail, type ZohoApi } from "../server/server.ts";
 import { AccountStore } from "../server/accounts.ts";
 import type { Mailbox, Outgoing, Summary, UnsubscribeInfo } from "../server/mail.ts";
 import { Outlook } from "../server/outlook.ts";
@@ -144,6 +144,47 @@ test("mergedFiltered returns every matching message across accounts with zero sk
     cursor = JSON.parse(Buffer.from(p.next, "base64url").toString("utf8"));
   }
   assert.deepEqual(seen, ["a0", "b2", "a4", "b5", "b8", "a9"]);
+});
+
+test("a sparse category tab takes two rounds, not five, and still scans 300 mails", async () => {
+  const mail = (i: number): Summary => ({ id: `m${i}`, threadId: null, threadCount: 0, folderId: "10", from: "x", fromAddress: "x@y.z", to: "", subject: "", summary: "", time: 1000 - i, unread: false, attachment: false, flagged: false });
+  const all = Array.from({ length: 400 }, (_, i) => mail(i));
+  for (const [batchSize, calls] of [[100, ["1+100", "101+200"]], [200, ["1+200", "201+100"]]] as const) {
+    const asked: string[] = [];
+    const p = await mergedFiltered(["A"], {}, 50, (m) => m.id === "m299" || m.id === "m300", async (_a, start, n) => { asked.push(`${start}+${n}`); return all.slice(start - 1, start - 1 + n); }, { batchSize });
+    assert.deepEqual(asked, calls);
+    assert.deepEqual(p.messages.map((m) => m.id), ["m299"]);
+    assert.deepEqual(JSON.parse(Buffer.from(p.next!, "base64url").toString("utf8")), { A: 301 });
+  }
+});
+
+test("the tabs share one look through older mail; new mail, a change in Letterbox or an error drops it", async () => {
+  let ids = Array.from({ length: 350 }, (_, i) => `m${i}`), asked: number[] = [], broken = 0;
+  const fetch = async (start: number, n: number) => {
+    asked.push(start);
+    if (start === broken) throw new Error("down");
+    return ids.slice(start - 1, start - 1 + n).map((id) => ({ id }) as Summary);
+  };
+  const recent = new RecentMail();
+  const scan = async () => { asked = []; return (await recent.page("A", 1, 300, fetch)).map((m) => m.id); };
+  assert.deepEqual(await scan(), ids.slice(0, 300));
+  assert.deepEqual(asked, [1, 101, 201]);
+  assert.deepEqual(await scan(), ids.slice(0, 300));
+  assert.deepEqual(asked, [1]);                 // the next tab: only the newest
+  ids = ["new", ...ids];
+  assert.deepEqual(await scan(), ids.slice(0, 300));   // shifted by one: nothing twice, nothing missing
+  assert.deepEqual(asked, [1, 101, 201]);
+  recent.forget("A");
+  await scan();
+  assert.deepEqual(asked, [1, 101, 201]);
+  recent.forget("A"); broken = 201;
+  await assert.rejects(scan(), /down/);
+  broken = 0;
+  assert.deepEqual(await scan(), ids.slice(0, 300));
+  assert.deepEqual(asked, [1, 201]);
+  ids = ids.slice(0, 120);
+  assert.deepEqual((await new RecentMail().page("B", 1, 300, fetch)).map((m) => m.id), ids);   // a small mailbox
+  assert.deepEqual((await recent.page("A", 41, 300, fetch)).map((m) => m.id), ids.slice(40));   // a later page, by cursor
 });
 
 // ---------- Unsubscribe parsing & SSRF protection ----------

@@ -225,8 +225,15 @@ async function apiResponse(path: string, init: RequestInit = {}): Promise<Respon
 async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
   return (await apiResponse(path, init)).json().catch(() => ({})) as Promise<T>;
 }
-const post = <T = any>(path: string, body: unknown) => api<T>(path, { method: "POST", body: JSON.stringify(body) });
+// Each category tab's first page as last loaded, shown at once when the tab is opened again while a fresh one comes.
+// Any change (read, moved, deleted, new rules) empties it, so a tab never brings back mail that was just dealt with.
+const tabPages = new Map<string, { messages: Mail[]; next: string | null }>();
+const post = <T = any>(path: string, body: unknown) => {
+  tabPages.clear();
+  return api<T>(path, { method: "POST", body: JSON.stringify(body) }).finally(() => tabPages.clear());
+};
 async function postStream<T>(path: string, body: unknown, onEvent: (event: T) => void) {
+  tabPages.clear();
   const response = await apiResponse(path, { method: "POST", body: JSON.stringify(body) });
   if (!response.body) throw new Error("The server didn't send a progress stream");
   const reader = response.body.getReader(), decoder = new TextDecoder();
@@ -2424,7 +2431,15 @@ async function load(reset: boolean, quiet = false) {
   const operations = folderOperation ? [folderOperation] : [];
   folderLoads.add(operations);
   state.loading = true;
-  if (reset && !quiet) { state.messages = []; state.done = false; $("more").hidden = true; renderList(); }
+  const tabKey = TABBED.has(state.current) ? [state.account, state.current.id, state.category].join(" ") : "";
+  if (reset && !quiet) {
+    const kept = tabPages.get(tabKey);
+    state.messages = kept?.messages ?? [];
+    state.next = kept?.next ?? null;
+    state.done = false;
+    $("more").hidden = true;
+    renderList();
+  }
   sync("Syncing", "var(--faint)");
   try {
     const params: Record<string, string> = { account: state.account, limit: String(PAGE) };
@@ -2442,6 +2457,7 @@ async function load(reset: boolean, quiet = false) {
     state.messages = reset ? messages : state.messages.concat(messages);
     state.next = page.next;
     state.done = !page.next;
+    if (reset && tabKey) tabPages.set(tabKey, { messages, next: page.next });
     // Rows that left the folder can't stay selected.
     const here = new Set(state.messages.map(keyOf));
     for (const k of state.selected) if (!here.has(k)) state.selected.delete(k);

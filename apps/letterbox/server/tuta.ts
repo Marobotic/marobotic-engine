@@ -74,7 +74,7 @@ const SEARCH_TOTAL = 600;      // and at most this many in all
 const ENTRIES_TTL = 20_000;
 const FOLDERS_TTL = 60_000;
 
-type Entries = { ids: string[][]; cursor: string; done: boolean; lock: Promise<void> };
+type Entries = { ids: string[][]; keys: string[]; cursor: string; done: boolean; lock: Promise<void> };
 
 export class TutaMailbox implements Mailbox {
   private readonly secret: Secret;
@@ -138,11 +138,14 @@ export class TutaMailbox implements Mailbox {
   async folders(): Promise<Folder[]> { return normaliseFolders(await this.sets()); }
 
   // ---- listing ----
-  /** The newest `upto` mail ids of a mail set, extended on demand from its entries (newest first). */
-  private async entries(set: Instance, upto: number): Promise<string[][]> {
+  /** The newest `upto` mail ids of a mail set (newest first). */
+  private async entries(set: Instance, upto: number): Promise<string[][]> { return (await this.listed(set, upto)).ids.slice(0, upto); }
+  /** A mail set's entries, extended on demand to `upto`. Each key is its entry id as hex: the time, then the mail, so
+   *  keys of different folders sort by age together. */
+  private async listed(set: Instance, upto: number): Promise<Entries> {
     const s = await this.s();
     const listId: string = set.entries;
-    const st = await s.memo<Entries>(`entries/${listId}`, ENTRIES_TTL, async () => ({ ids: [], cursor: CUSTOM_MAX_ID, done: false, lock: Promise.resolve() }));
+    const st = await s.memo<Entries>(`entries/${listId}`, ENTRIES_TTL, async () => ({ ids: [], keys: [], cursor: CUSTOM_MAX_ID, done: false, lock: Promise.resolve() }));
     const grow = async () => {
       while (!st.done && st.ids.length < upto) {
         const want = Math.min(1000, Math.max(100, upto - st.ids.length));
@@ -151,13 +154,14 @@ export class TutaMailbox implements Mailbox {
           const e = await decode("tutanota", "MailSetEntry", r);
           st.ids.push(e.mail);
           st.cursor = e._id[1];
+          st.keys.push(Buffer.from(st.cursor, "base64url").toString("hex"));
         }
         if (raw.length < want) st.done = true;
       }
     };
     st.lock = st.lock.then(grow, grow);
     await st.lock;
-    return st.ids.slice(0, upto);
+    return st;
   }
   private forgetEntries() { void this.s().then((s) => s.forget("entries/")); }
 
@@ -218,6 +222,26 @@ export class TutaMailbox implements Mailbox {
     return found.sort((a, b) => b.time - a.time);
   }
 
+  /** One page of every folder but Spam and Trash. Only that page's mails are loaded and decrypted, however deep it is:
+   *  the folders' entries are merged by age first. */
+  private async allMail(start: number, limit: number, retry = true): Promise<Summary[]> {
+    const sets = (await this.sets()).filter((x) => !NOT_FOLDERS.has(x.folderType) && x.folderType !== "3" && x.folderType !== "5");
+    const upto = Math.min(start - 1 + limit, MAX_LISTED);
+    const rows = (await Promise.all(sets.map(async (set) => {
+      const { ids, keys } = await this.listed(set, upto);
+      return ids.slice(0, upto).map((id, i) => ({ id, key: keys[i]!, folder: joinId(set._id) }));
+    }))).flat().sort((a, b) => (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
+    const wanted = page(rows.slice(0, MAX_LISTED), start, limit);
+    const mails = await this.mails(wanted.map((r) => r.id));
+    // A mail deleted elsewhere leaves a short page, which reads as the end of the mailbox: list again, once.
+    if (retry && mails.length < wanted.length) {
+      (await this.s()).forget("entries/");
+      return this.allMail(start, limit, false);
+    }
+    const folderOf = new Map(wanted.map((r) => [joinId(r.id), r.folder]));
+    return (await this.summarise(mails)).map((m) => ({ ...m, folderId: folderOf.get(m.id) ?? m.folderId }));
+  }
+
   // Tuta has no server-side unread filter: the newest UNREAD_PER_FOLDER of each folder are checked. Spam and Trash are
   // left out like Zoho; so are Sent, Drafts and Scheduled, which Tuta keeps read, to spare requests (push polls this). Starred mail is Tuta's "Important" label, which is a mail set of its own.
   async messages({ folderId, unread = false, flagged = false, start = 1, limit = 50 }: { folderId?: string; unread?: boolean; flagged?: boolean; start?: number; limit?: number }): Promise<Summary[]> {
@@ -233,9 +257,7 @@ export class TutaMailbox implements Mailbox {
       return page(all, start, limit);
     }
     if (!folderId && !unread && !flagged) {
-      const perFolder = Math.max(50, Math.min(MAX_LISTED, start - 1 + limit));
-      const all = await this.acrossFolders(perFolder, Math.min(MAX_LISTED, perFolder * 6), new Set(["3", "5"]), () => true);
-      return page(all, start, limit);
+      return this.allMail(start, limit);
     }
     const set = folderId ? await this.set(folderId) : await this.system("1");
     const id = joinId(set._id);

@@ -204,6 +204,7 @@ class FakeTuta {
   routes: [string, RegExp, Route][] = [];
   calls: string[] = [];
   binary: Uint8Array[] = [];
+  mailLoads: number[] = [];   // how many mails each batch asked for
   on(method: string, path: RegExp, f: Route) { this.routes.push([method, path, f]); return this; }
   install() {
     setFetchForTests(async (u, init) => {
@@ -232,7 +233,7 @@ const salt = new Uint8Array(16).fill(7);
 const ids = { user: "USER-------1", userGroup: "UGROUP-----1", mailGroup: "MGROUP-----1", mailGroup2: "MGROUP-----2", giList: "GILIST-----1", mailbox: "MAILBOX----1", mailbox2: "MAILBOX----2", setsList: "SETS-------1", entries: "ENTRIES----1", mailList: "MAILS------1", archive: "ARCHIVE----1" };
 
 /** A whole account: user, mail groups with key pairs, folders, mails with bodies, and a session. */
-async function account(opts: { totp?: boolean; twoMailboxes?: boolean } = {}) {
+async function account(opts: { totp?: boolean; twoMailboxes?: boolean; split?: boolean } = {}) {
   const pk = await c.passphraseKey("1", PASSWORD, salt);
   const userKey = c.random(32);
   const mailKeys = [c.random(32)];      // index = key version
@@ -334,14 +335,19 @@ async function account(opts: { totp?: boolean; twoMailboxes?: boolean } = {}) {
     .on("GET", /^\/rest\/tutanota\/mailsetentry\/ENTRIES----1$/, ({ url }) => {
       const start = url.searchParams.get("start")!, count = Number(url.searchParams.get("count")), reverse = url.searchParams.get("reverse") === "true";
       assert.equal(reverse, true);
-      const sorted = [...entries].sort((a, b) => (a.id < b.id ? 1 : -1)); // newest (largest id) first
+      const sorted = entries.filter((_, i) => !opts.split || i % 3 !== 1).sort((a, b) => (a.id < b.id ? 1 : -1)); // newest (largest id) first
       return sorted.filter((e) => e.id < start).slice(0, count).map((e) => encode("tutanota", "MailSetEntry", { _id: [ids.entries, e.id], mail: e.mail }));
     })
+    // With `split`, every third mail is in the custom folder Projects instead of the Inbox.
+    .on("GET", /^\/rest\/tutanota\/mailsetentry\/ENTRIES----4$/, ({ url }) => entries.filter((e, i) => opts.split && i % 3 === 1 && e.id < url.searchParams.get("start")!)
+      .map((e) => encode("tutanota", "MailSetEntry", { _id: ["ENTRIES----4", e.id], mail: e.mail })))
     .on("GET", /^\/rest\/tutanota\/mailsetentry\//, () => [])
     .on("GET", /^\/rest\/tutanota\/mail\/MAILS------1(\/.*)?$/, ({ url }) => {
       const one = url.pathname.split("/")[5];
       if (one) return mails.get(one) ?? 404;
-      return url.searchParams.get("ids")!.split(",").map((id) => mails.get(id)).filter(Boolean);
+      const wanted = url.searchParams.get("ids")!.split(",");
+      fake.mailLoads.push(wanted.length);
+      return wanted.map((id) => mails.get(id)).filter(Boolean);
     })
     .on("GET", /^\/rest\/tutanota\/file\/FILES------1$/, () => [file])
     .on("POST", /^\/rest\/storage\/blobaccesstokenservice$/, () => encode("storage", "BlobAccessTokenPostOut", { blobAccessInfo: { blobAccessToken: "BLOBTOKEN", expires: Date.now() + 60_000, tokenKind: "0", servers: [{ url: "https://blob.test" }] } }))
@@ -437,6 +443,21 @@ test("listing pages through folder entries; unread, search, a body with its inli
   assert.equal(await box.countFolder(inbox.id), 12);
   // ids are checked before anything is fetched
   await assert.rejects(box.message(inbox.id, "nonsense"), (e: any) => e.status === 400);
+});
+
+test("All mail merges the folders by age, pages without skips or repeats, and loads only the page asked for", async () => {
+  const { fake } = await account({ split: true });
+  const done = await signIn(await tuta.login(EMAIL, PASSWORD));
+  const box = tuta.open(done.secret, ids.mailGroup, () => {});
+  const folders = await box.folders();
+  const seen: string[] = [];
+  for (let start = 1; start <= 12; start += 5) {
+    const p = await box.messages({ start, limit: 5 });
+    seen.push(...p.map((m) => m.subject));
+    for (const m of p) assert.equal(folders.find((f) => f.id === m.folderId)!.name, (Number(m.subject.split(" ")[1]) - 1) % 3 === 1 ? "Projects" : "Inbox");
+  }
+  assert.deepEqual(seen, Array.from({ length: 12 }, (_, i) => `Subject ${i + 1}`));
+  assert.deepEqual(fake.mailLoads, [5, 5, 2]); // never the pages before it again
 });
 
 test("two mailboxes from one secret share one session; a key rotation reloads the user once for both", async () => {
