@@ -21,8 +21,9 @@
 //   send      plain mail: POST /me/sendMail. With attachments or as a reply: a draft (POST /me/messages or
 //             /createReply), its attachments (small: POST /attachments; over 3 MB: createUploadSession), then /send.
 import { createHash, randomBytes } from "node:crypto";
-import { failure, type Folder, type Summary, type Message, type Upload, type Outgoing, type Action, type FolderAction, type Mailbox, type MailboxInfo } from "./mail.ts";
+import { failure, type Folder, type Summary, type Message, type Upload, type Outgoing, type Action, type FolderAction, type Mailbox, type MailboxInfo, type UnsubscribeInfo } from "./mail.ts";
 import { inlineCid, imageType } from "./zoho.ts";
+import { parseUnsubscribeHeaders } from "./unsubscribe.ts";
 
 // Full resource URLs: a public client asking for bare names gets Graph too, but this says so outright.
 export const SCOPES = "offline_access openid email profile https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send";
@@ -230,8 +231,8 @@ export class Outlook implements Mailbox {
     if (flagged) filter.push("flag/flagStatus eq 'flagged'");
     if (filter.length) q.set("$filter", ["receivedDateTime ge 1900-01-01T00:00:00Z", ...filter].join(" and "));
     if (folderId) return ((await this.api("GET", `/me/mailFolders/${gid(folderId)}/messages?${q}`)).value as any[]).map(summary);
-    // Over every folder: unread leaves out Spam and Trash, as the other providers do.
-    const skip = unread ? new Set([...(await this.system())].filter(([, t]) => t === "Spam" || t === "Trash").map(([id]) => id)) : new Set<string>();
+    // Over every folder: unread and All mail leave out Spam and Trash, as the other providers do.
+    const skip = !flagged ? new Set([...(await this.system())].filter(([, t]) => t === "Spam" || t === "Trash").map(([id]) => id)) : new Set<string>();
     if (!skip.size) return ((await this.api("GET", `/me/messages?${q}`)).value as any[]).map(summary);
     // Graph won't take parentFolderId in that $filter next to the $orderby, so those are dropped here and the
     // page is filled from further on.
@@ -388,5 +389,25 @@ export class Outlook implements Mailbox {
       throw e;
     }
     for (const a of m.attachments ?? []) uploads.delete(String(a.ref));
+  }
+
+  async unsubscribeHeaders(items: { folderId: string; id: string }[]): Promise<Map<string, UnsubscribeInfo | null>> {
+    const out = new Map<string, UnsubscribeInfo | null>();
+    const valid = items.filter((it) => GID.test(it.id));
+    if (!valid.length) return out;
+    const res = await this.batch(valid.map((it) => ({
+      method: "GET",
+      url: `/me/messages/${gid(it.id)}?$select=internetMessageHeaders`,
+    })));
+    for (const r of res) {
+      const item = valid[Number(r.id)];
+      if (!item) continue;
+      if (r.status >= 200 && r.status < 300) {
+        out.set(item.id, parseUnsubscribeHeaders(r.body?.internetMessageHeaders));
+      } else {
+        out.set(item.id, null);
+      }
+    }
+    return out;
   }
 }

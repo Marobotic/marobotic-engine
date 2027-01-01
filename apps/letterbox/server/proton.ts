@@ -50,7 +50,8 @@
 
 import { randomBytes } from "node:crypto";
 import type { PrivateKey } from "openpgp";
-import type { Folder, Summary, Message, Attachment, Upload, Outgoing, Action, FolderAction, Mailbox, MailboxInfo, LoginStep, PasswordProvider } from "./mail.ts";
+import type { Folder, Summary, Message, Attachment, Upload, Outgoing, Action, FolderAction, Mailbox, MailboxInfo, LoginStep, PasswordProvider, UnsubscribeInfo } from "./mail.ts";
+import { parseUnsubscribeHeaders } from "./unsubscribe.ts";
 import { srpProofs, keyPassword } from "./proton/srp.ts";
 import {
   type ApiKey, unlockUserKeys, unlockAddressKeys, decryptArmored, decryptAttachment, sessionKeyOf, encryptSessionKey,
@@ -348,8 +349,8 @@ export class ProtonMailbox implements Mailbox {
   }
 
   messages({ folderId, unread = false, flagged = false, start = 1, limit = 50 }: { folderId?: string; unread?: boolean; flagged?: boolean; start?: number; limit?: number }): Promise<Summary[]> {
-    // No folder: unread mail everywhere but Spam and Trash is "almost all mail"; starred mail is its own label.
-    const LabelID = folderId ?? (flagged ? LABEL.starred : unread ? LABEL.almostAllMail : LABEL.allMail);
+    // No folder: All mail and unread everywhere but Spam and Trash use "almost all mail"; starred mail is its own label.
+    const LabelID = folderId ?? (flagged ? LABEL.starred : LABEL.almostAllMail);
     return this.list({ LabelID, Unread: unread ? 1 : undefined, Starred: folderId && flagged ? 1 : undefined }, start, limit, folderId);
   }
 
@@ -363,6 +364,49 @@ export class ProtonMailbox implements Mailbox {
     const { Message } = await this.s.api("GET", `mail/v4/messages/${encodeURIComponent(id)}`);
     if (!Message) throw fail(404, "Proton has no such message");
     return Message;
+  }
+
+  async unsubscribeHeaders(items: { folderId: string; id: string }[]): Promise<Map<string, UnsubscribeInfo | null>> {
+    const out = new Map<string, UnsubscribeInfo | null>();
+    for (let i = 0; i < items.length; i += 6) {
+      await Promise.all(items.slice(i, i + 6).map(async ({ id }) => {
+        try {
+          const m = await this.fetchMessage(id);
+          const fromHeaders = parseUnsubscribeHeaders(m.ParsedHeaders);
+          const methods = m.UnsubscribeMethods;
+          if (fromHeaders) {
+            if (methods?.OneClick && fromHeaders.url) fromHeaders.oneClick = true;
+            out.set(id, fromHeaders);
+            return;
+          }
+          if (methods && typeof methods === "object") {
+            const url = typeof methods.HttpClient === "string" && /^https?:\/\//i.test(methods.HttpClient) ? methods.HttpClient : undefined;
+            const toAddr = Array.isArray(methods.Mailto?.ToList) ? methods.Mailto.ToList[0] : undefined;
+            const mailto = typeof toAddr === "string" && toAddr.includes("@")
+              ? `mailto:${toAddr}${methods.Mailto?.Subject ? `?subject=${encodeURIComponent(String(methods.Mailto.Subject))}` : ""}`
+              : undefined;
+            if (url || mailto) {
+              out.set(id, { ...(url ? { url } : {}), ...(mailto ? { mailto } : {}), ...(methods.OneClick && url ? { oneClick: true } : {}), source: "header" });
+              return;
+            }
+          }
+          out.set(id, null);
+        } catch {
+          out.set(id, null);
+        }
+      }));
+    }
+    return out;
+  }
+
+  async nativeUnsubscribe(id: string): Promise<boolean> {
+    try {
+      checkId(id);
+      await this.s.api("POST", `mail/v4/messages/${encodeURIComponent(id)}/unsubscribe`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async keysFor(m: any): Promise<PrivateKey[]> {

@@ -15,8 +15,9 @@ export type ZohoApp = { client_id: string; client_secret: string; redirect_uri: 
 /** What it takes to open one mailbox. */
 export type ZohoLogin = { client_id: string; client_secret: string; refresh_token: string; accounts?: string; accountId?: string };
 
-import type { Folder, Summary, Message, Upload, Outgoing, Action, FolderAction, Mailbox } from "./mail.ts";
+import type { Folder, Summary, Message, Upload, Outgoing, Action, FolderAction, Mailbox, UnsubscribeInfo } from "./mail.ts";
 export type { Folder, Summary, Attachment, Message, Upload, Outgoing, Action, FolderAction, Mailbox } from "./mail.ts";
+import { parseUnsubscribeHeaders } from "./unsubscribe.ts";
 /** Zoho's own reference to an uploaded file. */
 type ZohoUpload = { storeName: string; attachmentPath: string; attachmentName: string };
 
@@ -292,5 +293,23 @@ export class Zoho implements Mailbox {
       return void (await this.api("POST", `${await this.base()}/messages/${m.replyTo}`, JSON.stringify(body), 60000));
     }
     await this.api("POST", `${await this.base()}/messages`, JSON.stringify(body), 60000);
+  }
+
+  async unsubscribeHeaders(items: { folderId: string; id: string }[]): Promise<Map<string, UnsubscribeInfo | null>> {
+    const out = new Map<string, UnsubscribeInfo | null>();
+    if (!items.length) return out;
+    const base = await this.base();
+    for (let i = 0; i < items.length; i += 6) {
+      await Promise.all(items.slice(i, i + 6).map(async ({ folderId, id }) => {
+        if (!ID.test(folderId) || !ID.test(id)) return void out.set(id, null);
+        try {
+          const data = await this.api<any>("GET", `${base}/folders/${folderId}/messages/${id}/header?raw=false`);
+          out.set(id, parseUnsubscribeHeaders(data?.headerContent ?? data));
+        } catch {
+          out.set(id, null);
+        }
+      }));
+    }
+    return out;
   }
 }

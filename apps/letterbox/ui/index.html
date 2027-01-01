@@ -97,6 +97,7 @@
           </form>
           <button class="m-ibtn" id="refresh" title="Refresh" aria-label="Refresh"><i data-i="refresh"></i></button>
         </header>
+        <div id="cat-tabs" class="cat-tabs" role="tablist" aria-label="Mail categories" hidden></div>
         <div class="bulk" id="bulk" hidden>
           <span id="count" class="count"></span>
           <button class="m-btn subtle compact" data-act="important"><i data-i="star" class="fill"></i><span class="wide">Important</span></button>
@@ -143,6 +144,23 @@
         </div>
         <div class="imgbar" id="r-images" hidden><span>Images hidden</span><button type="button" class="m-btn subtle compact" id="r-images-show">Show</button></div>
         <div class="letter"><iframe id="r-body" title="Message" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe></div>
+      </section>
+
+      <section id="unsubview" class="view unsubview" hidden>
+        <header class="top">
+          <label class="check" title="Select all active services"><input type="checkbox" id="u-all"><span></span></label>
+          <h1 id="u-title">Unsubscribe</h1>
+          <div class="search m-search" role="search">
+            <i data-i="search"></i>
+            <input id="u-q" class="m-field" type="search" placeholder="Filter services…" autocomplete="off" aria-label="Filter services">
+            <button type="button" class="m-ibtn compact" id="u-q-clear" title="Clear filter" aria-label="Clear filter" hidden><i data-i="x"></i></button>
+          </div>
+          <button type="button" class="m-ibtn" id="u-refresh" title="Rescan mailboxes" aria-label="Rescan mailboxes"><i data-i="refresh"></i></button>
+        </header>
+        <div id="u-accounts" class="cat-tabs u-accounts" role="tablist" aria-label="Mail accounts" hidden></div>
+        <div id="u-bar" class="u-bar" hidden></div>
+        <div id="u-manual" class="u-manual" hidden></div>
+        <div id="u-list" class="list u-list"></div>
       </section>
     </main>
   </div>
@@ -220,6 +238,40 @@
         <div id="adder-error" class="error-text" hidden></div>
       </div>
       <footer id="adder-foot" hidden><button type="button" class="m-btn subtle" id="adder-back">Back</button><button class="m-btn primary" id="adder-go">Sign in</button></footer>
+    </form>
+  </div>
+
+  <div id="tab-modal" class="overlay ask tab-modal" hidden>
+    <form class="m-modal" id="tab-form" data-maro-rc-note="off" role="dialog" aria-modal="true" aria-labelledby="tab-modal-title" novalidate>
+      <header><span id="tab-modal-title">Category tabs</span><button type="button" class="m-ibtn compact" id="tab-close" title="Close" aria-label="Close"><i data-i="x"></i></button></header>
+      <div class="sub">Mail matching a tab moves out of Primary into that tab. Right-click any message to move its sender.</div>
+      <div class="content tab-editor">
+        <div class="tab-pick" id="tab-pick"></div>
+        <div class="tab-fields" id="tab-fields">
+          <label class="lab" for="tab-name">Tab name</label>
+          <input id="tab-name" class="m-field" maxlength="32" autocomplete="off" placeholder="e.g. GitHub, April, Receipts">
+          <label class="lab" for="tab-senders">From (emails, domains, or sender names)</label>
+          <textarea id="tab-senders" class="m-field area" rows="3" placeholder="github.com, notifications@github.com, april"></textarea>
+          <label class="lab" for="tab-subjects">Subject contains</label>
+          <textarea id="tab-subjects" class="m-field area" rows="2" placeholder="run failed:, workflow run"></textarea>
+          <div class="tab-opt">
+            <div><b>Auto-detect promotions &amp; newsletters</b><span>Match marketing senders, deals, and newsletter footers automatically.</span></div>
+            <button type="button" id="tab-promo" class="m-switch" role="switch" aria-checked="false" aria-label="Auto-detect promotions"></button>
+          </div>
+          <div class="tab-primary-box" id="tab-primary-box" hidden>
+            <div class="lab">Always kept in Primary</div>
+            <div class="tab-chips" id="tab-primary-chips"></div>
+          </div>
+          <div id="tab-error" class="error-text" hidden></div>
+        </div>
+      </div>
+      <footer class="tab-foot">
+        <button type="button" class="m-btn subtle danger" id="tab-del">Delete tab</button>
+        <button type="button" class="m-btn subtle" id="tab-reset">Reset defaults</button>
+        <span class="grow"></span>
+        <button type="button" class="m-btn subtle" id="tab-cancel">Cancel</button>
+        <button type="submit" class="m-btn primary" id="tab-save">Save</button>
+      </footer>
     </form>
   </div>
 

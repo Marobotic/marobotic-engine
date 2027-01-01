@@ -12,6 +12,7 @@ const MAIL: Record<string, string> = {
   menu: '<path d="M4 6.5h16 M4 12h16 M4 17.5h16"/>',
   signout: '<path d="M14 4.5H5.5v15H14 M10 12h10 M16 8l4 4-4 4"/>',
   accounts: '<path d="M7 9.5h13.5v10H7z M7 10l6.75 5.5L20.5 10 M4 15.5v-10h12.5"/>',
+  tag: '<path d="M3.5 3.5h8l9 9-8 8-9-9z"/><path class="f" d="M7.5 7.5h2v2h-2z"/>',
   "eye-off": '<path d="M9.5 6a9 9 0 0 1 2.5-.5C18 5.5 21.5 12 21.5 12a17 17 0 0 1-3 3.8 M6 7.8A17 17 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4-1 M4 4l16 16"/>',
 };
 export function icon(name: string, cls = ""): SVGSVGElement {

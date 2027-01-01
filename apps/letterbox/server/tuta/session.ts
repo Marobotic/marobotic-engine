@@ -15,7 +15,7 @@ const RANGE_LIMIT = 1000, MULTIPLE_LIMIT = 100;
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 let fetchImpl: Fetch = (url, init) => fetch(url, init);
 /** Tests drive everything through a fake fetch. */
-export function setFetchForTests(f: Fetch | null) { fetchImpl = f ?? ((url, init) => fetch(url, init)); }
+export function setFetchForTests(f: Fetch | null) { pausedUntil = 0; fetchImpl = f ?? ((url, init) => fetch(url, init)); }
 
 /** A Tuta error: `status` is what Letterbox answers with, `tuta` is Tuta's own code (rest-client/error.ts). */
 export function tutaError(code: number, what: string): Error & { status: number; tuta: number } {
@@ -42,6 +42,16 @@ export type Call = {
   /** A binary body (blob uploads). */
   rawBody?: Uint8Array;
 };
+// When Tuta can't be connected to (down, or its firewall is turning this server away) every call would try and wait for
+// nothing, and the lists of the other mailboxes with it. So after one such failure the calls fail at once for a while,
+// then a single one tries again.
+const PAUSE = 20_000;
+const NO_CONNECTION = new Set(["UND_ERR_CONNECT_TIMEOUT", "ETIMEDOUT", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"]);
+let pausedUntil = 0;
+// Tuta stopped taking connections from this server on 2027-01-01, after a burst of them: a few at once, the rest wait.
+const AT_ONCE = 3;
+let running = 0;
+const waiting: (() => void)[] = [];
 /** One REST call, shaped like Tuta's RestClient: `v`, `cv`, `cp` headers; a GET's body goes in `_body`. */
 export async function call(c: Call): Promise<string | Uint8Array | null> {
   const url = new URL((c.base ?? API) + c.path);
@@ -57,11 +67,23 @@ export async function call(c: Call): Promise<string | Uint8Array | null> {
     if (c.body != null && c.method !== "GET") headers["content-type"] = "application/json";
   }
   for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
+  if (running >= AT_ONCE) await new Promise<void>((go) => waiting.push(go));
+  else running++;
+  try { return await callNow(c, url, headers); }
+  finally { const next = waiting.shift(); if (next) next(); else running--; }
+}
+async function callNow(c: Call, url: URL, headers: Record<string, string>): Promise<string | Uint8Array | null> {
+  if (pausedUntil) {
+    if (Date.now() < pausedUntil) throw tutaError(0, `${c.method} ${c.path}`);
+    pausedUntil = Date.now() + PAUSE;
+  }
   let r: Response;
   try {
     const body = c.method === "GET" ? undefined : c.rawBody ? new Uint8Array(c.rawBody) : c.body ?? undefined;
     r = await fetchImpl(url.toString(), { method: c.method, headers, body, signal: AbortSignal.timeout(c.timeout ?? 30000) });
-  } catch {
+    pausedUntil = 0;
+  } catch (e) {
+    if (NO_CONNECTION.has((e as { cause?: { code?: string } }).cause?.code ?? "")) pausedUntil = Date.now() + PAUSE;
     throw tutaError(0, `${c.method} ${c.path}`); // never the URL: blob calls carry the access token in it
   }
   if (r.status !== 200 && r.status !== 201) {
