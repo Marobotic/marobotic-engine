@@ -10,6 +10,7 @@ import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -26,7 +27,8 @@ class MainActivity : TauriActivity() {
   override val handleBackNavigation: Boolean = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    val dark = SystemBarStyle.dark(Color.TRANSPARENT)   // the app is always dark: a light clock, also on a phone set to light
+    enableEdgeToEdge(dark, dark)
     super.onCreate(savedInstanceState)
     if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)   // the list of open apps shows no files
     // Edge to edge, but the page stays clear of the status bar, the navigation bar and the keyboard.
