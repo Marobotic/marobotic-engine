@@ -137,7 +137,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
   async function settledDelete(id: string) { files.delete(id); gone.delete(id); await store.del("files", id); await store.del("thumbs", id); await store.put("kv", "gone", [...gone]); }
 
   // ------------------------------------------------------------------ adding: sealed on this device first
-  let sealing: Promise<unknown> = Promise.resolve(), adding = 0;   // adding: asked for and not saved here yet; nothing is uploaded meanwhile
+  let sealing: Promise<unknown> = Promise.resolve(), begun: Promise<void> = Promise.resolve(), adding = 0;   // adding: asked for and not saved here yet; nothing is uploaded meanwhile
   function add(file: Blob, info: { name: string; type: string; in?: string; dir?: boolean; w?: number; h?: number; secs?: number }, thumb: Uint8Array | null, replaces?: string, preview?: MessagePort): Promise<string> {
     const own = box, account = generation;   // the key as it is now: what was asked for before the lock is still added after it
     const look = () => preview && new Promise<{ thumb: Uint8Array | null; w?: number; h?: number; secs?: number }>((resolve) => {
@@ -179,9 +179,9 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
       job.state = "waiting"; await store.put("queue", id, job);
       here.set(id, size); jobs.set(id, job); say();   // on the list only now: its own copy is whole
       return id;
-    }).finally(() => { if (!--adding) void begin(); });
+    }).finally(() => { if (!--adding) begun = begin(); });
     sealing = p;
-    return p;
+    return replaces ? p.then(async (id) => { await begun; return id; }) : p;   // an edit is saved when it is up: then it can be edited again
   }
   /** All that was added is safe here: now it is uploaded, the small ones at once. */
   async function begin() {
@@ -192,7 +192,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
       job.state = "small"; say();
       try { await upload(job); } catch (e) { noted(e); if (jobs.get(job.id) === job) job.state = "waiting"; }   // the queue takes it from here
     }
-    await stageAll(); void send();
+    void stageAll().then(send);
   }
   /** Hands a sealed file to the phone's own uploader, which goes on without the app. */
   async function stage(job: Job) {
