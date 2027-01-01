@@ -3,9 +3,10 @@
   const T = "http://127.0.0.1:8971", sleep = (ms) => new Promise((r) => setTimeout(r, ms)), say = (o) => fetch(T + "/report", { method: "POST", body: JSON.stringify(o) });
   const go = await (await fetch(T + "/go")).text(); if (go === "no") return;
   if (!localStorage.getItem("vf.set")) { localStorage.setItem("vf.set", JSON.stringify({ rate: 0, lock: 30, paused: go === "yes" })); return location.reload(); }
+  const starts = Number(localStorage.getItem("test.starts") ?? 0) + 1; localStorage.setItem("test.starts", String(starts)); const steps = [];
   const $ = (s) => document.querySelector(s), until = async (why, f, secs = 90) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > secs * 1000) throw new Error("waited for " + why + " | " + document.body.innerText.slice(0, 300)); await sleep(200); } };
   const button = (n) => [...document.querySelectorAll("button")].filter((b) => (b.getAttribute("aria-label") || b.textContent).trim() === n && !b.disabled).at(-1);
-  const click = (n) => until("button " + n, () => { const b = button(n); b?.click(); return !!b; });
+  const click = (n) => until("button " + n, () => { const b = button(n); if (b) steps.push(n + " " + Math.round(performance.now())); b?.click(); return !!b; });
   const pin = () => { for (const d of "804215") [...document.querySelectorAll(".pad button")].find((b) => b.textContent === d).click(); };
   const file = (n) => [...document.querySelectorAll(".file")].find((f) => f.querySelector("b").textContent === n), card = (n) => file(n)?.querySelector("small").textContent ?? "";
   const add = (name, data) => { const d = new DataTransfer(); d.items.add(new File([data], name)); dispatchEvent(new DragEvent("drop", { dataTransfer: d, bubbles: true, cancelable: true })); };
@@ -37,5 +38,5 @@
     let asked = false; await until("the film", () => { const v = $(".player video"); if (v && v.paused && Date.now() - t > 8000 && !asked) { asked = true; button("Play")?.click(); logs.push("needed a tap"); } return v?.currentTime > 0.5; }, 50);
     const v = $(".player video"); await say({ plays: (Date.now() - t) / 1000, src: v.src, served: Number(await (await fetch(T + "/served")).text()) - had, logs });
     const r = $(".seek"); r.value = 800; r.dispatchEvent(new Event("input")); await until("the later place", () => $(".player video").currentTime > 48.5, 30); await say({ moved: true });
-  } catch (e) { await say({ error: e.message, logs, video: $(".player video")?.src }); }
+  } catch (e) { await say({ error: e.message, logs, starts, steps, asked: performance.getEntriesByType("resource").filter((r) => /api\/key|login|account/.test(r.name)).map((r) => `${r.name.split("/").slice(-2).join("/")} ${r.responseStatus} ${Math.round(r.startTime)}`), video: $(".player video")?.src }); }
 })();
