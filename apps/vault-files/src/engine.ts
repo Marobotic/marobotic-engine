@@ -226,6 +226,7 @@ export function engine(tell: (s: State) => void, schedule: () => void, nativeUpl
         again = false;
         const j = nextJob();
         if (!j) break;
+        if (useNative) { await stageAll(); if (j.native || jobs.get(j.id) !== j || j.state !== "waiting") continue; }   // the phone's uploader first: this one is for what it didn't take
         try { await upload(j); wait = 2000; }
         catch (e) {
           sending = ""; speed = 0;
