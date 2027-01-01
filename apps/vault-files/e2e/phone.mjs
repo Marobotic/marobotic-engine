@@ -96,6 +96,8 @@ async function android() {
   const add = (name, from) => js(`(async () => { const d = new DataTransfer(); d.items.add(new File([${from}], ${JSON.stringify(name)})); dispatchEvent(new DragEvent("drop", { dataTransfer: d, bubbles: true, cancelable: true })); })()`);
   const random = (mb) => `await (async () => { const b = new Uint8Array(${mb} * 1048576); for (let i = 0; i < b.length; i += 65536) crypto.getRandomValues(b.subarray(i, i + 65536)); return b; })()`;
 
+  sh("svc wifi enable"); sh("svc data disable");   // on mobile data there is no upload limit, and this emulator moves there when it likes
+  await until("it is on Wi-Fi", () => /WIFI/.test(sh("dumpsys connectivity | grep -m1 -A1 'Active default network' ; dumpsys connectivity | grep -m3 'NetworkAgentInfo.*CONNECTED'")), 60);
   await open();
   await js(`localStorage.setItem("vf.set", JSON.stringify({ rate: 3000 })), location.reload()`).catch(() => {}); await sleep(2500);
   await until("signing in", () => js(`!!document.querySelector("input[type=email]")`));
@@ -167,7 +169,8 @@ const sim = (...a) => run("xcrun", "simctl", ...a), anIphone = () => Object.valu
 
 /** Fingers as iOS itself gives them to the app, through Appium: where they are must be where it zooms, and then one moves the picture. */
 async function photo() {
-  const phone = Object.values(JSON.parse(sim("list", "devices", "available", "-j")).devices).flat().filter((d) => /^iPhone \d+( Pro)?$/.test(d.name)).at(-1);   // one with Face ID step(phone.name); sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("install", phone.udid, app); go = "photo";
+  const phone = Object.values(JSON.parse(sim("list", "devices", "available", "-j")).devices).flat().filter((d) => /^iPhone \d+( Pro)?$/.test(d.name)).at(-1); step(phone.name);   // one with Face ID
+  sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("install", phone.udid, app); go = "photo";
   await until("it is installed", () => { try { return sim("get_app_container", phone.udid, ID); } catch { sim("install", phone.udid, app); return false; } });   // right after a first start iOS can forget it
   // not fetch: that gives up after five minutes, and the first start can take longer
   const ask = (path, body) => new Promise((ok, no) => { const q = request(process.env.APPIUM + path, { method: "POST", headers: { "content-type": "application/json" } }, (r) => { let t = ""; r.on("data", (d) => (t += d)); r.on("end", () => { const v = JSON.parse(t).value; if (v?.error) no(new Error(v.message)); else ok(v); }); }); q.on("error", no); q.end(JSON.stringify(body)); });
