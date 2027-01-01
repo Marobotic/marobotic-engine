@@ -71,5 +71,19 @@ pub fn run() {
             upload::upload_write, upload::upload_finish, upload::upload_config, upload::upload_remove, upload::upload_results]);
     #[cfg(not(target_os = "ios"))]
     let builder = builder.invoke_handler(tauri::generate_handler![media::media_open, media::media_close, media::media_piece]);
-    builder.run(tauri::generate_context!()).expect("error while running Vault-Files");
+    let app = builder.build(tauri::generate_context!()).expect("error while starting Vault-Files");
+    app.run(|_app, _event| {
+        // Swiped away, the app would end here and take the upload with it (SealedUploads.kt). It stays, and makes its window
+        // again when it is opened the next time.
+        #[cfg(target_os = "android")]
+        match _event {
+            tauri::RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            tauri::RunEvent::ActivityRequested { activity_id, .. } => {
+                let window = &_app.config().app.windows[0];
+                let made = tauri::WebviewWindowBuilder::from_config(_app, window).and_then(|w| w.activity_id(activity_id).build());
+                if let Err(e) = made { eprintln!("Vault-Files: no window: {e}"); _app.exit(1); }   // opened once more, it starts afresh
+            }
+            _ => {}
+        }
+    });
 }

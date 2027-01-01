@@ -99,8 +99,8 @@ async function android() {
   const task = /#(\d+) type=standard[^\n]*vaultfiles/.exec(sh("dumpsys activity activities"))?.[1] ?? /taskId=(\d+)[^\n]*vaultfiles/.exec(sh("dumpsys activity recents"))?.[1];
   assert.ok(task, "its task"); sh(`am stack remove ${task}`);
   await until("the screen is gone", () => !sh("dumpsys activity activities").includes(`${ID}/.MainActivity`), 15); const at = gotOf(f.id); assert.ok(at < f.size, "not done before it was closed");
-  down = true; files.closeAllConnections(); await sleep(6000); down = false;
-  await until("the upload ends without the app", async () => (await ofSize(12 * 1048576))?.done, 120);
+  const alive = pid(); down = true; files.closeAllConnections(); await sleep(6000); down = false;
+  await until("the upload ends without the app", async () => (await ofSize(12 * 1048576))?.done, 120); assert.ok(alive && pid() === alive, "the app went on all the while, Android didn't have to start it again");
   step(`swiped away at ${Math.round((at / f.size) * 100)}%, cut off for 6 seconds: it finished by itself`);
 
   // 2: killed
