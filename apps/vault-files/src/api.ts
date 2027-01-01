@@ -31,7 +31,8 @@ export function api(base: string, session: () => string, mobile = () => false) {
     if (!r.ok) throw new ApiError(r.status, (await r.json().catch(() => ({}))) as Record<string, unknown>);
     return r;
   }
-  const json = async <T>(p: Promise<Response>) => (await p).json() as Promise<T>;
+  /** An answer cut off on its way is a dropped line too: tried again, not a failed upload. */
+  const json = async <T>(p: Promise<Response>) => { const r = await p; try { return (await r.json()) as T; } catch { throw new Offline(); } };
   type Got = { got: number; done: boolean };
   return {
     key: async () => { try { return await json<{ rev: number; key: KeyRecord }>(call("GET", "/key")); } catch (e) { if (e instanceof ApiError && e.status === 404) return null; throw e; } },
