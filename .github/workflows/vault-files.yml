@@ -109,7 +109,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: apps/vault-files/src-tauri -> target }
       - run: echo "NDK_HOME=$(ls -d "$ANDROID_HOME"/ndk/27.* | sort -V | tail -1)" >> "$GITHUB_ENV"
-      - run: sudo apt-get install -yq ffmpeg >/dev/null; ffmpeg -loglevel error -f lavfi -i "testsrc2=s=1280x720:r=30,noise=alls=40:allf=t" -f lavfi -i "sine=f=440" -t 60 -c:v libx264 -preset veryfast -b:v 4M -pix_fmt yuv420p -c:a aac film.mp4; ls -l film.mp4
+      - run: sudo apt-get update -q >/dev/null; sudo apt-get install -yq ffmpeg >/dev/null; ffmpeg -loglevel error -f lavfi -i "testsrc2=s=1280x720:r=30,noise=alls=40:allf=t" -f lavfi -i "sine=f=440" -t 60 -c:v libx264 -preset veryfast -b:v 4M -pix_fmt yuv420p -c:a aac film.mp4; ls -l film.mp4
       - run: npm install
       - working-directory: apps/vault-files
         run: |
