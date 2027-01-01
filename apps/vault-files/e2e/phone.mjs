@@ -175,7 +175,7 @@ async function photo() {
 
 async function iphone() {
   assert.ok(readdirSync(app).some((n) => { try { return readFileSync(join(app, n)).includes("http://127.0.0.1:8970"); } catch { return false; } }), "this app was not built for the test: it would talk to the real server");
-  const phone = anIphone(); step(phone.name);
+  const phone = anIphone(); step(phone.name); sim("shutdown", "all");   // the photo round may have left it on
   sim("boot", phone.udid); sim("bootstatus", phone.udid, "-b"); sim("install", phone.udid, app); sim("launch", phone.udid, ID); await sleep(8000); sim("io", phone.udid, "screenshot", "phone-shots/iphone.png"); sim("terminate", phone.udid, ID);
   const dir = join(sim("get_app_container", phone.udid, ID, "data"), "Library/Application Support", ID, "vault-uploads"); mkdirSync(dir, { recursive: true });
   // as src/upload.rs leaves it

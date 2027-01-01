@@ -190,7 +190,7 @@ jobs:
       - name: two fingers on a photo
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/ap" appium@3 >/dev/null; export APPIUM_HOME="$RUNNER_TEMP/ap-home" A="$RUNNER_TEMP/ap/node_modules/.bin/appium"
-          "$A" driver install xcuitest >/dev/null; "$A" --log-level info > appium.log 2>&1 & 
+          "$A" driver install xcuitest >/dev/null; "$A" --log-level info --keep-alive-timeout 1800 > appium.log 2>&1 & 
           for i in $(seq 90); do curl -fs http://127.0.0.1:4723/status >/dev/null && break; sleep 2; done
           APPIUM=http://127.0.0.1:4723 node apps/vault-files/e2e/phone.mjs photo Test.app || { tail -60 appium.log; exit 1; }
           xcrun simctl shutdown all
