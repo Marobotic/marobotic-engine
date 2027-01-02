@@ -69,7 +69,13 @@ pub fn run() {
             use tauri::Manager;
             upload::resume(app.handle());
             if let Some(w) = app.get_webview_window("main") {
-                w.with_webview(|v| app_shell::install(v.inner()))?;
+                extern "C" {
+                    fn vf_cover(webview: *mut std::ffi::c_void);
+                }
+                w.with_webview(|v| {
+                    app_shell::install(v.inner());
+                    unsafe { vf_cover(v.inner()) };
+                })?;
             }
             Ok(())
         })

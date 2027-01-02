@@ -113,6 +113,7 @@ input, textarea, .copyable { -webkit-user-select: text; user-select: text; }
 .crumbs button:hover, .crumbs button[aria-current] { color: var(--fg); }
 .tools .push { margin-left: auto; }
 .tools .m-ibtn { width: 40px; height: 40px; }
+.m-toasts { bottom: calc(24px + env(safe-area-inset-bottom)); }
 .m-toast::before { display: none; }
 .m-toast { padding: 8px 20px; } .m-toast.ok { border-color: var(--accent); } .m-toast.error { border-color: var(--orange); }
 .picked b { font: 700 15px/20px var(--ui); }
@@ -194,7 +195,7 @@ input, textarea, .copyable { -webkit-user-select: text; user-select: text; }
 .move > .m-icon { --s: 24px; flex: none; color: var(--muted); }
 .move b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .move .m-prog { height: 4px; margin-top: 6px; flex: none; }
-.m-menu { position: fixed; z-index: 60; max-height: calc(100% - 24px); overflow-y: auto; }
+.m-menu { position: fixed; z-index: 60; max-height: calc(100% - 24px - var(--top) - var(--bottom)); overflow-y: auto; }
 .m-menu .r { height: 36px; }
 .m-menu .r.danger { color: var(--orange); }
 .m-btn.danger { border-color: color-mix(in srgb, var(--orange) 55%, transparent); background: color-mix(in srgb, var(--orange) 14%, transparent); color: var(--orange); }

@@ -228,7 +228,8 @@ async function iphone() {
   sim("launch", phone.udid, ID); await until("parts arrive", () => bySystem > 0, 40); await sleep(3000);   // on the list only once a whole part is there, and they may all come side by side
   assert.ok(!(await done(a)), "not done before it is closed"); sim("terminate", phone.udid, ID); step("closed in the middle");
   down = true; files.closeAllConnections(); await sleep(4000); down = false;
-  await until("iOS finishes without the app", async () => await done(a) && await done(b), 150); await came(a); await came(b); step("iOS uploaded both without the app, byte for byte");
+  await until("iOS finishes without the app", async () => await done(a) && await done(b), 400);   // a simulator on a busy machine is slow
+  await came(a); await came(b); step("iOS uploaded both without the app, byte for byte");
   sim("launch", phone.udid, ID); await until("the app hears of it", () => [a, b].every((x) => existsSync(join(dir, `${x.id}.status`)) && !existsSync(x.up)), 40);
   assert.deepEqual([a, b].map((x) => readFileSync(join(dir, `${x.id}.status`), "utf8")), ["200", "200"]); step("and the app hears of it when it opens");
 

@@ -82,8 +82,9 @@ function menu(at: HTMLElement | { x: number; y: number }, rows: Row[], title?: s
   document.body.append(back);
   const close = push(back);
   const a = at instanceof HTMLElement ? at.getBoundingClientRect() : { left: at.x, right: at.x, top: at.y, bottom: at.y }, w = m.offsetWidth, t = m.offsetHeight;
+  const edge = (side: string) => 8 + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue(side)) || 0);   // clear of the phone's clock and the line at the bottom
   m.style.left = `${Math.max(8, Math.min(a.right - w > 8 && a.left + w > innerWidth - 8 ? a.right - w : a.left, innerWidth - w - 8))}px`;
-  m.style.top = `${a.bottom + 4 + t > innerHeight - 8 ? Math.max(8, a.top - t - 4) : a.bottom + 4}px`;
+  m.style.top = `${a.bottom + 4 + t > innerHeight - edge("--bottom") ? Math.max(edge("--top"), a.top - t - 4) : a.bottom + 4}px`;
   m.querySelector("button")?.focus({ preventScroll: true });
 }
 function dialog(title: string, body: Kid[], yes: string, go: () => void | Promise<void>, danger = false) {

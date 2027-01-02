@@ -4,6 +4,7 @@
 @import LocalAuthentication;
 @import Security;
 @import UIKit;
+@import WebKit;
 
 /// One check, then the item is read with that same check, so iOS asks once. It waits until the app is in front, and asks
 /// again by itself when iOS cuts it short while the app is opening. Reading the item right at the start came back with an
@@ -44,6 +45,12 @@ char *vf_face_open(const char *service, const char *prompt, int *what, int *code
     if (!text) return NULL;
     *what = 0;
     return strdup(text.UTF8String);
+}
+
+/// The page is as high as the screen. By itself iOS takes the height of the clock and of the line at the bottom off it, and
+/// leaves that much empty at the end; the page keeps clear of both on its own (env(safe-area-inset-*)).
+void vf_cover(void *webview) {
+    ((__bridge WKWebView *)webview).scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
 }
 
 /// The clock and the line at the bottom go while a photo or a video has the whole screen. tao's view controller has both.
