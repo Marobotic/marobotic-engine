@@ -368,7 +368,7 @@ try {
   { const was = (await at()).w; await b.touchscreen.tap(195, 400); await b.touchscreen.tap(195, 400); await sized("two taps zoom", (z) => Math.abs(z - 2.5) < 0.01); await b.waitForTimeout(500); await shown(true); await whole(); assert.ok(Math.abs((await at()).w - was) < 1); }
   step("a photo has the whole screen, one tap hides the controls and the next shows them");
   await b.getByRole("button", { name: "Zoom in" }).click(); await sized("the button zooms", (z) => Math.abs(z - 1.5) < 0.01); await whole();
-  { const r = await at(), x = r.x + 60, y = r.y + r.h / 2; await b.mouse.dblclick(x, y); await sized("two clicks zoom", (z) => Math.abs(z - 2.5) < 0.01); await shot(b, "22-zoomed"); await b.waitForTimeout(400); await b.mouse.dblclick(x, y); await sized("and back", (z) => Math.abs(z - 1) < 0.01); }
+  { const r = await at(), x = r.x + 60, y = r.y + r.h / 2; await b.mouse.dblclick(x, y); await sized("two clicks zoom", (z) => Math.abs(z - 2.5) < 0.01); await shot(b, "22-zoomed"); await b.waitForTimeout(400); await b.mouse.dblclick(x, y); await sized("and back", (z) => Math.abs(z - 1) < 0.01); await b.waitForTimeout(400); }
   { const r = await at(), x = r.x + 290, y = r.y + 200; await b.mouse.move(x, y); for (let n = 0; n < 6; n++) await b.mouse.wheel(0, -120); await sized("the wheel zooms", (z) => z > 2.5); const w = await at(); assert.ok(Math.abs((x - w.x) / w.w - 290 / r.w) * w.w < 3, "around the mouse"); await whole(); }
   if (kind === "chromium") {   // fingers as the browser itself gets them; on an iPhone: e2e/phone.mjs
     const cdp = await b.context().newCDPSession(b), touch = (type, ...p) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: p.map(([x, y], id) => ({ x, y, id })) });
