@@ -864,12 +864,12 @@ function viewer(id: string) {
     glide(-d * (stage.clientWidth + GAP), () => { next = null; still(); uncover(); cover = el; el.style.left = "0"; way = d; void show(i.id); });
   };
   const step = (d: number) => { landing?.(); bring(d); if (!next) return; void stage.offsetWidth; over(); };
-  let touch: { x: number; y: number; on: boolean; dx: number; was: [number, number][] } | null = null;
+  let touch: { x: number; y: number; at: number; on: boolean; dx: number; was: [number, number][] } | null = null;
   stage.addEventListener("touchstart", (e) => {
     const t = e.touches[0]!;
     if (e.touches.length > 1) { if (touch?.on) back(); touch = null; return; }
     if (!p.el.classList.contains("media") || stage.classList.contains("near") || (e.target as Element).closest(".media-tools")) return;
-    landing?.(); touch = { x: t.clientX, y: t.clientY, on: false, dx: 0, was: [] };
+    landing?.(); touch = { x: t.clientX, y: t.clientY, at: e.timeStamp, on: false, dx: 0, was: [] };
   }, { passive: true });
   stage.addEventListener("touchmove", (e) => {
     if (!touch || e.touches.length !== 1) return;
@@ -877,17 +877,29 @@ function viewer(id: string) {
     if (!touch.on) {
       if (Math.hypot(dx, dy) < 8) return;
       if (Math.abs(dx) <= Math.abs(dy)) { touch = null; return; }
-      touch.on = true; touch.x += Math.sign(dx) * 8;
+      touch.on = true; touch.was = [[touch.at, touch.x]]; touch.x += Math.sign(dx) * 8;
     }
-    touch.dx = t.clientX - touch.x; touch.was = [...touch.was.slice(-5), [e.timeStamp, t.clientX]];
-    bring(touch.dx < 0 ? 1 : -1); shift(next ? touch.dx : touch.dx / 3);   // at the end of the row it gives a little
-  }, { passive: true });
+    follow(touch, e.timeStamp, t.clientX);
+    if (e.cancelable) e.preventDefault();   // ours: nothing else is made of it
+  }, { passive: false });
+  const follow = (t: NonNullable<typeof touch>, at: number, x: number) => {
+    t.dx = x - t.x; t.was = [...t.was.slice(-5), [at, x]];
+    bring(t.dx < 0 ? 1 : -1); shift(next ? t.dx : t.dx / 3);   // at the end of the row it gives a little
+  };
   const lift = (e: TouchEvent) => {
-    const t = touch; touch = null;
-    if (!t?.on) return;
-    const from = t.was.find(([at]) => e.timeStamp - at < 100), last = t.was.at(-1)!, fast = from && last[0] > from[0] ? (last[1] - from[1]) / (last[0] - from[0]) : 0;
+    const t = touch, end = e.changedTouches[0]; touch = null;
+    if (!t) return;
+    // A busy phone tells of the last of the way, or of all of it, only as the finger leaves.
+    if (e.type === "touchend" && end) {
+      const dx = end.clientX - t.x;
+      if (!t.on && Math.abs(dx) > 30 && Math.abs(dx) > 2 * Math.abs(end.clientY - t.y)) { t.on = true; t.was = [[t.at, t.x]]; }
+      if (t.on && end.clientX !== t.was.at(-1)![1]) follow(t, e.timeStamp, end.clientX);
+    }
+    if (!t.on) return;
+    // how fast it went at last; nothing when it stood still before it left
+    const last = t.was.at(-1)!, from = t.was.find(([at]) => last[0] - at < 120)!, fast = e.timeStamp - last[0] < 100 && last[0] > from[0] ? (last[1] - from[1]) / (last[0] - from[0]) : 0;
     // far enough, or a quick one. A phone that is busy may cut the touch off: far enough counts then too
-    if (next && (Math.abs(t.dx) > stage.clientWidth / 4 ? fast * t.dx >= 0 || Math.abs(fast) < 0.3 : e.type === "touchend" && Math.abs(fast) > 0.4 && fast * t.dx > 0)) over(); else back();
+    if (next && (Math.abs(t.dx) > stage.clientWidth / 4 ? fast * t.dx >= 0 || Math.abs(fast) < 0.3 : e.type === "touchend" && Math.abs(fast) > 0.25 && fast * t.dx > 0)) over(); else back();
   };
   stage.addEventListener("touchend", lift); stage.addEventListener("touchcancel", lift);
   // A second finger makes it a pinch, from where the first has taken the picture. Before PhotoSwipe hears of it.
